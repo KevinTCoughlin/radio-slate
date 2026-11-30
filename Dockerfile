@@ -1,5 +1,8 @@
 FROM rust:1.100-bookworm AS builder
 
+RUN rustup toolchain install 1.100.1 --profile minimal \
+    && rustup default 1.100.1
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libgtk-3-dev \

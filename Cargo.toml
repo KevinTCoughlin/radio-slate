@@ -2,7 +2,7 @@
 name = "radio-slate"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100.1"
 description = "Fresh local Rust radio player scaffold for Linux desktop development"
 readme = "README.md"
 license = "MIT"
