@@ -170,4 +170,4 @@ http://live-mp3-128.kexp.org/kexp128.mp3
 ## Editor support
 
 - Zed: `.zed/settings.json` includes rust-analyzer and format-on-save defaults.
-- Rust toolchain: the project uses Rust 2024 and pins Rust 1.96 via `rust-version`.
+- Rust toolchain: the project uses Rust 2024 and pins Rust 1.100.1 via `rust-version`.
