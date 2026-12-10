@@ -4,7 +4,7 @@ use clap::{Parser, ValueEnum};
 use serde_json::json;
 
 use crate::application::PlaybackService;
-use crate::domain::{PlaybackState, Station, StationRepository};
+use crate::domain::{PlaybackState, Station, StationRepository, station_name_from_url};
 use crate::infrastructure::{
     FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
 };
@@ -91,21 +91,19 @@ pub fn run() {
 
     // --add-station
     if let Some(url) = &args.add_station {
-        let name = args.name.clone().unwrap_or_else(|| {
-            url.split('/')
-                .next_back()
-                .unwrap_or(url.as_str())
-                .to_string()
-        });
+        let name = args
+            .name
+            .clone()
+            .unwrap_or_else(|| station_name_from_url(url));
         let genre = args.genre.clone().unwrap_or_else(|| "imported".to_string());
         match Station::new(&name, url, &genre) {
-            Ok(station) => {
-                if let Err(error) = repository.add(station) {
+            Ok(station) => match repository.add(station) {
+                Ok(id) => println!("added station '{name}' ({id}) to library"),
+                Err(error) => {
                     eprintln!("failed to add station: {error}");
                     std::process::exit(1);
                 }
-                println!("added station '{name}' to library");
-            }
+            },
             Err(error) => {
                 eprintln!("invalid station: {error}");
                 std::process::exit(1);

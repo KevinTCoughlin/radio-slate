@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,7 @@ impl JsonStationRepository {
     ///   [`save`] call, completing the migration.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let stations = if path.exists() {
+        let mut stations = if path.exists() {
             let content = fs::read_to_string(&path)?;
             // Try the versioned envelope first, then fall back to the legacy
             // plain-array format (v0 → v1 migration).
@@ -69,9 +70,11 @@ impl JsonStationRepository {
             vec![kexp]
         };
 
-        for station in &stations {
+        for station in &mut stations {
+            station.normalize();
             station.validate().map_err(anyhow::Error::msg)?;
         }
+        rekey_duplicate_ids(&mut stations);
 
         Ok(Self { path, stations })
     }
@@ -106,16 +109,21 @@ impl JsonStationRepository {
 
     /// Add a station to the repository and persist immediately.
     ///
-    /// Returns an error if a station with the same `id` already exists.
-    pub fn add(&mut self, station: Station) -> anyhow::Result<()> {
-        if self.stations.iter().any(|s| s.id == station.id) {
+    /// If another stream already uses the station's id, the station gets
+    /// the first free `-2`, `-3`, … suffix (see [`place_station`]).
+    /// Returns the id it was stored under, or an error if the library
+    /// already holds this stream under the same id or a suffixed one.
+    pub fn add(&mut self, station: Station) -> anyhow::Result<StationId> {
+        let Some(station) = place_station(&self.stations, station.clone()) else {
             anyhow::bail!(
                 "station '{}' already exists in the library",
                 station.id.as_ref()
             );
-        }
+        };
+        let id = station.id.clone();
         self.stations.push(station);
-        self.save()
+        self.save()?;
+        Ok(id)
     }
 
     /// Remove the station with the given `id` and persist immediately.
@@ -133,12 +141,14 @@ impl JsonStationRepository {
 
     /// Add multiple stations at once and persist once at the end.
     ///
-    /// Stations whose `id` already exists in the library are silently skipped.
+    /// Stations already in the library (same id, or a suffixed one, with
+    /// the same URL) are silently skipped; a different stream whose id is
+    /// taken gets a suffixed id (see [`place_station`]).
     /// Returns the number of stations actually added.
     pub fn add_many(&mut self, stations: Vec<Station>) -> anyhow::Result<usize> {
         let mut added = 0usize;
         for station in stations {
-            if !self.stations.iter().any(|s| s.id == station.id) {
+            if let Some(station) = place_station(&self.stations, station) {
                 self.stations.push(station);
                 added += 1;
             }
@@ -147,6 +157,65 @@ impl JsonStationRepository {
             self.save()?;
         }
         Ok(added)
+    }
+}
+
+/// Station ids derive from the name, so different streams can share one.
+///
+/// Returns `None` if `existing` already holds this stream (same URL) under
+/// the station's id or one of its suffixed forms (`<id>-2`, `<id>-3`, …).
+/// Otherwise returns the station under its own id if that is free, or under
+/// the first free suffixed id. A station whose id is free keeps it, so ids
+/// already stored in libraries never change.
+fn place_station(existing: &[Station], mut station: Station) -> Option<Station> {
+    let base = station.id.as_ref().to_string();
+    let in_family = |id: &str| {
+        id == base
+            || id
+                .strip_prefix(base.as_str())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_some_and(|n| n >= 2)
+    };
+    if existing
+        .iter()
+        .any(|s| s.url == station.url && in_family(s.id.as_ref()))
+    {
+        return None;
+    }
+    station.id = first_free_id(&base, |id| existing.iter().any(|s| s.id.as_ref() == id));
+    Some(station)
+}
+
+/// `base` if it is not taken, else the first free `<base>-N` (N ≥ 2).
+fn first_free_id(base: &str, is_taken: impl Fn(&str) -> bool) -> StationId {
+    if !is_taken(base) {
+        return StationId::new(base);
+    }
+    let mut n = 2u32;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if !is_taken(&candidate) {
+            return StationId::new(candidate);
+        }
+        n += 1;
+    }
+}
+
+/// Give every station after the first that shares an id a free suffixed id,
+/// so each one can be selected. Unique ids, and the first holder of a
+/// shared id, are left as they are.
+fn rekey_duplicate_ids(stations: &mut [Station]) {
+    let mut taken: HashSet<String> = stations.iter().map(|s| s.id.to_string()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    for station in stations.iter_mut() {
+        if seen.insert(station.id.to_string()) {
+            continue;
+        }
+        let id = first_free_id(station.id.as_ref(), |id| taken.contains(id));
+        taken.insert(id.to_string());
+        seen.insert(id.to_string());
+        station.id = id;
     }
 }
 
@@ -264,5 +333,86 @@ mod tests {
             Station::new("Fresh Radio", "https://example.test/fresh", "indie").unwrap();
         let count = repo.add_many(vec![kexp, new_station]).unwrap();
         assert_eq!(count, 1); // only the new one was inserted
+    }
+
+    #[test]
+    fn add_many_keeps_different_streams_with_the_same_name() {
+        let dir = TempDir::new().unwrap();
+        let mut repo = JsonStationRepository::open(tmp_path(&dir)).unwrap();
+        let first = Station::new("Radio", "http://a.test/1", "imported").unwrap();
+        let second = Station::new("radio", "http://b.test/2", "imported").unwrap();
+        let third = Station::new("Radio", "http://c.test/3", "imported").unwrap();
+
+        let count = repo
+            .add_many(vec![first.clone(), second.clone(), third.clone()])
+            .unwrap();
+        assert_eq!(count, 3);
+        let id = |url: &str| {
+            repo.list()
+                .into_iter()
+                .find(|s| s.url == url)
+                .map(|s| s.id.to_string())
+        };
+        // The first keeps the id derived from its name.
+        assert_eq!(id(&first.url).as_deref(), Some("station-radio"));
+        assert_eq!(id(&second.url).as_deref(), Some("station-radio-2"));
+        assert_eq!(id(&third.url).as_deref(), Some("station-radio-3"));
+
+        // Importing the same playlist again adds nothing.
+        assert_eq!(repo.add_many(vec![first, second, third]).unwrap(), 0);
+        assert_eq!(repo.list().len(), 4);
+    }
+
+    #[test]
+    fn add_skips_taken_suffixes_and_rejects_known_streams() {
+        let dir = TempDir::new().unwrap();
+        let mut repo = JsonStationRepository::open(tmp_path(&dir)).unwrap();
+        repo.add(Station::new("Radio", "http://a.test/1", "g").unwrap())
+            .unwrap();
+        repo.add(Station::new("Radio 2", "http://z.test/9", "g").unwrap())
+            .unwrap();
+
+        let id = repo
+            .add(Station::new("Radio", "http://b.test/2", "g").unwrap())
+            .unwrap();
+        assert_eq!(id.as_ref(), "station-radio-3");
+        assert!(
+            repo.add(Station::new("Radio", "http://b.test/2", "g").unwrap())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn open_rekeys_duplicate_ids_so_each_station_is_selectable() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        fs::write(
+            &path,
+            r#"[{"id":"station-a","name":"A","url":"http://a.test/x","genre":"g"},
+                {"id":"station-a","name":"B","url":"http://b.test/x","genre":"g"},
+                {"id":"station-a-2","name":"C","url":"http://c.test/x","genre":"g"}]"#,
+        )
+        .unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        let ids: Vec<String> = repo.list().iter().map(|s| s.id.to_string()).collect();
+        assert_eq!(ids, ["station-a", "station-a-3", "station-a-2"]);
+        for station in repo.list() {
+            assert_eq!(repo.get(&station.id).unwrap().name, station.name);
+        }
+    }
+
+    #[test]
+    fn open_trims_padded_urls() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        fs::write(
+            &path,
+            r#"{"version":1,"stations":[{"id":"station-a","name":"A","url":" http://a.test/x ","genre":"g"}]}"#,
+        )
+        .unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(repo.list()[0].url, "http://a.test/x");
     }
 }
