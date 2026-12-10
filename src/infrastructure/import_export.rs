@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::domain::Station;
+use crate::domain::{Station, station_name_from_url};
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -15,6 +15,7 @@ pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> 
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    // Each parser strips a leading byte order mark once.
     let content = std::fs::read_to_string(path)?;
     match ext.as_str() {
         "pls" => parse_pls(&content),
@@ -32,24 +33,20 @@ pub fn parse_pls(content: &str) -> anyhow::Result<Vec<Station>> {
     let mut files: HashMap<u32, String> = HashMap::new();
     let mut titles: HashMap<u32, String> = HashMap::new();
 
-    for line in content.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("File")
-            && let Some(eq) = rest.find('=')
-            && let Ok(idx) = rest[..eq].parse::<u32>()
-        {
-            let url = rest[eq + 1..].trim().to_string();
-            if !url.is_empty() {
-                files.insert(idx, url);
-            }
-        } else if let Some(rest) = line.strip_prefix("Title")
-            && let Some(eq) = rest.find('=')
-            && let Ok(idx) = rest[..eq].parse::<u32>()
-        {
-            let title = rest[eq + 1..].trim().to_string();
-            if !title.is_empty() {
-                titles.insert(idx, title);
-            }
+    for line in strip_bom(content).lines() {
+        // Keys are case-insensitive and may have spaces around '='.
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if let Some(idx) = pls_index(&key, "file") {
+            files.insert(idx, value.to_string());
+        } else if let Some(idx) = pls_index(&key, "title") {
+            titles.insert(idx, value.to_string());
         }
     }
 
@@ -62,7 +59,7 @@ pub fn parse_pls(content: &str) -> anyhow::Result<Vec<Station>> {
         let name = titles
             .get(&idx)
             .cloned()
-            .unwrap_or_else(|| url_to_name(url));
+            .unwrap_or_else(|| station_name_from_url(url));
         if let Ok(station) = Station::new(&name, url, "imported") {
             stations.push(station);
         }
@@ -80,22 +77,20 @@ pub fn parse_m3u(content: &str) -> anyhow::Result<Vec<Station>> {
     let mut stations = Vec::new();
     let mut pending_name: Option<String> = None;
 
-    for line in content.lines() {
+    for line in strip_bom(content).lines() {
         let line = line.trim();
         if line.is_empty() || line == "#EXTM3U" {
             continue;
         }
         if let Some(info) = line.strip_prefix("#EXTINF:") {
-            // Format: #EXTINF:<duration>,<title>
-            if let Some(comma) = info.find(',') {
-                let title = info[comma + 1..].trim().to_string();
-                if !title.is_empty() {
-                    pending_name = Some(title);
-                }
-            }
+            // Each #EXTINF describes the next URL only, so an empty title
+            // must not leave the previous entry's title pending.
+            pending_name = extinf_title(info).map(str::to_string);
         } else if !line.starts_with('#') {
             let url = line.to_string();
-            let name = pending_name.take().unwrap_or_else(|| url_to_name(&url));
+            let name = pending_name
+                .take()
+                .unwrap_or_else(|| station_name_from_url(&url));
             if let Ok(station) = Station::new(&name, &url, "imported") {
                 stations.push(station);
             }
@@ -142,21 +137,39 @@ pub fn export_to_path(stations: &[Station], path: impl AsRef<Path>) -> anyhow::R
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/// Derive a human-readable name from a stream URL.
-fn url_to_name(url: &str) -> String {
-    url.split('/')
-        .next_back()
-        .unwrap_or(url)
-        .split('?')
-        .next()
-        .unwrap_or(url)
-        .to_string()
+/// Drop one leading UTF-8 byte order mark, as written by some editors.
+fn strip_bom(content: &str) -> &str {
+    content.strip_prefix('\u{feff}').unwrap_or(content)
+}
+
+/// Parse the entry number of a lowercased PLS key such as `file1`.
+fn pls_index(key: &str, prefix: &str) -> Option<u32> {
+    key.strip_prefix(prefix)?.trim().parse().ok()
+}
+
+/// Return the title of an `#EXTINF:<duration> <attributes>,<title>` line
+/// (prefix already removed): the text after the first comma that is not
+/// inside a double-quoted attribute value. `None` if there is no title.
+fn extinf_title(info: &str) -> Option<&str> {
+    let mut in_quotes = false;
+    for (i, ch) in info.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                let title = info[i + 1..].trim();
+                return (!title.is_empty()).then_some(title);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Parse a JSON array of stations (used for JSON import).
 fn parse_json(content: &str) -> anyhow::Result<Vec<Station>> {
-    let stations: Vec<Station> = serde_json::from_str(content)?;
-    for station in &stations {
+    let mut stations: Vec<Station> = serde_json::from_str(strip_bom(content))?;
+    for station in &mut stations {
+        station.normalize();
         station.validate().map_err(anyhow::Error::msg)?;
     }
     Ok(stations)
@@ -208,7 +221,60 @@ Version=2
         assert!(stations.is_empty());
     }
 
+    #[test]
+    fn parse_pls_names_stations_from_host_when_path_is_empty() {
+        let stations = parse_pls("File1=http://ice.example.test:8000/\n").unwrap();
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].name, "ice.example.test");
+    }
+
+    #[test]
+    fn parse_pls_ignores_leading_bom() {
+        let stations = parse_pls("\u{feff}File1=http://a.test/one.mp3\n").unwrap();
+        assert_eq!(stations.len(), 1);
+    }
+
+    #[test]
+    fn parse_pls_keys_are_case_insensitive_and_space_tolerant() {
+        let pls = "[playlist]\nfile1=http://a.test/x\ntitle1=Lower\nFile2 = http://b.test/y\nTITLE2 = Spaced\n";
+        let stations = parse_pls(pls).unwrap();
+        assert_eq!(stations.len(), 2);
+        assert_eq!(stations[0].name, "Lower");
+        assert_eq!(stations[1].url, "http://b.test/y");
+        assert_eq!(stations[1].name, "Spaced");
+    }
+
     // ── M3U ──────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_m3u_names_stations_without_a_path() {
+        let stations =
+            parse_m3u("http://ice.example.test/\nhttp://h/?sid=1\nhttp://h.test/live?sid=1\n")
+                .unwrap();
+        let names: Vec<&str> = stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["ice.example.test", "h", "live"]);
+    }
+
+    #[test]
+    fn parse_m3u_keeps_first_entry_after_bom() {
+        let stations = parse_m3u("\u{feff}http://a.test/one.mp3\nhttp://b.test/two.mp3\n").unwrap();
+        assert_eq!(stations.len(), 2);
+        assert_eq!(stations[0].name, "one.mp3");
+    }
+
+    #[test]
+    fn parse_m3u_title_follows_quoted_attributes_with_commas() {
+        let m3u = "#EXTINF:-1 tvg-name=\"Foo, Bar\" tvg-logo=\"x\",Real Name\nhttp://a.test/x\n";
+        let stations = parse_m3u(m3u).unwrap();
+        assert_eq!(stations[0].name, "Real Name");
+    }
+
+    #[test]
+    fn parse_m3u_empty_title_does_not_reuse_previous_title() {
+        let m3u = "#EXTINF:-1,First\n#EXTINF:-1,\nhttp://a.test/x\n";
+        let stations = parse_m3u(m3u).unwrap();
+        assert_eq!(stations[0].name, "x");
+    }
 
     #[test]
     fn parse_m3u_extended_extracts_stations() {
@@ -255,6 +321,12 @@ https://world.example.test/live
     fn parse_json_rejects_invalid_deserialized_station() {
         let json = r#"[{"id":"bad","name":"Bad","url":"file:///etc/passwd","genre":"test"}]"#;
         assert!(parse_json(json).is_err());
+    }
+
+    #[test]
+    fn parse_json_trims_padded_urls() {
+        let json = r#"[{"id":"station-a","name":"A","url":" http://a.test/x ","genre":"g"}]"#;
+        assert_eq!(parse_json(json).unwrap()[0].url, "http://a.test/x");
     }
 
     // ── Export ───────────────────────────────────────────────────────────────
@@ -318,6 +390,28 @@ https://world.example.test/live
         let stations = import_from_path(&pls_path).unwrap();
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].name, "Path Test");
+    }
+
+    #[test]
+    fn import_from_path_ignores_leading_bom() {
+        let dir = TempDir::new().unwrap();
+        let json_path = dir.path().join("list.json");
+        fs::write(
+            &json_path,
+            "\u{feff}[{\"id\":\"station-a\",\"name\":\"A\",\"url\":\"http://a.test/x\",\"genre\":\"g\"}]",
+        )
+        .unwrap();
+        assert_eq!(import_from_path(&json_path).unwrap().len(), 1);
+
+        let m3u_path = dir.path().join("list.m3u");
+        fs::write(
+            &m3u_path,
+            "\u{feff}#EXTM3U\n#EXTINF:-1,One\nhttp://a.test/1\n",
+        )
+        .unwrap();
+        let stations = import_from_path(&m3u_path).unwrap();
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].name, "One");
     }
 
     #[test]
