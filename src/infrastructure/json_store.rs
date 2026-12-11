@@ -81,10 +81,12 @@ impl JsonStationRepository {
 
     /// Return the platform-appropriate default path for the station store:
     /// `$XDG_CONFIG_HOME/radio-slate/stations.json` or
-    /// `~/.config/radio-slate/stations.json`.
+    /// `~/.config/radio-slate/stations.json`. An empty or relative
+    /// `$XDG_CONFIG_HOME` is ignored, as the XDG Base Directory spec requires.
     pub fn default_path() -> anyhow::Result<PathBuf> {
-        let config_root = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            PathBuf::from(xdg)
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let config_root = if let Some(xdg) = xdg.filter(|p| p.is_absolute()) {
+            xdg
         } else {
             let home = std::env::var("HOME")
                 .map_err(|_| anyhow::anyhow!("HOME environment variable is not set"))?;

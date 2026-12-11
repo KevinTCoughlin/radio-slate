@@ -54,13 +54,16 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn from_env() -> Self {
+        // An empty or relative XDG path is ignored, as the spec requires.
         let config_home = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
             .unwrap_or_else(|| PathBuf::from("."));
 
         let state_home = env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .or_else(|| {
                 env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
             })
