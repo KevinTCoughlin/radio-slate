@@ -66,3 +66,34 @@ fn add_station_names_station_from_url_without_query_or_trailing_slash() {
     assert!(names.contains(&"live"), "{names:?}");
     assert!(names.contains(&"ice.example.test"), "{names:?}");
 }
+
+#[test]
+fn empty_or_relative_xdg_config_home_falls_back_to_home_config() {
+    // The XDG Base Directory spec says an empty or relative
+    // $XDG_CONFIG_HOME must be ignored; it must not put the library
+    // under the current directory.
+    for xdg in ["", "relative-config"] {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+            .args(["--add-station", "http://a.test/x"])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", xdg)
+            .current_dir(cwd.path())
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "XDG_CONFIG_HOME={xdg:?}");
+        assert!(
+            home.path()
+                .join(".config/radio-slate/stations.json")
+                .exists(),
+            "XDG_CONFIG_HOME={xdg:?}: library not under $HOME/.config"
+        );
+        assert_eq!(
+            std::fs::read_dir(cwd.path()).unwrap().count(),
+            0,
+            "XDG_CONFIG_HOME={xdg:?}: library written to the current directory"
+        );
+    }
+}
