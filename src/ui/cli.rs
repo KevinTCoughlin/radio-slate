@@ -81,6 +81,17 @@ pub fn run() {
         }
     };
 
+    // In JSON mode stdout carries exactly one document, so progress
+    // messages for --add-station, --import and --export go to stderr.
+    let json_output = args.format == OutputFormat::Json;
+    let report = |message: String| {
+        if json_output {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
+        }
+    };
+
     let mut repository = match JsonStationRepository::open(&store_path) {
         Ok(r) => r,
         Err(error) => {
@@ -98,7 +109,7 @@ pub fn run() {
         let genre = args.genre.clone().unwrap_or_else(|| "imported".to_string());
         match Station::new(&name, url, &genre) {
             Ok(station) => match repository.add(station) {
-                Ok(id) => println!("added station '{name}' ({id}) to library"),
+                Ok(id) => report(format!("added station '{name}' ({id}) to library")),
                 Err(error) => {
                     eprintln!("failed to add station: {error}");
                     std::process::exit(1);
@@ -117,7 +128,9 @@ pub fn run() {
             Ok(stations) => {
                 let n = stations.len();
                 match repository.add_many(stations) {
-                    Ok(added) => println!("imported {added} of {n} stations (duplicates skipped)"),
+                    Ok(added) => report(format!(
+                        "imported {added} of {n} stations (duplicates skipped)"
+                    )),
                     Err(error) => {
                         eprintln!("import failed: {error}");
                         std::process::exit(1);
@@ -135,11 +148,11 @@ pub fn run() {
     if let Some(export_path) = &args.export {
         let stations = repository.list();
         match export_to_path(&stations, export_path) {
-            Ok(()) => println!(
+            Ok(()) => report(format!(
                 "exported {} stations to '{}'",
                 stations.len(),
                 export_path.display()
-            ),
+            )),
             Err(error) => {
                 eprintln!("export failed: {error}");
                 std::process::exit(1);
