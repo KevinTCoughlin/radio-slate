@@ -97,3 +97,34 @@ fn empty_or_relative_xdg_config_home_falls_back_to_home_config() {
         );
     }
 }
+
+#[test]
+fn json_output_stays_one_document_after_add_import_and_export() {
+    // --add-station, --import and --export used to print their text
+    // confirmations on stdout ahead of the JSON payload, so `--format json`
+    // output could not be parsed.
+    let config_home = TempDir::new().unwrap();
+    let playlist = config_home.path().join("in.m3u");
+    std::fs::write(&playlist, "http://b.test/two.mp3\n").unwrap();
+    let exported = config_home.path().join("out.json");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+        .args(["--add-station", "http://a.test/one.mp3", "--import"])
+        .arg(&playlist)
+        .arg("--export")
+        .arg(&exported)
+        .args(["--format", "json"])
+        .env("XDG_CONFIG_HOME", config_home.path())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)));
+    assert_eq!(payload["stations_available"], 3);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("added station"), "{stderr}");
+    assert!(stderr.contains("imported 1 of 1"), "{stderr}");
+    assert!(stderr.contains("exported 3 stations"), "{stderr}");
+    assert!(exported.exists());
+}
