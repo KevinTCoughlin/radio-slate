@@ -211,7 +211,7 @@ mod tests {
     /// back in the format the parser accepts, must parse to the same stations.
     /// Genre does not round-trip: every import is stored as `"imported"`.
     mod properties {
-        use super::super::{export_to_m3u, parse_m3u, parse_pls};
+        use super::super::{export_to_json, export_to_m3u, parse_json, parse_m3u, parse_pls};
         use crate::domain::Station;
         use proptest::prelude::*;
         use proptest::string::string_regex;
@@ -312,6 +312,25 @@ mod tests {
                 let again = parse_m3u(&export_to_m3u(&stations))
                     .expect("canonical m3u should parse");
                 prop_assert_eq!(again, stations);
+            }
+
+            #[test]
+            fn parse_json_arbitrary_input_does_not_panic(input in hostile_text()) {
+                if let Ok(stations) = parse_json(&input) {
+                    for station in &stations {
+                        prop_assert!(station.validate().is_ok(), "{station:?}");
+                    }
+                }
+            }
+
+            /// JSON is the one format that carries id and genre, so an export
+            /// must import back identically, not just by name and URL.
+            #[test]
+            fn json_round_trip_preserves_every_field(
+                stations in prop::collection::vec(valid_station(), 0..6)
+            ) {
+                let json = export_to_json(&stations).expect("stations should serialize");
+                prop_assert_eq!(parse_json(&json).expect("exported json should parse"), stations);
             }
 
             #[test]
