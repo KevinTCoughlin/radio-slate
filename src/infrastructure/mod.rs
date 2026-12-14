@@ -1,7 +1,15 @@
+#[allow(
+    clippy::unwrap_used,
+    reason = "player mutex lock().unwrap() panics if the mutex is poisoned; the tray/player lifecycle change recovers the guard instead"
+)]
 pub mod audio_player;
 pub mod import_export;
 pub mod in_memory_store;
 pub mod json_store;
+#[allow(
+    clippy::unwrap_used,
+    reason = "MPRIS state mutex lock().unwrap() panics if the mutex is poisoned; the tray/player lifecycle change recovers the guard instead"
+)]
 pub mod mpris;
 pub mod notifications;
 pub mod output;

@@ -1,0 +1,6 @@
+# The package lints warn on these everywhere. Tests are allowed to panic
+# on unwrap, expect, and dbg!; production code is not. `clippy::todo` has
+# no matching switch, so test crates allow it themselves.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true

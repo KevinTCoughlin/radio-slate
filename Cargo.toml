@@ -34,4 +34,19 @@ tokio = { version = "1", features = ["rt", "sync"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
 
 [dev-dependencies]
+proptest = "1.12.0"
 tempfile = "3.27.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
