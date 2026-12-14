@@ -384,6 +384,171 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    /// The library is the user's data: any sequence of edits must leave
+    /// every station selectable by a unique id, and what is saved must
+    /// reopen exactly as it was. Any bytes in the store file must open to
+    /// valid stations or a reported error, never a panic.
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn config() -> ProptestConfig {
+            // Every edit fsyncs, so CI runs 64 cases (a few seconds).
+            // PROPTEST_CASES=5000 cargo test searches longer.
+            let cases = std::env::var("PROPTEST_CASES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(64);
+            ProptestConfig {
+                cases,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        /// Few names and hosts, so ids and URLs collide often: that is where
+        /// suffixing and duplicate detection have to work. Names include ones
+        /// that already look suffixed ("a 2" becomes `station-a-2`).
+        fn station() -> impl Strategy<Value = Station> {
+            (
+                prop::sample::select(vec!["a", "a 2", "a-2", "b", "B", " a ", "ü", "a 2 2"]),
+                prop::sample::select(vec!["one", "two", "three"]),
+                prop::sample::select(vec!["http", "https", "HTTP"]),
+            )
+                .prop_map(|(name, host, scheme)| {
+                    Station::new(name, &format!("{scheme}://{host}.test/live"), "jazz")
+                        .expect("generated station should validate")
+                })
+        }
+
+        #[derive(Debug, Clone)]
+        enum Op {
+            Add(Station),
+            AddMany(Vec<Station>),
+            RemoveAt(usize),
+            Reopen,
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                4 => station().prop_map(Op::Add),
+                2 => prop::collection::vec(station(), 0..5).prop_map(Op::AddMany),
+                2 => any::<usize>().prop_map(Op::RemoveAt),
+                1 => Just(Op::Reopen),
+            ]
+        }
+
+        fn assert_ids_unique(stations: &[Station]) -> Result<(), TestCaseError> {
+            let mut seen = HashSet::new();
+            for station in stations {
+                prop_assert!(
+                    seen.insert(station.id.clone()),
+                    "duplicate id {}",
+                    station.id
+                );
+            }
+            Ok(())
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            #[test]
+            fn edits_keep_ids_unique_and_survive_reopen(ops in prop::collection::vec(op(), 0..24)) {
+                let dir = TempDir::new().unwrap();
+                let path = tmp_path(&dir);
+                let mut repo = JsonStationRepository::open(&path).unwrap();
+                for op in ops {
+                    match op {
+                        Op::Add(station) => {
+                            let before = repo.list();
+                            match repo.add(station.clone()) {
+                                Ok(id) => {
+                                    let stored = repo.get(&id).unwrap();
+                                    prop_assert_eq!(&stored.url, &station.url);
+                                    prop_assert_eq!(repo.list().len(), before.len() + 1);
+                                }
+                                // Only a stream already stored in this id's
+                                // family may be refused.
+                                Err(_) => {
+                                    prop_assert!(before.iter().any(|s| s.url == station.url));
+                                    prop_assert_eq!(repo.list(), before);
+                                }
+                            }
+                        }
+                        Op::AddMany(stations) => {
+                            let before = repo.list().len();
+                            let added = repo.add_many(stations).unwrap();
+                            prop_assert_eq!(repo.list().len(), before + added);
+                        }
+                        Op::RemoveAt(index) => {
+                            let stations = repo.list();
+                            if let Some(victim) = stations.get(index % stations.len().max(1)) {
+                                prop_assert!(repo.remove(&victim.id).unwrap());
+                                prop_assert!(repo.get(&victim.id).is_none());
+                            }
+                        }
+                        Op::Reopen => {
+                            repo.save().unwrap();
+                            let reopened = JsonStationRepository::open(&path).unwrap();
+                            prop_assert_eq!(reopened.list(), repo.list());
+                            repo = reopened;
+                        }
+                    }
+                    assert_ids_unique(&repo.list())?;
+                    for station in repo.list() {
+                        prop_assert!(station.validate().is_ok(), "{station:?}");
+                    }
+                }
+                repo.save().unwrap();
+                let reopened = JsonStationRepository::open(&path).unwrap();
+                prop_assert_eq!(reopened.list(), repo.list());
+            }
+
+            #[test]
+            fn any_store_bytes_open_to_valid_stations_or_an_error(
+                bytes in prop_oneof![
+                    prop::collection::vec(any::<u8>(), 0..300),
+                    prop::collection::vec(station(), 0..6).prop_map(|stations| {
+                        // A legacy array with duplicate ids and padding.
+                        serde_json::to_vec(&stations).unwrap()
+                    }),
+                    (any::<u32>(), prop::collection::vec(station(), 0..4)).prop_map(|(version, stations)| {
+                        serde_json::to_vec(&serde_json::json!({ "version": version % 3, "stations": stations })).unwrap()
+                    }),
+                ]
+            ) {
+                let dir = TempDir::new().unwrap();
+                let path = tmp_path(&dir);
+                fs::write(&path, &bytes).unwrap();
+                match JsonStationRepository::open(&path) {
+                    Ok(repo) => {
+                        assert_ids_unique(&repo.list())?;
+                        for station in repo.list() {
+                            prop_assert!(station.validate().is_ok(), "{station:?}");
+                        }
+                        // Opening twice without a save gives the same ids.
+                        let again = JsonStationRepository::open(&path).unwrap();
+                        prop_assert_eq!(again.list(), repo.list());
+                    }
+                    Err(_) => {
+                        // A corrupt store is moved aside, so the next open
+                        // starts a fresh library; anything left in place is
+                        // intact data (an unsupported version) that must
+                        // keep failing rather than be overwritten.
+                        if path.exists() {
+                            prop_assert!(JsonStationRepository::open(&path).is_err());
+                            prop_assert_eq!(fs::read(&path).unwrap(), bytes);
+                        } else {
+                            let fresh = JsonStationRepository::open(&path).unwrap();
+                            prop_assert_eq!(fresh.list().len(), 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn tmp_path(dir: &TempDir) -> PathBuf {
         dir.path().join("stations.json")
     }
