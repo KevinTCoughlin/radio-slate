@@ -92,6 +92,34 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         }
     }
 
+    /// Select the station after the current one, wrapping to the first, and play it.
+    pub fn play_next(&mut self) -> Result<PlaybackState, PlaybackError> {
+        let stations = self.list_stations();
+        if stations.is_empty() {
+            return Err(PlaybackError::NoStationsConfigured);
+        }
+
+        let current = self.selected_station.as_ref().and_then(|selection| {
+            stations
+                .iter()
+                .position(|station| &station.id == selection.station_id())
+        });
+        let next_index = current.map_or(0, |index| (index + 1) % stations.len());
+        self.select_station(&stations[next_index].id)?;
+        self.play_selected()
+    }
+
+    /// Reap an exited player and return playback to stopped.
+    ///
+    /// While the service still says it is playing, ask the player whether its
+    /// process is alive. Players that own a child reap an exited process here.
+    pub fn reconcile_playback(&mut self) -> PlaybackState {
+        if !matches!(self.playback_state, PlaybackState::Stopped) && !self.player.is_active() {
+            self.playback_state = PlaybackState::Stopped;
+        }
+        self.playback_state.clone()
+    }
+
     /// Emit a [`PlaybackSnapshot`] for the given `state` to `sink`.
     ///
     /// The snapshot is serialized to a single JSON line.  Callers supply the
@@ -163,6 +191,22 @@ mod tests {
         fn stop_playback(&self) -> Result<(), PlaybackError> {
             *self.stops.lock().unwrap() += 1;
             Ok(())
+        }
+    }
+
+    struct ExitedPlayer;
+
+    impl AudioPlayback for ExitedPlayer {
+        fn play_station(&self, _station: &Station) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+
+        fn stop_playback(&self) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            false
         }
     }
 
@@ -252,6 +296,62 @@ mod tests {
         assert!(line.contains("\"state\""));
         assert!(line.contains("stopped"));
         assert!(line.contains("stations_available"));
+    }
+
+    #[test]
+    fn play_next_cycles_stations_and_starts_playback() {
+        let first = Station::new("Alpha", "https://a.test/stream", "rock").unwrap();
+        let second = Station::new("Beta", "https://b.test/stream", "jazz").unwrap();
+        let repo = StubRepo {
+            stations: vec![first.clone(), second.clone()],
+        };
+        let mut service = PlaybackService::new(repo, StubPlayer::default());
+
+        service.select_station(&first.id).unwrap();
+        service.play_selected().unwrap();
+
+        let state = service.play_next().unwrap();
+        assert!(matches!(state, PlaybackState::Playing(_)));
+        assert_eq!(service.selected_station().unwrap().station_id(), &second.id);
+
+        let state = service.play_next().unwrap();
+        assert!(matches!(state, PlaybackState::Playing(_)));
+        assert_eq!(service.selected_station().unwrap().station_id(), &first.id);
+    }
+
+    #[test]
+    fn play_next_errors_when_no_stations_are_configured() {
+        let mut service = PlaybackService::new(StubRepo::default(), StubPlayer::default());
+        assert_eq!(
+            service.play_next().unwrap_err(),
+            PlaybackError::NoStationsConfigured
+        );
+    }
+
+    #[test]
+    fn reconcile_playback_stops_when_player_process_has_exited() {
+        let station = Station::new("Echo", "https://example.test/stream", "news").unwrap();
+        let repo = StubRepo {
+            stations: vec![station.clone()],
+        };
+        let mut service = PlaybackService::new(repo, ExitedPlayer);
+        service.select_station(&station.id).unwrap();
+        service.play_selected().unwrap();
+
+        assert_eq!(service.reconcile_playback(), PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn reconcile_playback_keeps_playing_when_player_is_active() {
+        let station = Station::new("Echo", "https://example.test/stream", "news").unwrap();
+        let repo = StubRepo {
+            stations: vec![station.clone()],
+        };
+        let mut service = PlaybackService::new(repo, StubPlayer::default());
+        service.select_station(&station.id).unwrap();
+        let playing = service.play_selected().unwrap();
+
+        assert_eq!(service.reconcile_playback(), playing);
     }
 
     #[test]

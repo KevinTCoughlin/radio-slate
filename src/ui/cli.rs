@@ -225,4 +225,16 @@ pub fn run() {
             println!("status: {}", service.status_label());
         }
     }
+
+    // The player owns the child process and kills it on drop. Keep the
+    // service alive until that process exits so `--play` is not stopped
+    // by the command returning.
+    if args.play {
+        while matches!(
+            service.reconcile_playback(),
+            PlaybackState::Playing(_) | PlaybackState::Buffering(_)
+        ) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
 }
