@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +12,9 @@ const DEFAULT_STATION_NAME: &str = "KEXP";
 const DEFAULT_STATION_URL: &str = "http://live-mp3-128.kexp.org/kexp128.mp3";
 const DEFAULT_STATION_GENRE: &str = "eclectic";
 const STORE_VERSION: u32 = 1;
+
+/// Distinguishes temp files from concurrent [`JsonStationRepository::save`] calls.
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StoreData {
@@ -22,6 +27,8 @@ struct StoreData {
 /// On first creation (no file present) the KEXP stream is seeded as a
 /// built-in fallback so the app is usable out of the box.  A `version`
 /// field in the envelope allows forward-compatible migrations.
+/// [`save`](Self::save) replaces the file atomically so a crash cannot
+/// truncate it.
 pub struct JsonStationRepository {
     path: PathBuf,
     stations: Vec<Station>,
@@ -36,38 +43,20 @@ impl JsonStationRepository {
     /// * If the file exists in the legacy plain-array format (v0) it is
     ///   accepted as-is; the versioned envelope will be written on the next
     ///   [`save`] call, completing the migration.
+    /// * If the file is corrupt (invalid UTF-8, or neither the versioned
+    ///   envelope nor the legacy array), it is renamed to `<path>.bak`, or
+    ///   to a timestamped `<path>.<millis>.bak` when that name is already
+    ///   taken, and this returns an error naming the backup. The bytes stay
+    ///   on disk, and the next open finds no store and seeds KEXP, so a torn
+    ///   write cannot wedge startup forever. An unsupported `version` is
+    ///   intact data and is left in place. A leftover temp file from
+    ///   [`save`] is not read.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let mut stations = if path.exists() {
-            let content = fs::read_to_string(&path)?;
-            // Try the versioned envelope first, then fall back to the legacy
-            // plain-array format (v0 → v1 migration).
-            if let Ok(data) = serde_json::from_str::<StoreData>(&content) {
-                if data.version != STORE_VERSION {
-                    anyhow::bail!(
-                        "station store at '{}' uses unsupported version {}",
-                        path.display(),
-                        data.version
-                    );
-                }
-                data.stations
-            } else if let Ok(legacy) = serde_json::from_str::<Vec<Station>>(&content) {
-                legacy
-            } else {
-                anyhow::bail!(
-                    "station store at '{}' has an unrecognised format",
-                    path.display()
-                );
-            }
-        } else {
-            // First-time initialisation: seed with the KEXP built-in fallback.
-            let kexp = Station::new(
-                DEFAULT_STATION_NAME,
-                DEFAULT_STATION_URL,
-                DEFAULT_STATION_GENRE,
-            )
-            .map_err(|e| anyhow::anyhow!(e))?;
-            vec![kexp]
+        let mut stations = match fs::read(&path) {
+            Ok(bytes) => stations_from_store_bytes(&path, bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => seed_default_station()?,
+            Err(error) => return Err(error.into()),
         };
 
         for station in &mut stations {
@@ -96,6 +85,12 @@ impl JsonStationRepository {
     }
 
     /// Persist the current state to disk, creating parent directories as needed.
+    ///
+    /// The replacement is atomic: the bytes go to a temp file in the same
+    /// directory, that file is `sync_all`ed, then it is renamed over the
+    /// target. On Unix the directory is fsynced afterwards so the rename
+    /// itself survives a crash. A crash before the rename leaves the previous
+    /// file untouched; [`open`] ignores the leftover temp file.
     pub fn save(&self) -> anyhow::Result<()> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
@@ -105,8 +100,7 @@ impl JsonStationRepository {
             stations: self.stations.clone(),
         };
         let content = serde_json::to_string_pretty(&data)?;
-        fs::write(&self.path, content)?;
-        Ok(())
+        atomic_write(&self.path, content.as_bytes())
     }
 
     /// Add a station to the repository and persist immediately.
@@ -221,6 +215,159 @@ fn rekey_duplicate_ids(stations: &mut [Station]) {
     }
 }
 
+fn seed_default_station() -> anyhow::Result<Vec<Station>> {
+    let kexp = Station::new(
+        DEFAULT_STATION_NAME,
+        DEFAULT_STATION_URL,
+        DEFAULT_STATION_GENRE,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(vec![kexp])
+}
+
+/// Parse store bytes. A corrupt file is renamed aside and reported; an
+/// unsupported version is left where it is.
+fn stations_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<Station>> {
+    let content = match String::from_utf8(bytes) {
+        Ok(content) => content,
+        Err(_) => return bail_corrupt(path),
+    };
+    // Try the versioned envelope first, then fall back to the legacy
+    // plain-array format (v0 → v1 migration).
+    if let Ok(data) = serde_json::from_str::<StoreData>(&content) {
+        if data.version != STORE_VERSION {
+            anyhow::bail!(
+                "station store at '{}' uses unsupported version {}",
+                path.display(),
+                data.version
+            );
+        }
+        return Ok(data.stations);
+    }
+    if let Ok(legacy) = serde_json::from_str::<Vec<Station>>(&content) {
+        return Ok(legacy);
+    }
+    bail_corrupt(path)
+}
+
+/// Move `path` to `<path>.bak` (or a timestamped `.bak`) and return the error
+/// `open` should surface. Fail-closed matches the CLI, which prints open
+/// errors and exits; the backup means the next launch can seed a fresh store.
+fn bail_corrupt(path: &Path) -> anyhow::Result<Vec<Station>> {
+    let backup = move_corrupt_aside(path)?;
+    anyhow::bail!(
+        "station store at '{}' is corrupt and was moved aside to '{}'; starting again creates a fresh library",
+        path.display(),
+        backup.display()
+    );
+}
+
+fn move_corrupt_aside(path: &Path) -> anyhow::Result<PathBuf> {
+    let backup = unique_backup_path(path);
+    fs::rename(path, &backup)?;
+    Ok(backup)
+}
+
+fn unique_backup_path(path: &Path) -> PathBuf {
+    let primary = append_suffix(path, ".bak");
+    if !primary.exists() {
+        return primary;
+    }
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    for n in 0..10_000 {
+        let suffix = if n == 0 {
+            format!(".{millis}.bak")
+        } else {
+            format!(".{millis}.{n}.bak")
+        };
+        let candidate = append_suffix(path, &suffix);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    append_suffix(path, &format!(".{millis}.bak"))
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut backed = path.as_os_str().to_owned();
+    backed.push(suffix);
+    PathBuf::from(backed)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let tmp_path = temporary_sibling(path);
+    let mut guard = RemoveOnDrop::arm(&tmp_path);
+    {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp_path, path)?;
+    guard.disarm();
+    sync_parent_dir(path)?;
+    Ok(())
+}
+
+fn temporary_sibling(path: &Path) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .unwrap_or(std::ffi::OsStr::new("stations.json"));
+    let mut name = file_name.to_os_string();
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    parent_dir(path).join(name)
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = fs::File::open(parent_dir(path))?;
+        dir.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+#[must_use = "disarm after a successful rename, or the temp file is removed"]
+struct RemoveOnDrop {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl RemoveOnDrop {
+    fn arm(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 impl StationRepository for JsonStationRepository {
     fn list(&self) -> Vec<Station> {
         self.stations.clone()
@@ -262,6 +409,17 @@ mod tests {
 
         let reloaded = JsonStationRepository::open(&path).unwrap();
         assert!(reloaded.list().iter().any(|s| s.id == station.id));
+
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.to_string_lossy().ends_with(".tmp")),
+            "save left a temp file behind: {names:?}"
+        );
     }
 
     #[test]
@@ -320,9 +478,13 @@ mod tests {
     fn rejects_unsupported_store_version() {
         let dir = TempDir::new().unwrap();
         let path = tmp_path(&dir);
-        fs::write(&path, r#"{"version":2,"stations":[]}"#).unwrap();
+        let body = r#"{"version":2,"stations":[]}"#;
+        fs::write(&path, body).unwrap();
 
         assert!(JsonStationRepository::open(&path).is_err());
+        // An unsupported version is intact data, not a torn write.
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        assert!(!dir.path().join("stations.json.bak").exists());
     }
 
     #[test]
@@ -416,5 +578,84 @@ mod tests {
 
         let repo = JsonStationRepository::open(&path).unwrap();
         assert_eq!(repo.list()[0].url, "http://a.test/x");
+    }
+
+    #[test]
+    fn leftover_temp_file_does_not_break_open() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        let station = Station::new("Test FM", "https://example.test/stream", "pop").unwrap();
+        let mut repo = JsonStationRepository::open(&path).unwrap();
+        repo.add(station.clone()).unwrap();
+
+        let leftover = temporary_sibling(&path);
+        fs::write(&leftover, "{not a station store").unwrap();
+
+        let reloaded = JsonStationRepository::open(&path).unwrap();
+        assert!(reloaded.list().iter().any(|s| s.id == station.id));
+        assert_eq!(
+            fs::read_to_string(&leftover).unwrap(),
+            "{not a station store"
+        );
+
+        // A temp left behind before the store file exists is not the store.
+        let empty = TempDir::new().unwrap();
+        let missing = tmp_path(&empty);
+        let orphan = temporary_sibling(&missing);
+        fs::write(&orphan, "{not a station store").unwrap();
+        let seeded = JsonStationRepository::open(&missing).unwrap();
+        assert_eq!(seeded.list().len(), 1);
+        assert_eq!(seeded.list()[0].name, DEFAULT_STATION_NAME);
+        assert!(!missing.exists());
+        assert_eq!(fs::read_to_string(&orphan).unwrap(), "{not a station store");
+    }
+
+    #[test]
+    fn open_moves_corrupt_store_aside() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        let garbage = "{this is not json";
+        fs::write(&path, garbage).unwrap();
+
+        let Err(error) = JsonStationRepository::open(&path) else {
+            panic!("corrupt store should not open");
+        };
+        let message = error.to_string();
+        assert!(message.contains("corrupt"), "{message}");
+        assert!(!path.exists(), "corrupt store should be moved aside");
+
+        let bak = dir.path().join("stations.json.bak");
+        assert_eq!(fs::read_to_string(&bak).unwrap(), garbage);
+        assert!(message.contains(bak.to_str().unwrap()), "{message}");
+
+        // The failure is not sticky: the next open seeds a fresh library.
+        let recovered = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(recovered.list()[0].name, DEFAULT_STATION_NAME);
+        assert!(!path.exists());
+
+        // A later corrupt file must not clobber the first backup.
+        let later = "truncated";
+        fs::write(&path, later).unwrap();
+        let Err(error) = JsonStationRepository::open(&path) else {
+            panic!("corrupt store should not open");
+        };
+        assert_eq!(fs::read_to_string(&bak).unwrap(), garbage);
+        assert!(!path.exists());
+        let stamped: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                name.starts_with("stations.json.")
+                    && name.ends_with(".bak")
+                    && name != "stations.json.bak"
+            })
+            .collect();
+        assert_eq!(stamped.len(), 1, "{stamped:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join(&stamped[0])).unwrap(),
+            later
+        );
+        assert!(error.to_string().contains(&stamped[0]), "{error}");
     }
 }
