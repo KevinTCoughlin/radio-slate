@@ -1,13 +1,18 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
 use crate::domain::{Station, station_name_from_url};
+
+/// Playlist and JSON imports larger than this are rejected before parsing.
+const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /// Import stations from `path`, auto-detecting the format by file extension.
 ///
 /// Supported extensions: `.pls`, `.m3u`, `.m3u8`, `.json`.
+/// Files larger than 1 MiB are rejected.
 pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> {
     let path = path.as_ref();
     let ext = path
@@ -16,7 +21,7 @@ pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> 
         .unwrap_or("")
         .to_ascii_lowercase();
     // Each parser strips a leading byte order mark once.
-    let content = std::fs::read_to_string(path)?;
+    let content = read_capped_text(path)?;
     match ext.as_str() {
         "pls" => parse_pls(&content),
         "m3u" | "m3u8" => parse_m3u(&content),
@@ -133,6 +138,25 @@ pub fn export_to_path(stations: &[Station], path: impl AsRef<Path>) -> anyhow::R
     }
     std::fs::write(path, content)?;
     Ok(())
+}
+
+/// Read `path` as UTF-8, refusing anything above [`MAX_IMPORT_BYTES`].
+fn read_capped_text(path: &Path) -> anyhow::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_IMPORT_BYTES {
+        anyhow::bail!(
+            "import file '{}' is {len} bytes, above the 1 MiB limit",
+            path.display()
+        );
+    }
+    let mut content = String::new();
+    file.take(MAX_IMPORT_BYTES.saturating_add(1))
+        .read_to_string(&mut content)?;
+    if content.len() as u64 > MAX_IMPORT_BYTES {
+        anyhow::bail!("import file '{}' is above the 1 MiB limit", path.display());
+    }
+    Ok(content)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -421,5 +445,28 @@ https://world.example.test/live
         fs::write(&path, "some content").unwrap();
         let result = import_from_path(&path);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn import_from_path_rejects_oversized_file() {
+        let dir = TempDir::new().unwrap();
+        let limit = super::MAX_IMPORT_BYTES as usize;
+
+        let mut accepted = b"#EXTM3U\nhttp://a.test/stream\n".to_vec();
+        accepted.resize(limit, b'\n');
+        let ok_path = dir.path().join("ok.m3u");
+        fs::write(&ok_path, &accepted).unwrap();
+        let stations = import_from_path(&ok_path).unwrap();
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].url, "http://a.test/stream");
+
+        let too_big = dir.path().join("big.m3u");
+        fs::write(&too_big, vec![b'a'; limit + 1]).unwrap();
+        let message = import_from_path(&too_big).unwrap_err().to_string();
+        assert!(message.contains("1 MiB"), "{message}");
+        assert!(
+            message.contains(&(super::MAX_IMPORT_BYTES + 1).to_string()),
+            "{message}"
+        );
     }
 }
