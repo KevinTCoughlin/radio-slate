@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use zbus::{ObjectPath, OwnedVariant, Variant, connection, interface};
@@ -97,11 +97,15 @@ pub struct MprisHandle {
     pub(crate) notify: Arc<tokio::sync::Notify>,
 }
 
+fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl MprisHandle {
     /// Transition to the Playing state for the given station.
     pub fn set_playing(&self, station_name: &str, station_url: &str) {
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = recover_lock(&self.state);
             s.playback_status = "Playing".to_string();
             s.station_name = station_name.to_string();
             s.station_url = station_url.to_string();
@@ -112,7 +116,7 @@ impl MprisHandle {
     /// Transition to the Stopped state.
     pub fn set_stopped(&self) {
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = recover_lock(&self.state);
             s.playback_status = "Stopped".to_string();
         }
         self.notify.notify_one();
@@ -120,7 +124,7 @@ impl MprisHandle {
 
     /// Returns the current MPRIS playback status string ("Playing" / "Stopped").
     pub fn playback_status(&self) -> String {
-        self.state.lock().unwrap().playback_status.clone()
+        recover_lock(&self.state).playback_status.clone()
     }
 }
 
@@ -210,7 +214,7 @@ impl MediaPlayer2Player {
 
     #[zbus(property)]
     fn playback_status(&self) -> String {
-        self.state.lock().unwrap().playback_status.clone()
+        recover_lock(&self.state).playback_status.clone()
     }
 
     #[zbus(property)]
@@ -230,7 +234,7 @@ impl MediaPlayer2Player {
 
     #[zbus(property)]
     fn metadata(&self) -> HashMap<String, OwnedVariant> {
-        let s = self.state.lock().unwrap();
+        let s = recover_lock(&self.state);
         build_metadata(&s.station_name, &s.station_url)
     }
 
