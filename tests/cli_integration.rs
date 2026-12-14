@@ -1,3 +1,11 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::dbg_macro,
+    clippy::todo,
+    reason = "integration tests use unwrap to turn setup failures into test panics"
+)]
+
 use std::process::Command;
 
 use tempfile::TempDir;

@@ -183,6 +183,143 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    /// Arbitrary playlist text must not panic. A parsed station list, written
+    /// back in the format the parser accepts, must parse to the same stations.
+    /// Genre does not round-trip: every import is stored as `"imported"`.
+    mod properties {
+        use super::super::{export_to_m3u, parse_m3u, parse_pls};
+        use crate::domain::Station;
+        use proptest::prelude::*;
+        use proptest::string::string_regex;
+
+        fn playlist_config() -> ProptestConfig {
+            // Passing cases are not interesting enough to write under src/.
+            ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        fn regex(pattern: &str) -> impl Strategy<Value = String> + use<'_> {
+            string_regex(pattern).unwrap_or_else(|error| panic!("bad regex {pattern}: {error}"))
+        }
+
+        /// Arbitrary Unicode, including controls, a BOM, and embedded NULs.
+        fn hostile_text() -> impl Strategy<Value = String> {
+            prop::collection::vec(any::<char>(), 0..400)
+                .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        /// Names the playlist writers can put on one line: no controls, no
+        /// surrounding whitespace, and punctuation the parsers have to keep.
+        fn station_name() -> impl Strategy<Value = String> {
+            prop_oneof![
+                regex(r"[A-Za-z0-9](?:[A-Za-z0-9 ._,='#?&/+-]{0,32}[A-Za-z0-9])?"),
+                prop::collection::vec(proptest::char::range('\u{00C0}', '\u{00FF}'), 1..12)
+                    .prop_map(|chars| chars.into_iter().collect()),
+            ]
+        }
+
+        fn stream_url() -> impl Strategy<Value = String> {
+            (
+                prop_oneof![Just("http://"), Just("https://")],
+                regex(r"[a-z0-9](?:[a-z0-9-]{0,20}[a-z0-9])?"),
+                regex(r"[A-Za-z0-9._~-]{0,24}"),
+            )
+                .prop_map(|(scheme, host, path)| {
+                    if path.is_empty() {
+                        format!("{scheme}{host}.test/stream")
+                    } else {
+                        format!("{scheme}{host}.test/{path}")
+                    }
+                })
+        }
+
+        fn valid_station() -> impl Strategy<Value = Station> {
+            (station_name(), stream_url()).prop_map(|(name, url)| {
+                Station::new(&name, &url, "jazz")
+                    .unwrap_or_else(|error| panic!("generated station should validate: {error}"))
+            })
+        }
+
+        /// PLS has no production exporter. This is the subset `parse_pls` reads.
+        fn stations_to_pls(stations: &[Station]) -> String {
+            let mut out = String::from("[playlist]\n");
+            for (index, station) in stations.iter().enumerate() {
+                let n = index + 1;
+                out.push_str(&format!(
+                    "File{n}={}\nTitle{n}={}\n",
+                    station.url, station.name
+                ));
+            }
+            out
+        }
+
+        fn assert_imported(stations: &[Station]) -> Result<(), TestCaseError> {
+            for station in stations {
+                prop_assert!(station.validate().is_ok(), "{station:?}");
+                prop_assert_eq!(station.genre.as_str(), "imported");
+            }
+            Ok(())
+        }
+
+        proptest! {
+            #![proptest_config(playlist_config())]
+
+            #[test]
+            fn parse_pls_arbitrary_input_does_not_panic(input in hostile_text()) {
+                // `Err` is a handled rejection, not a panic. These parsers
+                // currently always return `Ok` and skip bad entries.
+                let Ok(stations) = parse_pls(&input) else {
+                    return Ok(());
+                };
+                assert_imported(&stations)?;
+                let again = parse_pls(&stations_to_pls(&stations))
+                    .expect("canonical pls should parse");
+                prop_assert_eq!(again, stations);
+            }
+
+            #[test]
+            fn parse_m3u_arbitrary_input_does_not_panic(input in hostile_text()) {
+                let Ok(stations) = parse_m3u(&input) else {
+                    return Ok(());
+                };
+                assert_imported(&stations)?;
+                let again = parse_m3u(&export_to_m3u(&stations))
+                    .expect("canonical m3u should parse");
+                prop_assert_eq!(again, stations);
+            }
+
+            #[test]
+            fn pls_round_trip_preserves_name_and_url(
+                stations in prop::collection::vec(valid_station(), 0..6)
+            ) {
+                let parsed = parse_pls(&stations_to_pls(&stations))
+                    .expect("generated pls should parse");
+                prop_assert_eq!(parsed.len(), stations.len());
+                for (parsed, original) in parsed.iter().zip(stations.iter()) {
+                    prop_assert_eq!(parsed.name.as_str(), original.name.as_str());
+                    prop_assert_eq!(parsed.url.as_str(), original.url.as_str());
+                    prop_assert_eq!(parsed.genre.as_str(), "imported");
+                }
+            }
+
+            #[test]
+            fn m3u_round_trip_preserves_name_and_url(
+                stations in prop::collection::vec(valid_station(), 0..6)
+            ) {
+                let parsed = parse_m3u(&export_to_m3u(&stations))
+                    .expect("generated m3u should parse");
+                prop_assert_eq!(parsed.len(), stations.len());
+                for (parsed, original) in parsed.iter().zip(stations.iter()) {
+                    prop_assert_eq!(parsed.name.as_str(), original.name.as_str());
+                    prop_assert_eq!(parsed.url.as_str(), original.url.as_str());
+                    prop_assert_eq!(parsed.genre.as_str(), "imported");
+                }
+            }
+        }
+    }
+
     // ── PLS ──────────────────────────────────────────────────────────────────
 
     #[test]

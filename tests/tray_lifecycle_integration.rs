@@ -1,3 +1,11 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::dbg_macro,
+    clippy::todo,
+    reason = "integration tests use unwrap to turn setup failures into test panics"
+)]
+
 use radio_slate::application::PlaybackService;
 use radio_slate::domain::{PlaybackError, PlaybackState, Station};
 use radio_slate::infrastructure::{AudioPlayback, InMemoryStationRepository};

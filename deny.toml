@@ -1,0 +1,54 @@
+# cargo-deny 0.22 (the version pinned in CI). Checked for the Ubuntu
+# x86_64 graph, which is the gtk/glib stack this crate actually builds.
+# macOS-only dependencies of notify-rust are outside that graph; there is
+# no macOS CI job.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail the check. Yanked crates do too.
+yanked = "deny"
+# Unmaintained warnings on a direct dependency fail; transitive ones are noted.
+unmaintained = "workspace"
+# Unsoundness fails even for a transitive crate.
+unsound = "all"
+unused-ignored-advisory = "warn"
+ignore = [
+    # gtk 0.18 requires glib ^0.18, and the patched release is outside that
+    # range. The bug is in glib::VariantStrIter, which this crate never calls.
+    # The direct glib dependency is 0.22, which is not affected.
+    { id = "RUSTSEC-2024-0429", reason = "gtk 0.18 pins unfixed glib 0.18; VariantStrIter is unused" },
+]
+
+[licenses]
+# Dev-dependencies are part of the reviewed tree (proptest and its crates).
+include-dev = true
+confidence-threshold = 0.8
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "MIT",
+    # unicode-ident is (MIT OR Apache-2.0) AND Unicode-3.0.
+    "Unicode-3.0",
+    # memchr is Unlicense OR MIT.
+    "Unlicense",
+]
+# gtk, glib, gio, gdk, pango, cairo, atk, and their -sys crates are MIT.
+# libappindicator is Apache-2.0 OR MIT. Most of the rest of the graph is
+# MIT OR Apache-2.0, including zbus, tokio, serde, and clap.
+
+[bans]
+# gtk 0.18 pulls glib 0.18 next to the direct glib 0.22 dependency, so
+# duplicate versions are a warning rather than a failure.
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
