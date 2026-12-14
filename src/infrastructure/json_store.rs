@@ -22,6 +22,13 @@ struct StoreData {
     stations: Vec<Station>,
 }
 
+/// Just the envelope's `version`, so a store from a newer release is
+/// recognised even when its stations no longer parse as [`Station`].
+#[derive(Deserialize)]
+struct StoreVersion {
+    version: u64,
+}
+
 /// A durable station repository that persists to a JSON file on disk.
 ///
 /// On first creation (no file present) the KEXP stream is seeded as a
@@ -48,9 +55,10 @@ impl JsonStationRepository {
     ///   to a timestamped `<path>.<millis>.bak` when that name is already
     ///   taken, and this returns an error naming the backup. The bytes stay
     ///   on disk, and the next open finds no store and seeds KEXP, so a torn
-    ///   write cannot wedge startup forever. An unsupported `version` is
-    ///   intact data and is left in place. A leftover temp file from
-    ///   [`save`] is not read.
+    ///   write cannot wedge startup forever. An object with an unsupported
+    ///   `version` is intact data and is left in place, whatever its
+    ///   stations look like. A leading byte order mark is ignored. A
+    ///   leftover temp file from [`save`] is not read.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let mut stations = match fs::read(&path) {
@@ -232,19 +240,26 @@ fn stations_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<
         Ok(content) => content,
         Err(_) => return bail_corrupt(path),
     };
+    // A file saved by an editor that adds a byte order mark is still the
+    // user's library, as it is for JSON imports.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    // Check the version before the stations: a newer release may store
+    // stations this one cannot parse, and that file is intact data.
+    if let Ok(probe) = serde_json::from_str::<StoreVersion>(content)
+        && probe.version != u64::from(STORE_VERSION)
+    {
+        anyhow::bail!(
+            "station store at '{}' uses unsupported version {}",
+            path.display(),
+            probe.version
+        );
+    }
     // Try the versioned envelope first, then fall back to the legacy
     // plain-array format (v0 → v1 migration).
-    if let Ok(data) = serde_json::from_str::<StoreData>(&content) {
-        if data.version != STORE_VERSION {
-            anyhow::bail!(
-                "station store at '{}' uses unsupported version {}",
-                path.display(),
-                data.version
-            );
-        }
+    if let Ok(data) = serde_json::from_str::<StoreData>(content) {
         return Ok(data.stations);
     }
-    if let Ok(legacy) = serde_json::from_str::<Vec<Station>>(&content) {
+    if let Ok(legacy) = serde_json::from_str::<Vec<Station>>(content) {
         return Ok(legacy);
     }
     bail_corrupt(path)
@@ -650,6 +665,49 @@ mod tests {
         // An unsupported version is intact data, not a torn write.
         assert_eq!(fs::read_to_string(&path).unwrap(), body);
         assert!(!dir.path().join("stations.json.bak").exists());
+    }
+
+    #[test]
+    fn newer_store_with_a_different_station_shape_is_left_in_place() {
+        // A later release may drop or rename station fields. An older
+        // binary must report the version, not quarantine the library.
+        for body in [
+            r#"{"version":2,"stations":[{"id":"station-a","name":"A","url":"http://a.test/x"}]}"#,
+            r#"{"version":2,"stations":{"station-a":{"url":"http://a.test/x"}}}"#,
+            r#"{"stations":[],"version":7,"extra":true}"#,
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = tmp_path(&dir);
+            fs::write(&path, body).unwrap();
+
+            let Err(error) = JsonStationRepository::open(&path) else {
+                panic!("a newer store should not open: {body}");
+            };
+            let message = error.to_string();
+            assert!(message.contains("unsupported version"), "{message}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), body);
+            assert!(!dir.path().join("stations.json.bak").exists());
+        }
+    }
+
+    #[test]
+    fn open_ignores_a_leading_byte_order_mark() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        let body = "\u{feff}{\"version\":1,\"stations\":[{\"id\":\"station-a\",\"name\":\"A\",\"url\":\"http://a.test/x\",\"genre\":\"jazz\"}]}";
+        fs::write(&path, body).unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(repo.list().len(), 1);
+        assert_eq!(repo.list()[0].name, "A");
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        assert!(!dir.path().join("stations.json.bak").exists());
+
+        // The legacy array is read the same way.
+        let legacy = "\u{feff}[{\"id\":\"station-b\",\"name\":\"B\",\"url\":\"http://b.test/x\",\"genre\":\"pop\"}]";
+        fs::write(&path, legacy).unwrap();
+        let repo = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(repo.list()[0].name, "B");
     }
 
     #[test]

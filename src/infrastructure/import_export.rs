@@ -12,7 +12,9 @@ const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 /// Import stations from `path`, auto-detecting the format by file extension.
 ///
 /// Supported extensions: `.pls`, `.m3u`, `.m3u8`, `.json`.
-/// Files larger than 1 MiB are rejected.
+/// Files larger than 1 MiB are rejected. A playlist that is not valid UTF-8
+/// is read as Windows-1252, the encoding older playlist writers used; JSON
+/// must be UTF-8.
 pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> {
     let path = path.as_ref();
     let ext = path
@@ -21,11 +23,11 @@ pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> 
         .unwrap_or("")
         .to_ascii_lowercase();
     // Each parser strips a leading byte order mark once.
-    let content = read_capped_text(path)?;
+    let bytes = read_capped_bytes(path)?;
     match ext.as_str() {
-        "pls" => parse_pls(&content),
-        "m3u" | "m3u8" => parse_m3u(&content),
-        "json" => parse_json(&content),
+        "pls" => parse_pls(&playlist_text(bytes)),
+        "m3u" | "m3u8" => parse_m3u(&playlist_text(bytes)),
+        "json" => parse_json(&String::from_utf8(bytes)?),
         other => anyhow::bail!("unsupported import format '.{other}'; expected pls, m3u, or json"),
     }
 }
@@ -140,8 +142,8 @@ pub fn export_to_path(stations: &[Station], path: impl AsRef<Path>) -> anyhow::R
     Ok(())
 }
 
-/// Read `path` as UTF-8, refusing anything above [`MAX_IMPORT_BYTES`].
-fn read_capped_text(path: &Path) -> anyhow::Result<String> {
+/// Read `path`, refusing anything above [`MAX_IMPORT_BYTES`].
+fn read_capped_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     if len > MAX_IMPORT_BYTES {
@@ -150,13 +152,42 @@ fn read_capped_text(path: &Path) -> anyhow::Result<String> {
             path.display()
         );
     }
-    let mut content = String::new();
+    let mut content = Vec::new();
     file.take(MAX_IMPORT_BYTES.saturating_add(1))
-        .read_to_string(&mut content)?;
+        .read_to_end(&mut content)?;
     if content.len() as u64 > MAX_IMPORT_BYTES {
         anyhow::bail!("import file '{}' is above the 1 MiB limit", path.display());
     }
     Ok(content)
+}
+
+/// Playlist text: UTF-8 when the bytes are valid UTF-8, otherwise
+/// Windows-1252. Plain `.m3u` and `.pls` predate UTF-8 playlists, and
+/// station titles such as "Café" are often saved in the Windows code page.
+/// Failing the whole import on one such byte would lose every station.
+fn playlist_text(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => decode_windows_1252(error.as_bytes()),
+    }
+}
+
+/// Decode Windows-1252. Bytes 0x80–0x9F are mostly printable there
+/// (curly quotes, dashes, €), not the C1 controls Latin-1 would give, which
+/// would fail station validation. The five unassigned bytes become U+FFFD.
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const HIGH: [char; 32] = [
+        '€', '\u{FFFD}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{FFFD}', 'Ž',
+        '\u{FFFD}', '\u{FFFD}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{FFFD}', 'ž', 'Ÿ',
+    ];
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
+            _ => char::from(byte),
+        })
+        .collect()
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -624,5 +655,46 @@ https://world.example.test/live
             message.contains(&(super::MAX_IMPORT_BYTES + 1).to_string()),
             "{message}"
         );
+    }
+
+    #[test]
+    fn import_from_path_reads_windows_1252_playlists() {
+        let dir = TempDir::new().unwrap();
+
+        // "Café – Jazz" and "“Nova” FM" as Windows-1252: 0xE9 is é, 0x96 is
+        // an en dash, 0x93/0x94 are curly quotes. Not valid UTF-8.
+        let m3u = dir.path().join("cp1252.m3u");
+        fs::write(
+            &m3u,
+            b"#EXTM3U\n#EXTINF:-1,Caf\xe9 \x96 Jazz\nhttp://a.test/one\n#EXTINF:-1,\x93Nova\x94 FM\nhttp://b.test/two\n",
+        )
+        .unwrap();
+        let stations = import_from_path(&m3u).unwrap();
+        let names: Vec<_> = stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Café – Jazz", "“Nova” FM"]);
+
+        let pls = dir.path().join("cp1252.pls");
+        fs::write(
+            &pls,
+            b"[playlist]\nFile1=http://a.test/one\nTitle1=Radio \x80uro \x81\n",
+        )
+        .unwrap();
+        let stations = import_from_path(&pls).unwrap();
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].name, "Radio €uro \u{FFFD}");
+
+        // Valid UTF-8 is still read as UTF-8, not re-decoded.
+        let utf8 = dir.path().join("utf8.m3u8");
+        fs::write(&utf8, "#EXTINF:-1,Café\nhttp://a.test/one\n").unwrap();
+        assert_eq!(import_from_path(&utf8).unwrap()[0].name, "Café");
+
+        // JSON must be UTF-8.
+        let json = dir.path().join("cp1252.json");
+        fs::write(
+            &json,
+            b"[{\"id\":\"x\",\"name\":\"Caf\xe9\",\"url\":\"http://a.test/\",\"genre\":\"g\"}]",
+        )
+        .unwrap();
+        assert!(import_from_path(&json).is_err());
     }
 }
