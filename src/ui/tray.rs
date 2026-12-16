@@ -10,6 +10,7 @@ use libappindicator::{AppIndicator, AppIndicatorStatus};
 
 use crate::application::PlaybackService;
 use crate::domain::{PlaybackError, PlaybackState, Station, StationRepository};
+use crate::infrastructure::audio_player::spawn_reaped;
 use crate::infrastructure::{
     AudioPlayback, HttpAudioPlayer, JsonStationRepository, MprisCommand, MprisHandle,
     send_now_playing, send_stopped, spawn_mpris_service,
@@ -46,7 +47,7 @@ fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn send_notification(summary: &str, body: &str) {
-    let _ = Command::new("notify-send").args([summary, body]).spawn();
+    let _ = spawn_reaped(Command::new("notify-send").args([summary, body]));
 }
 
 fn metadata_for_station(station: &Station) -> StationMetadata {
