@@ -1,13 +1,69 @@
 use std::{
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use crate::domain::{PlaybackError, Station};
 
+/// How a player process that was not stopped by radio-slate ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerExit {
+    /// The stream played, then ended or dropped: a reconnect may bring it
+    /// back.
+    Played,
+    /// Nothing played: the stream could not be opened or decoded. A
+    /// playlist moves on to its next entry.
+    Failed,
+    /// Someone else stopped the player (a signal, or mpv's own quit).
+    /// Playback stops, as it did before reconnects existed.
+    Interrupted,
+}
+
+/// A player that ran this long before exiting is taken to have played.
+/// mpv and ffplay say little about why they exited (ffplay exits 0 even
+/// when it cannot open the URL), so a quick exit counts as a failure.
+pub const PLAYED_AFTER: Duration = Duration::from_secs(5);
+
+/// mpv's exit code when none of the files it was given could be played.
+const MPV_NOTHING_PLAYED: i32 = 2;
+/// mpv's exit code when it was quit by a signal or by its own quit command.
+const MPV_QUIT: i32 = 4;
+/// ffplay's exit code when SIGTERM or SIGINT stopped it.
+const FFPLAY_SIGNALLED: i32 = 123;
+
+/// Read a player's exit: `status` after `ran` time.
+pub fn classify_exit(status: ExitStatus, ran: Duration) -> PlayerExit {
+    match status.code() {
+        None | Some(MPV_QUIT | FFPLAY_SIGNALLED) => PlayerExit::Interrupted,
+        Some(MPV_NOTHING_PLAYED) => PlayerExit::Failed,
+        Some(_) if ran < PLAYED_AFTER => PlayerExit::Failed,
+        Some(_) => PlayerExit::Played,
+    }
+}
+
 pub trait AudioPlayback {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError>;
     fn stop_playback(&self) -> Result<(), PlaybackError>;
+
+    /// Start `station` from `stream_url`: the station's own URL, or one
+    /// entry of the playlist it points to. The default plays a copy of the
+    /// station with that URL.
+    fn play_stream(&self, station: &Station, stream_url: &str) -> Result<(), PlaybackError> {
+        if stream_url == station.url {
+            return self.play_station(station);
+        }
+        let mut entry = station.clone();
+        entry.url = stream_url.to_string();
+        self.play_station(&entry)
+    }
+
+    /// How the last player process ended, once [`AudioPlayback::is_active`]
+    /// has returned `false` for it. `None` when it is unknown, which the
+    /// playback service reads as a stop, the behaviour before reconnects.
+    fn last_exit(&self) -> Option<PlayerExit> {
+        None
+    }
 
     /// Whether a player process is still running.
     ///
@@ -21,6 +77,8 @@ pub trait AudioPlayback {
 
 pub struct HttpAudioPlayer {
     active_child: Mutex<Option<Child>>,
+    started: Mutex<Option<Instant>>,
+    last_exit: Mutex<Option<PlayerExit>>,
 }
 
 impl HttpAudioPlayer {
@@ -33,6 +91,8 @@ impl Default for HttpAudioPlayer {
     fn default() -> Self {
         Self {
             active_child: Mutex::new(None),
+            started: Mutex::new(None),
+            last_exit: Mutex::new(None),
         }
     }
 }
@@ -96,6 +156,8 @@ impl AudioPlayback for HttpAudioPlayer {
 
         let child = spawn_player(&station.url)?;
         recover_lock(&self.active_child).replace(child);
+        recover_lock(&self.started).replace(Instant::now());
+        recover_lock(&self.last_exit).take();
         Ok(())
     }
 
@@ -114,8 +176,13 @@ impl AudioPlayback for HttpAudioPlayer {
         };
         match child.try_wait() {
             Ok(None) => true,
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
                 slot.take();
+                drop(slot);
+                let ran = recover_lock(&self.started)
+                    .take()
+                    .map_or(Duration::ZERO, |started| started.elapsed());
+                recover_lock(&self.last_exit).replace(classify_exit(status, ran));
                 false
             }
             Err(_) => {
@@ -124,9 +191,14 @@ impl AudioPlayback for HttpAudioPlayer {
                 if let Some(child) = failed {
                     finish_child(child);
                 }
+                recover_lock(&self.last_exit).replace(PlayerExit::Interrupted);
                 false
             }
         }
+    }
+
+    fn last_exit(&self) -> Option<PlayerExit> {
+        *recover_lock(&self.last_exit)
     }
 }
 
@@ -138,8 +210,12 @@ impl Drop for HttpAudioPlayer {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioPlayback, HttpAudioPlayer, finish_child, spawn_reaped};
+    use super::{
+        AudioPlayback, HttpAudioPlayer, PLAYED_AFTER, PlayerExit, classify_exit, finish_child,
+        spawn_reaped,
+    };
     use std::fs;
+    use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -248,6 +324,23 @@ mod tests {
         let state = wait_until(pid, |state| state.is_none());
         assert!(state.is_none(), "is_active should reap the zombie");
         assert!(player.active_child.lock().unwrap().is_none());
+        // `true` exited at once and successfully: ffplay does that when it
+        // cannot open a URL, so it counts as nothing played.
+        assert_eq!(player.last_exit(), Some(PlayerExit::Failed));
+    }
+
+    #[test]
+    fn classify_exit_reads_codes_and_run_time() {
+        let code = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let long = PLAYED_AFTER * 2;
+        assert_eq!(classify_exit(code(0), long), PlayerExit::Played);
+        assert_eq!(classify_exit(code(3), long), PlayerExit::Played);
+        assert_eq!(classify_exit(code(0), PLAYED_AFTER / 2), PlayerExit::Failed);
+        assert_eq!(classify_exit(code(2), long), PlayerExit::Failed);
+        assert_eq!(classify_exit(code(4), long), PlayerExit::Interrupted);
+        assert_eq!(classify_exit(code(123), long), PlayerExit::Interrupted);
+        let killed = std::process::ExitStatus::from_raw(9);
+        assert_eq!(classify_exit(killed, long), PlayerExit::Interrupted);
     }
 
     #[test]

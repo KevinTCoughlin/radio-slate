@@ -1,14 +1,123 @@
-use crate::application::PlaybackSnapshot;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use crate::application::{PlaybackSnapshot, StreamCandidates};
 use crate::domain::{
     PlaybackError, PlaybackState, Station, StationId, StationRepository, StationSelection,
 };
-use crate::infrastructure::{AudioPlayback, OutputSink};
+use crate::infrastructure::playlist::entries::{self, StreamUrlKind};
+use crate::infrastructure::playlist::{
+    CurlPlaylistSource, PlaylistFailure, PlaylistResolution, PlaylistResolver, StreamResolver,
+};
+use crate::infrastructure::{AudioPlayback, OutputSink, PlayerExit};
+
+/// How often a station is reconnected after its stream fails, per play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconnectPolicy {
+    /// Reconnects before playback stops. A pass through every entry of a
+    /// playlist that played nothing costs one.
+    pub max_reconnects: u32,
+    /// Wait before the first reconnect, doubled for each one after it.
+    pub base_delay: Duration,
+    /// A stream that played this long before it dropped gets the whole
+    /// budget back.
+    pub stable_after: Duration,
+}
+
+impl Default for ReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            max_reconnects: 3,
+            base_delay: Duration::from_secs(2),
+            stable_after: Duration::from_secs(30),
+        }
+    }
+}
+
+/// One play request: the station, the streams it resolved to, and where in
+/// the open, fall-over and reconnect cycle it is.
+struct Session {
+    selection: StationSelection,
+    station: Station,
+    candidates: StreamCandidates,
+    phase: Phase,
+    reconnects_used: u32,
+    /// Whether the station's unnamed URL has been read as a playlist once.
+    checked: bool,
+    started: Option<Instant>,
+}
+
+enum Phase {
+    /// Reading the playlist on a worker thread. `check` is the one-time
+    /// read of an unnamed URL the player could not play.
+    Resolving {
+        receiver: mpsc::Receiver<PlaylistResolution>,
+        cancel: Arc<AtomicBool>,
+        check: bool,
+    },
+    /// The player was given [`StreamCandidates::current`].
+    Running,
+    /// Waiting to reconnect; `reread` reads the playlist again first.
+    Waiting { until: Instant, reread: bool },
+}
+
+impl Session {
+    fn cancel(&self) {
+        if let Phase::Resolving { cancel, .. } = &self.phase {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a failure of the station's own URL, before anything played,
+    /// should read it as a playlist: once per play, and only for a URL whose
+    /// name says neither playlist, HLS nor audio.
+    fn should_check(&self) -> bool {
+        !self.checked
+            && !self.candidates.is_from_playlist()
+            && !self.candidates.is_provisional()
+            && !self.candidates.has_played()
+            && self.candidates.urls().len() == 1
+            && entries::may_be_unnamed_playlist(&self.station.url)
+    }
+}
+
+fn spawn_resolve(resolver: &Arc<dyn StreamResolver>, url: &str, check: bool) -> Phase {
+    let (sender, receiver) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::clone(resolver);
+    let worker_cancel = Arc::clone(&cancel);
+    let url = url.to_string();
+    // If the thread cannot start, the sender is dropped with the closure and
+    // the session reads that as an unreachable playlist.
+    let _ = std::thread::Builder::new()
+        .name("playlist-resolve".to_string())
+        .spawn(move || {
+            let _ = sender.send(resolver.resolve(&url, &worker_cancel));
+        });
+    Phase::Resolving {
+        receiver,
+        cancel,
+        check,
+    }
+}
+
+/// The resolver the app uses: playlists fetched with `curl`.
+fn default_resolver() -> Arc<dyn StreamResolver> {
+    Arc::new(PlaylistResolver::new(Arc::new(
+        CurlPlaylistSource::default(),
+    )))
+}
 
 pub struct PlaybackService<R: StationRepository, P: AudioPlayback> {
     repository: R,
     player: P,
     selected_station: Option<StationSelection>,
     playback_state: PlaybackState,
+    resolver: Arc<dyn StreamResolver>,
+    reconnect: ReconnectPolicy,
+    session: Option<Session>,
+    last_error: Option<PlaybackError>,
 }
 
 impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
@@ -18,7 +127,37 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             player,
             selected_station: None,
             playback_state: PlaybackState::Stopped,
+            resolver: default_resolver(),
+            reconnect: ReconnectPolicy::default(),
+            session: None,
+            last_error: None,
         }
+    }
+
+    /// Read playlist station URLs with `resolver` instead of `curl`.
+    pub fn with_resolver(mut self, resolver: Arc<dyn StreamResolver>) -> Self {
+        self.resolver = resolver;
+        self
+    }
+
+    /// Reconnect by `policy` instead of [`ReconnectPolicy::default`].
+    pub fn with_reconnect_policy(mut self, policy: ReconnectPolicy) -> Self {
+        self.reconnect = policy;
+        self
+    }
+
+    /// The streams the current play request tries, in order, once known.
+    pub fn stream_candidates(&self) -> Option<&StreamCandidates> {
+        self.session
+            .as_ref()
+            .filter(|session| !matches!(session.phase, Phase::Resolving { check: false, .. }))
+            .map(|session| &session.candidates)
+    }
+
+    /// The error that stopped playback in the background, such as a player
+    /// that could not be started once a playlist was read. Taken once.
+    pub fn take_playback_error(&mut self) -> Option<PlaybackError> {
+        self.last_error.take()
     }
 
     pub fn list_stations(&self) -> Vec<Station> {
@@ -60,6 +199,13 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.playback_state.status_label()
     }
 
+    /// Play the selected station.
+    ///
+    /// A station whose URL names a playlist (`.pls`, `.m3u`, `.xspf`,
+    /// `.asx`) is read on a worker thread first: the state is
+    /// [`PlaybackState::Buffering`] until [`PlaybackService::reconcile_playback`]
+    /// sees the result and gives the player the first entry. Any other URL is
+    /// given to the player at once, as before.
     pub fn play_selected(&mut self) -> Result<PlaybackState, PlaybackError> {
         let selection = self
             .selected_station
@@ -70,16 +216,39 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             .get(selection.station_id())
             .ok_or_else(|| PlaybackError::StationNotFound(selection.station_id().clone()))?;
 
+        self.end_session();
+        self.last_error = None;
         self.playback_state = PlaybackState::Buffering(selection.clone());
-        if let Err(error) = self.player.play_station(&station) {
+        let playlist = entries::kind_of(&station.url) == StreamUrlKind::Playlist;
+        let mut session = Session {
+            candidates: StreamCandidates::of(&station.url),
+            phase: Phase::Running,
+            selection,
+            station,
+            reconnects_used: 0,
+            checked: false,
+            started: None,
+        };
+        if playlist {
+            if let Err(error) = self.player.stop_playback() {
+                self.playback_state = PlaybackState::Stopped;
+                return Err(error);
+            }
+            session.phase = spawn_resolve(&self.resolver, &session.station.url, false);
+            self.session = Some(session);
+            return Ok(self.playback_state.clone());
+        }
+        self.session = Some(session);
+        if let Err(error) = self.start_current() {
+            self.session = None;
             self.playback_state = PlaybackState::Stopped;
             return Err(error);
         }
-        self.playback_state = PlaybackState::Playing(selection.clone());
         Ok(self.playback_state.clone())
     }
 
     pub fn stop(&mut self) -> Result<PlaybackState, PlaybackError> {
+        self.end_session();
         self.player.stop_playback()?;
         self.playback_state = PlaybackState::Stopped;
         Ok(self.playback_state.clone())
@@ -109,15 +278,162 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.play_selected()
     }
 
-    /// Reap an exited player and return playback to stopped.
+    /// Move playback along: reap an exited player, fall over to the next
+    /// stream, reconnect, or pick up a playlist read on the worker thread.
+    /// Callers poll it (the tray every 100 ms, `--play` every 200 ms).
     ///
-    /// While the service still says it is playing, ask the player whether its
-    /// process is alive. Players that own a child reap an exited process here.
+    /// The rules are shared with the other ShoutKit clients: before anything
+    /// has played, a failed stream falls over to the playlist's next entry
+    /// without spending the reconnect budget; after the last entry, one
+    /// reconnect tries the list again; once an entry has played, a drop
+    /// reconnects to that entry only. A URL whose name says nothing about
+    /// its type is read as a playlist once, after the player could not play
+    /// it. When the budget is spent, or someone else stopped the player,
+    /// playback stops.
     pub fn reconcile_playback(&mut self) -> PlaybackState {
-        if !matches!(self.playback_state, PlaybackState::Stopped) && !self.player.is_active() {
-            self.playback_state = PlaybackState::Stopped;
+        if matches!(self.playback_state, PlaybackState::Stopped) {
+            return self.playback_state.clone();
+        }
+        let Some(session) = self.session.as_mut() else {
+            if !self.player.is_active() {
+                self.playback_state = PlaybackState::Stopped;
+            }
+            return self.playback_state.clone();
+        };
+        match &session.phase {
+            Phase::Resolving {
+                receiver, check, ..
+            } => {
+                let check = *check;
+                match receiver.try_recv() {
+                    Ok(resolution) => self.on_resolved(resolution, check),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => self.on_resolved(
+                        PlaylistResolution::Failed(PlaylistFailure::Unreachable),
+                        check,
+                    ),
+                }
+            }
+            Phase::Running => {
+                if !self.player.is_active() {
+                    let exit = self.player.last_exit();
+                    self.on_exit(exit);
+                }
+            }
+            Phase::Waiting { until, reread } => {
+                if Instant::now() >= *until {
+                    if *reread {
+                        let url = session.station.url.clone();
+                        session.phase = spawn_resolve(&self.resolver, &url, false);
+                    } else {
+                        self.start_or_stop();
+                    }
+                }
+            }
         }
         self.playback_state.clone()
+    }
+
+    /// A playlist read finished.
+    fn on_resolved(&mut self, resolution: PlaylistResolution, check: bool) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if check && !matches!(resolution, PlaylistResolution::Streams(_)) {
+            // Not a playlist after all: the player's failure spends the
+            // reconnect budget as usual.
+            session.phase = Phase::Running;
+            self.schedule_reconnect(false);
+            return;
+        }
+        session.candidates = StreamCandidates::from_resolution(&session.station.url, &resolution);
+        self.start_or_stop();
+    }
+
+    /// The player exited on its own.
+    fn on_exit(&mut self, exit: Option<PlayerExit>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match exit {
+            None | Some(PlayerExit::Interrupted) => self.finish(None),
+            Some(PlayerExit::Played) => {
+                session.candidates.mark_played();
+                let stable = session
+                    .started
+                    .is_some_and(|started| started.elapsed() >= self.reconnect.stable_after);
+                if stable {
+                    session.reconnects_used = 0;
+                }
+                self.schedule_reconnect(false);
+            }
+            Some(PlayerExit::Failed) => {
+                if session.candidates.fall_over().is_some() {
+                    // Fall over without spending the reconnect budget.
+                    self.start_or_stop();
+                } else if session.should_check() {
+                    session.checked = true;
+                    let url = session.station.url.clone();
+                    session.phase = spawn_resolve(&self.resolver, &url, true);
+                    self.playback_state = PlaybackState::Buffering(session.selection.clone());
+                } else {
+                    let reread = session.candidates.is_provisional();
+                    self.schedule_reconnect(reread);
+                }
+            }
+        }
+    }
+
+    /// Spend one reconnect, or stop when none are left.
+    fn schedule_reconnect(&mut self, reread: bool) {
+        let policy = self.reconnect;
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.reconnects_used >= policy.max_reconnects {
+            self.finish(None);
+            return;
+        }
+        let delay = policy
+            .base_delay
+            .saturating_mul(1u32 << session.reconnects_used.min(16));
+        session.reconnects_used += 1;
+        session.phase = Phase::Waiting {
+            until: Instant::now() + delay,
+            reread,
+        };
+        self.playback_state = PlaybackState::Buffering(session.selection.clone());
+    }
+
+    /// Give the player the current stream; stop if it cannot be started.
+    fn start_or_stop(&mut self) {
+        if let Err(error) = self.start_current() {
+            self.finish(Some(error));
+        }
+    }
+
+    fn start_current(&mut self) -> Result<(), PlaybackError> {
+        let Some(session) = self.session.as_mut() else {
+            return Err(PlaybackError::NoStationsConfigured);
+        };
+        let url = session.candidates.current().to_string();
+        self.player.play_stream(&session.station, &url)?;
+        session.phase = Phase::Running;
+        session.started = Some(Instant::now());
+        self.playback_state = PlaybackState::Playing(session.selection.clone());
+        Ok(())
+    }
+
+    fn finish(&mut self, error: Option<PlaybackError>) {
+        self.end_session();
+        self.playback_state = PlaybackState::Stopped;
+        self.last_error = error;
+    }
+
+    fn end_session(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.cancel();
+        }
     }
 
     /// Emit a [`PlaybackSnapshot`] for the given `state` to `sink`.

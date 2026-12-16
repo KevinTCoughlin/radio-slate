@@ -197,7 +197,7 @@ fn read_capped_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
 /// Windows-1252. Plain `.m3u` and `.pls` predate UTF-8 playlists, and
 /// station titles such as "Café" are often saved in the Windows code page.
 /// Failing the whole import on one such byte would lose every station.
-fn playlist_text(bytes: Vec<u8>) -> String {
+pub(crate) fn playlist_text(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => decode_windows_1252(error.as_bytes()),
