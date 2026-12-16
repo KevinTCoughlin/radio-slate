@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
+use super::station_entries::{SkippedEntry, quoted, station_from_json};
 use crate::domain::{Station, station_name_from_url};
 
 /// Playlist and JSON imports larger than this are rejected before parsing.
@@ -9,13 +10,25 @@ const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+/// The stations read from an import file, and the entries that were not
+/// stations. One bad entry does not stop the others from importing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub stations: Vec<Station>,
+    /// Entries skipped because they do not make a valid station, in file
+    /// order. Blank lines, comments and unknown keys are not entries.
+    pub skipped: Vec<SkippedEntry>,
+}
+
 /// Import stations from `path`, auto-detecting the format by file extension.
 ///
 /// Supported extensions: `.pls`, `.m3u`, `.m3u8`, `.json`.
 /// Files larger than 1 MiB are rejected. A playlist that is not valid UTF-8
 /// is read as Windows-1252, the encoding older playlist writers used; JSON
-/// must be UTF-8.
-pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> {
+/// must be UTF-8. Entries that are not valid stations are skipped and listed
+/// in [`ImportReport::skipped`]; only an unreadable file, or JSON that is not
+/// an array, fails the import.
+pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<ImportReport> {
     let path = path.as_ref();
     let ext = path
         .extension()
@@ -25,8 +38,8 @@ pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> 
     // Each parser strips a leading byte order mark once.
     let bytes = read_capped_bytes(path)?;
     match ext.as_str() {
-        "pls" => parse_pls(&playlist_text(bytes)),
-        "m3u" | "m3u8" => parse_m3u(&playlist_text(bytes)),
+        "pls" => Ok(read_pls(&playlist_text(bytes))),
+        "m3u" | "m3u8" => Ok(read_m3u(&playlist_text(bytes))),
         "json" => parse_json(&String::from_utf8(bytes)?),
         other => anyhow::bail!("unsupported import format '.{other}'; expected pls, m3u, or json"),
     }
@@ -35,8 +48,13 @@ pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<Vec<Station>> 
 /// Parse a PLS playlist and return the contained stations.
 ///
 /// The genre of every imported station is set to `"imported"`.
-/// Entries where the URL fails validation are silently skipped.
+/// Entries that fail validation are skipped; [`import_from_path`] reports
+/// them.
 pub fn parse_pls(content: &str) -> anyhow::Result<Vec<Station>> {
+    Ok(read_pls(content).stations)
+}
+
+fn read_pls(content: &str) -> ImportReport {
     let mut files: HashMap<u32, String> = HashMap::new();
     let mut titles: HashMap<u32, String> = HashMap::new();
 
@@ -60,18 +78,23 @@ pub fn parse_pls(content: &str) -> anyhow::Result<Vec<Station>> {
     let mut indices: Vec<u32> = files.keys().copied().collect();
     indices.sort_unstable();
 
-    let mut stations = Vec::new();
+    let mut report = ImportReport::default();
     for idx in indices {
         let url = &files[&idx];
-        let name = titles
-            .get(&idx)
-            .cloned()
-            .unwrap_or_else(|| station_name_from_url(url));
-        if let Ok(station) = Station::new(&name, url, "imported") {
-            stations.push(station);
+        let title = titles.get(&idx);
+        let name = title.cloned().unwrap_or_else(|| station_name_from_url(url));
+        match Station::new(&name, url, "imported") {
+            Ok(station) => report.stations.push(station),
+            Err(reason) => {
+                let entry = match title {
+                    Some(title) => format!("File{idx} {}", quoted(title)),
+                    None => format!("File{idx}"),
+                };
+                report.skipped.push(SkippedEntry::new(entry, reason));
+            }
         }
     }
-    Ok(stations)
+    report
 }
 
 /// Parse an M3U / M3U8 playlist and return the contained stations.
@@ -79,12 +102,17 @@ pub fn parse_pls(content: &str) -> anyhow::Result<Vec<Station>> {
 /// Extended M3U (`#EXTINF`) metadata is used for the station name when
 /// present.  Plain M3U files (no `#EXTINF` lines) are also supported; the
 /// station name is derived from the stream URL in that case.
-/// Entries where the URL fails validation are silently skipped.
+/// Entries that fail validation are skipped; [`import_from_path`] reports
+/// them.
 pub fn parse_m3u(content: &str) -> anyhow::Result<Vec<Station>> {
-    let mut stations = Vec::new();
+    Ok(read_m3u(content).stations)
+}
+
+fn read_m3u(content: &str) -> ImportReport {
+    let mut report = ImportReport::default();
     let mut pending_name: Option<String> = None;
 
-    for line in strip_bom(content).lines() {
+    for (index, line) in strip_bom(content).lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line == "#EXTM3U" {
             continue;
@@ -98,12 +126,16 @@ pub fn parse_m3u(content: &str) -> anyhow::Result<Vec<Station>> {
             let name = pending_name
                 .take()
                 .unwrap_or_else(|| station_name_from_url(&url));
-            if let Ok(station) = Station::new(&name, &url, "imported") {
-                stations.push(station);
+            match Station::new(&name, &url, "imported") {
+                Ok(station) => report.stations.push(station),
+                Err(reason) => report.skipped.push(SkippedEntry::new(
+                    format!("line {} {}", index + 1, quoted(&url)),
+                    reason,
+                )),
             }
         }
     }
-    Ok(stations)
+    report
 }
 
 /// Export `stations` as a pretty-printed JSON array.
@@ -220,14 +252,18 @@ fn extinf_title(info: &str) -> Option<&str> {
     None
 }
 
-/// Parse a JSON array of stations (used for JSON import).
-fn parse_json(content: &str) -> anyhow::Result<Vec<Station>> {
-    let mut stations: Vec<Station> = serde_json::from_str(strip_bom(content))?;
-    for station in &mut stations {
-        station.normalize();
-        station.validate().map_err(anyhow::Error::msg)?;
+/// Parse a JSON array of stations (used for JSON import). Text that is not
+/// a JSON array fails; an array entry that is not a valid station is skipped.
+fn parse_json(content: &str) -> anyhow::Result<ImportReport> {
+    let entries: Vec<serde_json::Value> = serde_json::from_str(strip_bom(content))?;
+    let mut report = ImportReport::default();
+    for (index, value) in entries.into_iter().enumerate() {
+        match station_from_json(index, value) {
+            Ok(station) => report.stations.push(station),
+            Err(skipped) => report.skipped.push(skipped),
+        }
     }
-    Ok(stations)
+    Ok(report)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -347,8 +383,8 @@ mod tests {
 
             #[test]
             fn parse_json_arbitrary_input_does_not_panic(input in hostile_text()) {
-                if let Ok(stations) = parse_json(&input) {
-                    for station in &stations {
+                if let Ok(report) = parse_json(&input) {
+                    for station in &report.stations {
                         prop_assert!(station.validate().is_ok(), "{station:?}");
                     }
                 }
@@ -361,7 +397,9 @@ mod tests {
                 stations in prop::collection::vec(valid_station(), 0..6)
             ) {
                 let json = export_to_json(&stations).expect("stations should serialize");
-                prop_assert_eq!(parse_json(&json).expect("exported json should parse"), stations);
+                let report = parse_json(&json).expect("exported json should parse");
+                prop_assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+                prop_assert_eq!(report.stations, stations);
             }
 
             #[test]
@@ -430,6 +468,22 @@ Version=2
         let pls = "File1=not-a-url\nTitle1=Bad\n";
         let stations = parse_pls(pls).unwrap();
         assert!(stations.is_empty());
+    }
+
+    #[test]
+    fn read_pls_reports_skipped_entries() {
+        let pls = "[playlist]\nFile1=http://a.test/x\nTitle1=Good\nFile2=not-a-url\nTitle2=Bad\nFile3=http:// /x\n";
+        let report = read_pls(pls);
+        assert_eq!(report.stations.len(), 1);
+        assert_eq!(report.stations[0].name, "Good");
+        let skipped: Vec<String> = report.skipped.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            skipped,
+            [
+                r#"File2 "Bad": station url must use http or https"#,
+                "File3: station url host must not contain whitespace",
+            ]
+        );
     }
 
     #[test]
@@ -517,27 +571,88 @@ https://world.example.test/live
         assert!(stations.is_empty());
     }
 
+    #[test]
+    fn read_m3u_reports_skipped_entries_by_line() {
+        let m3u = "#EXTM3U\n#EXTINF:-1,Good\nhttp://a.test/x\n\n#EXTINF:-1,Bad\nnot-a-url\n# comment\nhttp:// /x\n";
+        let report = read_m3u(m3u);
+        assert_eq!(report.stations.len(), 1);
+        let skipped: Vec<String> = report.skipped.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            skipped,
+            [
+                r#"line 6 "not-a-url": station url must use http or https"#,
+                r#"line 8 "http:// /x": station url host must not contain whitespace"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn import_from_path_reports_skipped_entries() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("list.m3u");
+        fs::write(&path, "http://a.test/x\nftp://b.test/y\n").unwrap();
+        let report = import_from_path(&path).unwrap();
+        assert_eq!(report.stations.len(), 1);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].entry, r#"line 2 "ftp://b.test/y""#);
+    }
+
     // ── JSON ─────────────────────────────────────────────────────────────────
 
     #[test]
     fn parse_json_round_trips_stations() {
         let station = Station::new("Echo", "https://example.test/stream", "jazz").unwrap();
         let json = serde_json::to_string(&vec![station.clone()]).unwrap();
-        let stations = parse_json(&json).unwrap();
+        let stations = parse_json(&json).unwrap().stations;
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].name, "Echo");
     }
 
     #[test]
-    fn parse_json_rejects_invalid_deserialized_station() {
+    fn parse_json_skips_invalid_deserialized_station() {
         let json = r#"[{"id":"bad","name":"Bad","url":"file:///etc/passwd","genre":"test"}]"#;
-        assert!(parse_json(json).is_err());
+        let report = parse_json(json).unwrap();
+        assert!(report.stations.is_empty());
+        assert_eq!(
+            report.skipped,
+            [SkippedEntry::new(
+                r#"station 1 "Bad" (id "bad")"#,
+                "station url must use http or https"
+            )]
+        );
+    }
+
+    #[test]
+    fn parse_json_imports_good_entries_and_reports_bad_ones() {
+        let json = r#"[
+            {"id":"station-a","name":"A","url":"http://a.test/x","genre":"g"},
+            {"id":"station-b","name":"B","url":"http:// /live","genre":"g"},
+            {"id":"station-c","name":"C","url":"http://c.test/x"},
+            42,
+            {"id":"station-d","name":"D","url":"https://d.test/x","genre":"g"}
+        ]"#;
+        let report = parse_json(json).unwrap();
+        let names: Vec<_> = report.stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["A", "D"]);
+        let skipped: Vec<String> = report.skipped.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            skipped,
+            [
+                r#"station 2 "B" (id "station-b"): station url host must not contain whitespace"#,
+                r#"station 3 "C" (id "station-c"): missing field `genre`"#,
+                "station 4: invalid type: integer `42`, expected struct Station",
+            ]
+        );
+
+        // Text that is not a JSON array of entries is still an error.
+        assert!(parse_json(r#"{"stations":[]}"#).is_err());
+        assert!(parse_json("[").is_err());
     }
 
     #[test]
     fn parse_json_trims_padded_urls() {
         let json = r#"[{"id":"station-a","name":"A","url":" http://a.test/x ","genre":"g"}]"#;
-        assert_eq!(parse_json(json).unwrap()[0].url, "http://a.test/x");
+        assert_eq!(parse_json(json).unwrap().stations[0].url, "http://a.test/x");
     }
 
     // ── Export ───────────────────────────────────────────────────────────────
@@ -598,7 +713,7 @@ https://world.example.test/live
             "File1=http://example.test/stream\nTitle1=Path Test\n",
         )
         .unwrap();
-        let stations = import_from_path(&pls_path).unwrap();
+        let stations = import_from_path(&pls_path).unwrap().stations;
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].name, "Path Test");
     }
@@ -612,7 +727,7 @@ https://world.example.test/live
             "\u{feff}[{\"id\":\"station-a\",\"name\":\"A\",\"url\":\"http://a.test/x\",\"genre\":\"g\"}]",
         )
         .unwrap();
-        assert_eq!(import_from_path(&json_path).unwrap().len(), 1);
+        assert_eq!(import_from_path(&json_path).unwrap().stations.len(), 1);
 
         let m3u_path = dir.path().join("list.m3u");
         fs::write(
@@ -620,7 +735,7 @@ https://world.example.test/live
             "\u{feff}#EXTM3U\n#EXTINF:-1,One\nhttp://a.test/1\n",
         )
         .unwrap();
-        let stations = import_from_path(&m3u_path).unwrap();
+        let stations = import_from_path(&m3u_path).unwrap().stations;
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].name, "One");
     }
@@ -643,7 +758,7 @@ https://world.example.test/live
         accepted.resize(limit, b'\n');
         let ok_path = dir.path().join("ok.m3u");
         fs::write(&ok_path, &accepted).unwrap();
-        let stations = import_from_path(&ok_path).unwrap();
+        let stations = import_from_path(&ok_path).unwrap().stations;
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].url, "http://a.test/stream");
 
@@ -669,7 +784,7 @@ https://world.example.test/live
             b"#EXTM3U\n#EXTINF:-1,Caf\xe9 \x96 Jazz\nhttp://a.test/one\n#EXTINF:-1,\x93Nova\x94 FM\nhttp://b.test/two\n",
         )
         .unwrap();
-        let stations = import_from_path(&m3u).unwrap();
+        let stations = import_from_path(&m3u).unwrap().stations;
         let names: Vec<_> = stations.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Café – Jazz", "“Nova” FM"]);
 
@@ -679,14 +794,14 @@ https://world.example.test/live
             b"[playlist]\nFile1=http://a.test/one\nTitle1=Radio \x80uro \x81\n",
         )
         .unwrap();
-        let stations = import_from_path(&pls).unwrap();
+        let stations = import_from_path(&pls).unwrap().stations;
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].name, "Radio €uro \u{FFFD}");
 
         // Valid UTF-8 is still read as UTF-8, not re-decoded.
         let utf8 = dir.path().join("utf8.m3u8");
         fs::write(&utf8, "#EXTINF:-1,Café\nhttp://a.test/one\n").unwrap();
-        assert_eq!(import_from_path(&utf8).unwrap()[0].name, "Café");
+        assert_eq!(import_from_path(&utf8).unwrap().stations[0].name, "Café");
 
         // JSON must be UTF-8.
         let json = dir.path().join("cp1252.json");

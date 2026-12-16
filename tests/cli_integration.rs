@@ -136,3 +136,89 @@ fn json_output_stays_one_document_after_add_import_and_export() {
     assert!(stderr.contains("exported 3 stations"), "{stderr}");
     assert!(exported.exists());
 }
+
+#[test]
+fn library_with_a_bad_station_still_opens_and_keeps_it() {
+    // A station saved before a newer URL check used to make every command
+    // fail with "failed to open station library".
+    let config_home = TempDir::new().unwrap();
+    let library = config_home.path().join("radio-slate/stations.json");
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    let bad = r#"{"id":"station-old","name":"Old","url":"http:// /live","genre":"g"}"#;
+    std::fs::write(
+        &library,
+        format!(
+            r#"{{"version":1,"stations":[{{"id":"station-ok","name":"Ok","url":"http://ok.test/x","genre":"g"}},{bad}]}}"#
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", config_home.path())
+            .output()
+            .unwrap()
+    };
+
+    let output = run(&["--list", "--format", "json"]);
+    assert!(output.status.success());
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let stations = payload["stations"].as_array().unwrap();
+    assert_eq!(stations.len(), 1);
+    assert_eq!(stations[0]["name"], "Ok");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: skipped 1 station entry"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            r#"station 2 "Old" (id "station-old"): station url host must not contain whitespace"#
+        ),
+        "{stderr}"
+    );
+
+    // A command that saves keeps the skipped entry for the user to fix.
+    assert!(
+        run(&["--add-station", "http://new.test/x"])
+            .status
+            .success()
+    );
+    let saved = std::fs::read_to_string(&library).unwrap();
+    assert!(saved.contains(bad), "{saved}");
+}
+
+#[test]
+fn import_adds_good_entries_and_reports_bad_ones() {
+    let config_home = TempDir::new().unwrap();
+    let playlist = config_home.path().join("in.json");
+    std::fs::write(
+        &playlist,
+        r#"[{"id":"station-a","name":"A","url":"http://a.test/x","genre":"g"},
+            {"id":"station-b","name":"B","url":"file:///etc/passwd","genre":"g"}]"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+        .arg("--import")
+        .arg(&playlist)
+        .args(["--list", "--format", "json"])
+        .env("XDG_CONFIG_HOME", config_home.path())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The seeded KEXP plus A.
+    assert_eq!(payload["stations_available"], 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("imported 1 of 1"), "{stderr}");
+    assert!(
+        stderr.contains("warning: skipped 1 invalid entry in"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(r#"station 2 "B" (id "station-b"): station url must use http or https"#),
+        "{stderr}"
+    );
+}
