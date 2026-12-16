@@ -172,6 +172,12 @@ fn refresh_if_player_exited(
         apply_menu(&state.service, toggle, metadata);
         sync_mpris(&state.service, handle);
     }
+    // Reconnects ran out or the player could not be started: say so
+    // rather than going quiet. The message names the station, not its URL.
+    if let Some(error) = state.service.take_playback_error() {
+        eprintln!("radio-slate: playback stopped: {error}");
+        send_notification("radio-slate", &format!("Playback stopped: {error}"));
+    }
 }
 
 pub fn run_tray() -> anyhow::Result<()> {

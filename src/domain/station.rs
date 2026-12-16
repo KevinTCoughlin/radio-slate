@@ -15,6 +15,14 @@ impl StationId {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
+
+    /// The id [`Station::new`] gives a station named `name` (trimmed).
+    pub fn for_name(name: &str) -> Self {
+        Self(format!(
+            "station-{}",
+            name.trim().to_ascii_lowercase().replace(' ', "-")
+        ))
+    }
 }
 
 impl AsRef<str> for StationId {
@@ -105,10 +113,7 @@ impl Station {
         let genre = genre.trim().to_string();
 
         let station = Self {
-            id: StationId::new(format!(
-                "station-{}",
-                name.to_ascii_lowercase().replace(' ', "-")
-            )),
+            id: StationId::for_name(&name),
             name,
             url,
             genre,

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
+use super::redact::redact_url;
 use super::station_entries::{SkippedEntry, quoted, station_from_json};
 use crate::domain::{Station, station_name_from_url};
 
@@ -129,7 +130,7 @@ fn read_m3u(content: &str) -> ImportReport {
             match Station::new(&name, &url, "imported") {
                 Ok(station) => report.stations.push(station),
                 Err(reason) => report.skipped.push(SkippedEntry::new(
-                    format!("line {} {}", index + 1, quoted(&url)),
+                    format!("line {} {}", index + 1, quoted(&redact_url(&url))),
                     reason,
                 )),
             }

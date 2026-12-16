@@ -50,7 +50,8 @@ pub fn redact_url(url: &str) -> String {
             segment
         });
     }
-    redacted
+    // What was trimmed off the input may now end the output.
+    redacted.trim_end().to_string()
 }
 
 fn is_scheme(scheme: &str) -> bool {

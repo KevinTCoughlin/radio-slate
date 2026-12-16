@@ -17,6 +17,8 @@ pub const MAX_NESTING: usize = 2;
 /// Deadline for the whole resolution, every request included. The extension
 /// allows 8 s; the apps keep Android's 10 s.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a request in flight checks for a cancel.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// What one playlist request answered with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,15 @@ pub enum PlaylistResponse {
 pub trait PlaylistSource: Send + Sync {
     /// Requests `url`, giving up after `timeout`.
     fn fetch(&self, url: &Url, timeout: Duration) -> PlaylistResponse;
+
+    /// [`fetch`](Self::fetch), but stops early and closes the request once
+    /// `abandon` is set: the play request was stopped or replaced, or the
+    /// deadline passed. The default ignores it, and the resolver stops
+    /// waiting either way.
+    fn fetch_until(&self, url: &Url, timeout: Duration, abandon: &AtomicBool) -> PlaylistResponse {
+        let _ = abandon;
+        self.fetch(url, timeout)
+    }
 }
 
 /// Why a playlist gave the player nothing to try.
@@ -227,7 +238,7 @@ impl Walk<'_> {
 
     /// One request, bounded by the deadline even if the source overruns it:
     /// the request runs on its own thread, and an answer after the deadline
-    /// is dropped.
+    /// or a cancel is dropped, the source told to abandon it.
     fn fetch(&self, url: &Url) -> PlaylistResponse {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() || self.cancelled() {
@@ -236,16 +247,29 @@ impl Walk<'_> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let source = Arc::clone(&self.resolver.source);
         let request = url.clone();
+        let abandon = Arc::new(AtomicBool::new(false));
+        let worker_abandon = Arc::clone(&abandon);
         let spawned = std::thread::Builder::new()
             .name("playlist-fetch".to_string())
             .spawn(move || {
-                let _ = sender.send(source.fetch(&request, remaining));
+                let _ = sender.send(source.fetch_until(&request, remaining, &worker_abandon));
             });
         if spawned.is_err() {
             return PlaylistResponse::Unreachable;
         }
-        receiver
-            .recv_timeout(remaining)
-            .unwrap_or(PlaylistResponse::Unreachable)
+        // Wait in short steps, so a cancel closes the request at once rather
+        // than at the deadline.
+        loop {
+            if self.cancelled() || self.expired() {
+                abandon.store(true, Ordering::Relaxed);
+                return PlaylistResponse::Unreachable;
+            }
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left.min(CANCEL_POLL)) {
+                Ok(response) => return response,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return PlaylistResponse::Unreachable,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }

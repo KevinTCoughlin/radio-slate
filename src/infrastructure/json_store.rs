@@ -117,6 +117,7 @@ impl JsonStationRepository {
             }
             Err(error) => return Err(error.into()),
         };
+        drop_copies(&mut stations);
         rekey_duplicate_ids(&mut stations);
 
         Ok(Self {
@@ -254,17 +255,9 @@ impl JsonStationRepository {
 /// already stored in libraries never change.
 fn place_station(existing: &[Station], mut station: Station) -> Option<Station> {
     let base = station.id.as_ref().to_string();
-    let in_family = |id: &str| {
-        id == base
-            || id
-                .strip_prefix(base.as_str())
-                .and_then(|rest| rest.strip_prefix('-'))
-                .and_then(|n| n.parse::<u32>().ok())
-                .is_some_and(|n| n >= 2)
-    };
     if existing
         .iter()
-        .any(|s| s.url == station.url && in_family(s.id.as_ref()))
+        .any(|s| s.url == station.url && in_family(&base, s.id.as_ref()))
     {
         return None;
     }
@@ -285,6 +278,36 @@ fn first_free_id(base: &str, is_taken: impl Fn(&str) -> bool) -> StationId {
         }
         n += 1;
     }
+}
+
+/// Whether `id` is `base` or a suffixed form of it (`<base>-2`, `<base>-3`, …).
+fn in_family(base: &str, id: &str) -> bool {
+    id == base
+        || id
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n >= 2)
+}
+
+/// Drop every later copy of a stream that [`place_station`] would have
+/// refused: the same URL under an id in the family of the id its name
+/// gives. Older releases kept such copies, and
+/// [`open`](JsonStationRepository::open) then gave each its own `-N` id,
+/// which a save wrote back. The same stream under another name stays, as
+/// `add` allows it.
+fn drop_copies(stations: &mut Vec<Station>) {
+    let mut kept: Vec<Station> = Vec::with_capacity(stations.len());
+    for station in stations.drain(..) {
+        let base = StationId::for_name(&station.name);
+        let copy = kept.iter().any(|earlier| {
+            earlier.url == station.url && in_family(base.as_ref(), earlier.id.as_ref())
+        });
+        if !copy {
+            kept.push(station);
+        }
+    }
+    *stations = kept;
 }
 
 /// Give every station after the first that shares an id a free suffixed id,
@@ -662,7 +685,17 @@ mod tests {
                 fs::write(&path, &body).unwrap();
 
                 let repo = JsonStationRepository::open(&path).unwrap();
-                let good = entries.iter().filter(|(ok, _)| *ok).count();
+                // Every good entry but copies of a stream already listed,
+                // which `add` would refuse too.
+                let mut distinct: Vec<Station> = Vec::new();
+                for (_, raw) in entries.iter().filter(|(ok, _)| *ok) {
+                    let station: Station = serde_json::from_str(raw).unwrap();
+                    let base = StationId::for_name(&station.name);
+                    if !distinct.iter().any(|s| s.url == station.url && in_family(base.as_ref(), s.id.as_ref())) {
+                        distinct.push(station);
+                    }
+                }
+                let good = distinct.len();
                 let bad: Vec<&str> = entries.iter().filter(|(ok, _)| !*ok).map(|(_, raw)| raw.as_str()).collect();
                 prop_assert_eq!(repo.list().len(), good);
                 assert_ids_unique(&repo.list())?;

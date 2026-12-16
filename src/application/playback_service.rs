@@ -292,8 +292,14 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     /// reconnect tries the list again; once an entry has played, a drop
     /// reconnects to that entry only. A URL whose name says nothing about
     /// its type is read as a playlist once, after the player could not play
-    /// it. When the budget is spent, or someone else stopped the player,
-    /// playback stops.
+    /// it. When the budget is spent playback stops with
+    /// [`PlaybackError::StreamFailed`]; when someone else stopped the player
+    /// it stops with no error.
+    ///
+    /// A stream that has not started [`ReconnectPolicy::start_timeout`] after
+    /// it was handed to the player counts as one the player could not open,
+    /// when the player can tell. The ceiling starts at each hand-off, so a
+    /// slow playlist read does not eat into it.
     pub fn reconcile_playback(&mut self) -> PlaybackState {
         if matches!(self.playback_state, PlaybackState::Stopped) {
             return self.playback_state.clone();
@@ -304,6 +310,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             }
             return self.playback_state.clone();
         };
+        let handed_off = session.started;
         match &session.phase {
             Phase::Resolving {
                 receiver, check, ..
@@ -322,6 +329,15 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                 if !self.player.is_active() {
                     let exit = self.player.last_exit();
                     self.on_exit(exit);
+                } else if self.player.playback_started() == Some(false)
+                    && handed_off.is_some_and(|at| at.elapsed() >= self.reconnect.start_timeout)
+                {
+                    // Connected, maybe, but nothing came: give up on it as
+                    // on a stream the player could not open.
+                    match self.player.stop_playback() {
+                        Ok(()) => self.on_exit(Some(PlayerExit::Failed)),
+                        Err(error) => self.finish(Some(error)),
+                    }
                 }
             }
             Phase::Waiting { until, reread } => {
@@ -395,7 +411,13 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             return;
         };
         if session.reconnects_used >= policy.max_reconnects {
-            self.finish(None);
+            let name = &session.station.name;
+            let message = if session.candidates.has_played() {
+                format!("{name} stopped: the stream kept dropping")
+            } else {
+                format!("could not play {name}: no stream started")
+            };
+            self.finish(Some(PlaybackError::StreamFailed(message)));
             return;
         }
         let delay = policy

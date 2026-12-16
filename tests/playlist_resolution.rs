@@ -620,6 +620,52 @@ fn curl_resolver_reads_relative_entries_against_the_redirected_url() {
     );
 }
 
+/// Stopping, or playing another station, while a playlist is being read
+/// closes that request at once, rather than leaving `curl` connected until
+/// its deadline (sir-ios#6: an old connection left open beside the new).
+#[test]
+fn stopping_while_a_playlist_is_fetched_closes_its_connection() {
+    if !have_curl() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (accepted_tx, accepted) = std::sync::mpsc::channel();
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = accepted_tx.send(());
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let mut buffer = [0u8; 1024];
+        // Read the request, never answer, and note when the client leaves.
+        while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
+        let _ = closed_tx.send(Instant::now());
+    });
+    let resolver: Arc<dyn StreamResolver> = Arc::new(PlaylistResolver::new(Arc::new(
+        CurlPlaylistSource::default(),
+    )));
+    let mut h = harness(
+        &format!("{base}/held.pls"),
+        ScriptedPlayer::default(),
+        resolver,
+        policy(0),
+    );
+    h.service.play_selected().unwrap();
+    accepted.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let stopped = Instant::now();
+    assert_eq!(h.service.stop().unwrap(), PlaybackState::Stopped);
+    let closed = closed.recv_timeout(Duration::from_secs(14)).unwrap();
+    let open_for = closed.saturating_duration_since(stopped);
+    assert!(
+        open_for < Duration::from_secs(2),
+        "open {open_for:?} after stop"
+    );
+    assert!(h.plays().is_empty());
+}
+
 // ── the playback service ──────────────────────────────────────────────────────
 
 /// A player whose processes end as scripted per URL: each play of a URL takes
