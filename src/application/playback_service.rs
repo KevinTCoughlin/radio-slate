@@ -23,6 +23,9 @@ pub struct ReconnectPolicy {
     /// A stream that played this long before it dropped gets the whole
     /// budget back.
     pub stable_after: Duration,
+    /// How long a stream may take to start once the player has it, when
+    /// the player can tell (see [`AudioPlayback::playback_started`]).
+    pub start_timeout: Duration,
 }
 
 impl Default for ReconnectPolicy {
@@ -31,6 +34,7 @@ impl Default for ReconnectPolicy {
             max_reconnects: 3,
             base_delay: Duration::from_secs(2),
             stable_after: Duration::from_secs(30),
+            start_timeout: Duration::from_secs(30),
         }
     }
 }

@@ -948,6 +948,36 @@ mod tests {
     }
 
     #[test]
+    fn open_drops_copies_of_one_stream_saved_by_older_versions() {
+        // Older releases saved a second copy of a station as it was, or
+        // under the `-2` id `open` gave it; a hand-merged file can hold
+        // both. Each is the same stream and showed up twice in the list
+        // and in Next Station.
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        let body = r#"{"version":1,"stations":[
+            {"id":"station-a","name":"A","url":"http://a.test/x","genre":"g"},
+            {"id":"station-a","name":"A","url":"http://a.test/x","genre":"g"},
+            {"id":"station-a-2","name":"a","url":"http://a.test/x","genre":"g"},
+            {"id":"station-b","name":"B","url":"http://b.test/x","genre":"g"},
+            {"id":"station-b-3","name":"B","url":"http://b.test/x","genre":"g"},
+            {"id":"station-a-3","name":"A","url":"http://a.test/other","genre":"g"},
+            {"id":"station-c","name":"C","url":"http://a.test/x","genre":"g"}]}"#;
+        fs::write(&path, body).unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        let ids: Vec<String> = repo.list().iter().map(|s| s.id.to_string()).collect();
+        // A different stream under a suffixed id stays, and so does the same
+        // stream under another name: `add` keeps both of those too.
+        assert_eq!(ids, ["station-a", "station-b", "station-a-3", "station-c"]);
+        // Opening never writes; the next save drops the copies.
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        repo.save().unwrap();
+        let reopened = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(reopened.list(), repo.list());
+    }
+
+    #[test]
     fn open_trims_padded_urls() {
         let dir = TempDir::new().unwrap();
         let path = tmp_path(&dir);

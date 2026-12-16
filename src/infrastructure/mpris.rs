@@ -520,6 +520,19 @@ mod tests {
     }
 
     #[test]
+    fn metadata_url_carries_no_login_or_token() {
+        // Every session D-Bus client reads xesam:url: GNOME Shell,
+        // playerctl, KDE Connect. A station's login or token stays home.
+        let m = build_metadata(
+            "Private FM",
+            "https://dj:s3cret@radio.example:8443/live.mp3?token=TOPSECRET#t",
+        );
+        let url = m.get("xesam:url").expect("xesam:url");
+        let url = String::try_from(url.try_clone().unwrap()).unwrap();
+        assert_eq!(url, "https://radio.example:8443/live.mp3");
+    }
+
+    #[test]
     fn mpris_callbacks_deliver_bursts_without_dropping_commands() {
         let (command_tx, command_rx) = std::sync::mpsc::channel();
         let root = MediaPlayer2Root {

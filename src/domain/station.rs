@@ -66,6 +66,9 @@ pub enum PlaybackError {
     NoStationsConfigured,
     StationNotFound(StationId),
     PlayerUnavailable(String),
+    /// Reconnects ran out: nothing started, or the stream kept dropping.
+    /// The message names the station, never its URL.
+    StreamFailed(String),
 }
 
 impl std::fmt::Display for PlaybackError {
@@ -75,7 +78,9 @@ impl std::fmt::Display for PlaybackError {
             PlaybackError::StationNotFound(id) => {
                 write!(f, "station not found: {}", id.as_ref())
             }
-            PlaybackError::PlayerUnavailable(message) => write!(f, "{message}"),
+            PlaybackError::PlayerUnavailable(message) | PlaybackError::StreamFailed(message) => {
+                write!(f, "{message}")
+            }
         }
     }
 }
