@@ -135,6 +135,11 @@ impl Station {
         if url_host(rest).is_empty() {
             return Err("station url must include a host".to_string());
         }
+        // `http:// /live` would otherwise pass with the host " ".
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        if authority.chars().any(char::is_whitespace) {
+            return Err("station url host must not contain whitespace".to_string());
+        }
 
         Ok(())
     }
@@ -248,6 +253,28 @@ mod tests {
     }
 
     #[test]
+    fn station_rejects_whitespace_in_url_host() {
+        // Found by fuzzing: the host " " passed, and the name derived from
+        // the URL was then blank.
+        for url in [
+            "http:// #EXTINF:97K",
+            "http:// /live",
+            "http:// radio.example/live",
+            "http://radio .example/live",
+            "http://u:p@ \u{3000}:8000/live",
+            "http://[::1] /live",
+        ] {
+            assert_eq!(
+                Station::new("Echo", url, "rock"),
+                Err("station url host must not contain whitespace".to_string()),
+                "{url:?}"
+            );
+        }
+        // Whitespace outside the host is still the player's business.
+        assert!(Station::new("Echo", "http://radio.example/my live.mp3", "rock").is_ok());
+    }
+
+    #[test]
     fn normalize_trims_deserialized_fields() {
         let mut station: Station = serde_json::from_str(
             r#"{"id":"station-a","name":" A ","url":" http://a.test/x ","genre":"g "}"#,
@@ -290,5 +317,106 @@ mod tests {
             "buffering"
         );
         assert_eq!(PlaybackState::Playing(selection).status_label(), "playing");
+    }
+
+    mod properties {
+        use super::super::{Station, StationId, station_name_from_url};
+        use proptest::prelude::*;
+        use proptest::string::string_regex;
+
+        fn config() -> ProptestConfig {
+            ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        fn regex(pattern: &str) -> impl Strategy<Value = String> + use<'_> {
+            string_regex(pattern).unwrap_or_else(|error| panic!("bad regex {pattern}: {error}"))
+        }
+
+        /// Stream URLs as people paste them: odd scheme case, userinfo,
+        /// ports, IPv6, empty and space-only segments, queries, fragments,
+        /// percent escapes, non-ASCII, and surrounding whitespace.
+        fn messy_url() -> impl Strategy<Value = String> {
+            (
+                regex(r"[ \t]{0,2}"),
+                prop_oneof![
+                    Just("http://"),
+                    Just("HTTPS://"),
+                    Just("hTtP://"),
+                    Just("ftp://"),
+                    Just("")
+                ],
+                regex(r"([a-z0-9]{1,6}(:[a-z0-9]{0,6})?@)?"),
+                prop_oneof![
+                    regex(r"[a-z0-9-]{0,12}(\.[a-z]{2,6})?"),
+                    regex(r"\[[0-9a-f:]{2,12}\]?"),
+                    regex(r"[0-9]{1,3}(\.[0-9]{1,3}){3}"),
+                    regex(r"[\u{00e0}-\u{00ff}]{1,6}\.example"),
+                    regex(r"[ a-z\u{00a0}\u{3000}]{1,4}"),
+                ],
+                regex(r"(:[0-9]{0,5})?"),
+                regex(r"(/([A-Za-z0-9._~%-]|[ \u{00e9}]){0,10}){0,4}/?"),
+                regex(r"(\?[a-z]{0,4}(=[a-z0-9/]{0,6})?)?(#[a-z/]{0,6})?"),
+                regex(r"[ \t]{0,2}"),
+            )
+                .prop_map(|(lead, scheme, user, host, port, path, suffix, trail)| {
+                    format!("{lead}{scheme}{user}{host}{port}{path}{suffix}{trail}")
+                })
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            #[test]
+            fn validate_does_not_panic(
+                id in any::<String>(),
+                name in any::<String>(),
+                url in prop_oneof![any::<String>(), messy_url()],
+                genre in any::<String>(),
+            ) {
+                let station = Station { id: StationId::new(id), name, url, genre };
+                let _ = station.validate();
+                let _ = station_name_from_url(&station.url);
+            }
+
+            /// `Station::new` output is trimmed, validated, and keyed by name.
+            #[test]
+            fn new_station_is_trimmed_and_valid(
+                name in prop_oneof![any::<String>(), regex(r" ?[A-Za-z0-9 \u{00c0}-\u{00ff}-]{1,16} ?")],
+                url in messy_url(),
+                genre in prop_oneof![Just("jazz".to_string()), any::<String>()],
+            ) {
+                let Ok(station) = Station::new(&name, &url, &genre) else {
+                    return Ok(());
+                };
+                prop_assert!(station.validate().is_ok());
+                prop_assert_eq!(station.name.as_str(), name.trim());
+                prop_assert_eq!(station.url.as_str(), url.trim());
+                prop_assert_eq!(station.genre.as_str(), genre.trim());
+                let id = station.id.as_ref();
+                prop_assert!(id.starts_with("station-"));
+                prop_assert!(!id.contains(' '));
+
+                let mut renormalized = station.clone();
+                renormalized.normalize();
+                prop_assert_eq!(renormalized, station);
+            }
+
+            /// The CLI and playlist imports name a station after its URL
+            /// when no name is given; that name must always be accepted.
+            #[test]
+            fn a_valid_url_always_yields_a_usable_name(url in messy_url()) {
+                if Station::new("probe", &url, "imported").is_err() {
+                    return Ok(());
+                }
+                let name = station_name_from_url(&url);
+                prop_assert!(!name.is_empty());
+                prop_assert!(!name.contains(['/', '?', '#']), "{name:?} from {url:?}");
+                let station = Station::new(&name, &url, "imported");
+                prop_assert!(station.is_ok(), "{name:?} from {url:?}: {station:?}");
+            }
+        }
     }
 }

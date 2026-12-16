@@ -51,6 +51,21 @@ fn finish_child(mut child: Child) {
     let _ = child.wait();
 }
 
+/// Spawn a fire-and-forget helper such as `notify-send` and wait for it on
+/// a short-lived thread. A dropped [`Child`] is never waited on, so without
+/// this each helper stays a zombie until the long-running tray exits.
+/// Returns the child's pid, or `None` if it could not be started.
+pub(crate) fn spawn_reaped(command: &mut Command) -> Option<u32> {
+    let mut child = command.spawn().ok()?;
+    let pid = child.id();
+    let _ = std::thread::Builder::new()
+        .name("child-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Some(pid)
+}
+
 fn spawn_player(url: &str) -> Result<Child, PlaybackError> {
     let mpv = Command::new("mpv")
         .args([
@@ -123,7 +138,7 @@ impl Drop for HttpAudioPlayer {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioPlayback, HttpAudioPlayer, finish_child};
+    use super::{AudioPlayback, HttpAudioPlayer, finish_child, spawn_reaped};
     use std::fs;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -233,6 +248,25 @@ mod tests {
         let state = wait_until(pid, |state| state.is_none());
         assert!(state.is_none(), "is_active should reap the zombie");
         assert!(player.active_child.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn spawn_reaped_does_not_leave_a_zombie() {
+        let pid = spawn_reaped(&mut Command::new("true")).expect("true child");
+
+        let state = wait_until(pid, |state| state.is_none());
+        assert!(
+            state.is_none(),
+            "a fire-and-forget child should be reaped, state={state:?}"
+        );
+    }
+
+    #[test]
+    fn spawn_reaped_reports_a_missing_program() {
+        assert_eq!(
+            spawn_reaped(&mut Command::new("radio-slate-no-such-program")),
+            None
+        );
     }
 
     #[test]
