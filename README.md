@@ -110,7 +110,17 @@ with the same rules as the other ShoutKit apps:
   without spending a reconnect. After the last entry, one reconnect tries the
   list again. Once an entry has played, a dropped stream reconnects to that
   entry only. There are 3 reconnects per play, 2, 4 and 8 seconds apart, and
-  30 seconds of playback earns them back.
+  30 seconds of playback earns them back. When they run out, playback stops
+  with an error naming the station (the CLI exits 1; the tray shows a
+  notification).
+- A stream that has not started 30 seconds after mpv was given it counts as
+  one mpv could not open. The 30 seconds start at each hand-off to mpv, not
+  when the playlist read began. (ffplay cannot say when it starts, so it gets
+  no such limit.)
+- Stopping, or switching stations, while a playlist is being read closes that
+  request at once.
+- Logins, tokens and key-like path segments in station URLs are left out of
+  what other programs see (MPRIS `xesam:url`) and out of warnings.
 - Nested playlists are followed two levels deep. At most 5 entries are tried,
   a body may be at most 64 KiB, and the whole read must finish within 10 s.
 - Only `http` and `https` entries with a host and no credentials are played.

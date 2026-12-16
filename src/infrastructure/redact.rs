@@ -36,7 +36,8 @@ pub fn redact_url(url: &str) -> String {
         }
         _ => (String::new(), url),
     };
-    let path = rest.split(['?', '#']).next().unwrap_or("");
+    // Trimmed first, so the last segment is judged as it will be shown.
+    let path = rest.split(['?', '#']).next().unwrap_or("").trim_end();
     let mut redacted = prefix;
     let mut first = true;
     for segment in path.split(['/', '\\']) {
@@ -149,6 +150,15 @@ mod tests {
             "rtsp://cam.example/live"
         );
         assert_eq!(redact_url(""), "");
+    }
+
+    #[test]
+    fn judges_the_last_segment_without_trailing_space() {
+        // Found by fuzzing: trailing whitespace before the query kept a
+        // 32-digit key, which a second pass then hid.
+        let key = "7".repeat(40);
+        assert_eq!(redact_url(&format!("x/{key}\t\t?tp:")), "x/…");
+        assert_eq!(redact_url(&format!("http://h/{key} ")), "http://h/…");
     }
 
     mod properties {
