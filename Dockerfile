@@ -20,6 +20,7 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
+        curl \
         ffmpeg \
         libappindicator3-1 \
         libgtk-3-0 \

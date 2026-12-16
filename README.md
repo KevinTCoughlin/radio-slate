@@ -95,8 +95,35 @@ running.
 ### PipeWire / PulseAudio
 
 Audio output is handled by `mpv` (preferred) with an automatic fallback to
-`ffplay`.  Both players use the system audio stack transparently, so
+`ffplay`. Playlist station URLs are read with `curl` first (see
+[Playlist stations](#playlist-stations)).  Both players use the system audio stack transparently, so
 PipeWire and PulseAudio environments are supported out of the box.
+
+## Playlist stations
+
+A station URL may point to a playlist rather than a stream: `.pls`, `.m3u`,
+`.xspf` or `.asx` (also `.wax` and `.wvx`). Before playing such a station,
+radio-slate reads the playlist and gives the player its entries in order,
+with the same rules as the other ShoutKit apps:
+
+- Before anything has played, a stream that fails moves on to the next entry
+  without spending a reconnect. After the last entry, one reconnect tries the
+  list again. Once an entry has played, a dropped stream reconnects to that
+  entry only. There are 3 reconnects per play, 2, 4 and 8 seconds apart, and
+  30 seconds of playback earns them back.
+- Nested playlists are followed two levels deep. At most 5 entries are tried,
+  a body may be at most 64 KiB, and the whole read must finish within 10 s.
+- Only `http` and `https` entries with a host and no credentials are played.
+  Relative entries resolve against the playlist's URL after redirects.
+- HLS (`.m3u8`, or a body with `#EXT-X-` tags) is never read as a plain list:
+  mpv and ffplay play it themselves.
+- A URL whose name says nothing about its type (`/listen`) is played as it is.
+  It is read as a playlist once, only if the player could not play it.
+
+Playlists are fetched with `curl` (HTTPS, redirects and proxies with the
+system's certificates). Without `curl`, or when a playlist cannot be read, the
+station's own URL goes to the player, as before; mpv can read PLS and M3U
+itself.
 
 ## Local install
 

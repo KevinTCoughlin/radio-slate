@@ -249,5 +249,9 @@ pub fn run() {
         ) {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
+        if let Some(error) = service.take_playback_error() {
+            eprintln!("playback failed: {error}");
+            std::process::exit(1);
+        }
     }
 }

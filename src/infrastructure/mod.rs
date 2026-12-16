@@ -5,9 +5,10 @@ pub mod json_store;
 pub mod mpris;
 pub mod notifications;
 pub mod output;
+pub mod playlist;
 pub mod station_entries;
 
-pub use audio_player::{AudioPlayback, HttpAudioPlayer};
+pub use audio_player::{AudioPlayback, HttpAudioPlayer, PlayerExit};
 pub use import_export::{
     ImportReport, export_to_m3u, export_to_path, import_from_path, parse_m3u, parse_pls,
 };
