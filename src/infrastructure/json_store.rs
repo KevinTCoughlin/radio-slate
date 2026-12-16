@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
+use super::station_entries::{SkippedEntry, json_entry_label, skipped_lines, station_from_json};
 use crate::domain::{Station, StationId, StationRepository};
 
 const DEFAULT_STATION_NAME: &str = "KEXP";
@@ -16,10 +18,50 @@ const STORE_VERSION: u32 = 1;
 /// Distinguishes temp files from concurrent [`JsonStationRepository::save`] calls.
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Serialize, Deserialize)]
+/// The envelope as read: each station entry is kept as raw JSON until it
+/// is checked on its own, so one bad entry cannot fail the whole file.
+/// The `version` must be present for the file to count as an envelope; its
+/// value was already checked by [`StoreVersion`].
+#[derive(Deserialize)]
 struct StoreData {
+    #[serde(rename = "version")]
+    _version: u32,
+    stations: Vec<Box<RawValue>>,
+}
+
+/// The envelope as written: the loaded stations, then the skipped entries
+/// byte for byte.
+#[derive(Serialize)]
+struct StoreDataOut<'a> {
     version: u32,
-    stations: Vec<Station>,
+    stations: Vec<StoredEntry<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StoredEntry<'a> {
+    Station(&'a Station),
+    Kept(&'a RawValue),
+}
+
+/// A station entry in the library file that could not be loaded, for
+/// example one saved before a URL check it fails was added.
+///
+/// It is not listed or playable, but [`JsonStationRepository::save`] writes
+/// it back unchanged, after the loaded stations, so the user can fix or
+/// remove it by hand.
+#[derive(Debug, Clone)]
+pub struct SkippedStation {
+    /// Which entry it is and why it was skipped.
+    pub skipped: SkippedEntry,
+    raw: Box<RawValue>,
+}
+
+impl SkippedStation {
+    /// The entry's JSON exactly as it was read from the file.
+    pub fn raw_json(&self) -> &str {
+        self.raw.get()
+    }
 }
 
 /// Just the envelope's `version`, so a store from a newer release is
@@ -39,6 +81,7 @@ struct StoreVersion {
 pub struct JsonStationRepository {
     path: PathBuf,
     stations: Vec<Station>,
+    skipped: Vec<SkippedStation>,
 }
 
 impl JsonStationRepository {
@@ -59,21 +102,52 @@ impl JsonStationRepository {
     ///   `version` is intact data and is left in place, whatever its
     ///   stations look like. A leading byte order mark is ignored. A
     ///   leftover temp file from [`save`] is not read.
+    /// * A station entry that does not load (a missing or mistyped field, or
+    ///   a value [`Station::validate`] rejects, such as a URL saved before a
+    ///   newer check) is skipped, and the rest of the library opens. Skipped
+    ///   entries are listed by [`skipped`](Self::skipped) and described by
+    ///   [`skipped_warning`](Self::skipped_warning), and [`save`] keeps them
+    ///   in the file. A library whose entries are all skipped opens empty.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let mut stations = match fs::read(&path) {
-            Ok(bytes) => stations_from_store_bytes(&path, bytes)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => seed_default_station()?,
+        let (mut stations, skipped) = match fs::read(&path) {
+            Ok(bytes) => load_entries(entries_from_store_bytes(&path, bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (seed_default_station()?, Vec::new())
+            }
             Err(error) => return Err(error.into()),
         };
-
-        for station in &mut stations {
-            station.normalize();
-            station.validate().map_err(anyhow::Error::msg)?;
-        }
         rekey_duplicate_ids(&mut stations);
 
-        Ok(Self { path, stations })
+        Ok(Self {
+            path,
+            stations,
+            skipped,
+        })
+    }
+
+    /// The entries of the library file that [`open`](Self::open) could not
+    /// load. They are kept in the file on every [`save`](Self::save).
+    pub fn skipped(&self) -> &[SkippedStation] {
+        &self.skipped
+    }
+
+    /// A warning naming each skipped entry and why it was skipped, or
+    /// `None` if every entry loaded. Callers print it, so a library that
+    /// opens with fewer stations than the file holds says why.
+    pub fn skipped_warning(&self) -> Option<String> {
+        if self.skipped.is_empty() {
+            return None;
+        }
+        let count = self.skipped.len();
+        let noun = if count == 1 { "entry" } else { "entries" };
+        Some(format!(
+            "skipped {count} station {noun} in '{}' that could not be loaded. \
+             Skipped entries stay in the file, after the other stations once it is \
+             next saved; fix or remove them there by hand:{}",
+            self.path.display(),
+            skipped_lines(self.skipped.iter().map(|kept| &kept.skipped)),
+        ))
     }
 
     /// Return the platform-appropriate default path for the station store:
@@ -93,6 +167,8 @@ impl JsonStationRepository {
     }
 
     /// Persist the current state to disk, creating parent directories as needed.
+    /// Entries [`open`](Self::open) skipped are written after the stations,
+    /// exactly as they were read, so a save never drops them.
     ///
     /// The replacement is atomic: the bytes go to a temp file in the same
     /// directory, that file is `sync_all`ed, then it is renamed over the
@@ -103,9 +179,14 @@ impl JsonStationRepository {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let data = StoreData {
+        let data = StoreDataOut {
             version: STORE_VERSION,
-            stations: self.stations.clone(),
+            stations: self
+                .stations
+                .iter()
+                .map(StoredEntry::Station)
+                .chain(self.skipped.iter().map(|kept| StoredEntry::Kept(&kept.raw)))
+                .collect(),
         };
         let content = serde_json::to_string_pretty(&data)?;
         atomic_write(&self.path, content.as_bytes())
@@ -233,9 +314,34 @@ fn seed_default_station() -> anyhow::Result<Vec<Station>> {
     Ok(vec![kexp])
 }
 
-/// Parse store bytes. A corrupt file is renamed aside and reported; an
-/// unsupported version is left where it is.
-fn stations_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<Station>> {
+/// Check each raw entry on its own: the ones that load become stations, the
+/// rest are kept, with the reason, to be reported and saved back.
+fn load_entries(entries: Vec<Box<RawValue>>) -> (Vec<Station>, Vec<SkippedStation>) {
+    let mut stations = Vec::with_capacity(entries.len());
+    let mut skipped = Vec::new();
+    for (index, raw) in entries.into_iter().enumerate() {
+        let loaded = match serde_json::from_str(raw.get()) {
+            Ok(value) => station_from_json(index, value),
+            // RawValue checks syntax only; a number out of f64 range fails here.
+            Err(error) => Err(SkippedEntry::new(
+                json_entry_label(index, &serde_json::Value::Null),
+                error.to_string(),
+            )),
+        };
+        match loaded {
+            Ok(station) => stations.push(station),
+            Err(reason) => skipped.push(SkippedStation {
+                skipped: reason,
+                raw,
+            }),
+        }
+    }
+    (stations, skipped)
+}
+
+/// Parse store bytes into raw station entries. A corrupt file is renamed
+/// aside and reported; an unsupported version is left where it is.
+fn entries_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<Box<RawValue>>> {
     let content = match String::from_utf8(bytes) {
         Ok(content) => content,
         Err(_) => return bail_corrupt(path),
@@ -259,7 +365,7 @@ fn stations_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<
     if let Ok(data) = serde_json::from_str::<StoreData>(content) {
         return Ok(data.stations);
     }
-    if let Ok(legacy) = serde_json::from_str::<Vec<Station>>(content) {
+    if let Ok(legacy) = serde_json::from_str::<Vec<Box<RawValue>>>(content) {
         return Ok(legacy);
     }
     bail_corrupt(path)
@@ -268,7 +374,7 @@ fn stations_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<
 /// Move `path` to `<path>.bak` (or a timestamped `.bak`) and return the error
 /// `open` should surface. Fail-closed matches the CLI, which prints open
 /// errors and exits; the backup means the next launch can seed a fresh store.
-fn bail_corrupt(path: &Path) -> anyhow::Result<Vec<Station>> {
+fn bail_corrupt<T>(path: &Path) -> anyhow::Result<T> {
     let backup = move_corrupt_aside(path)?;
     anyhow::bail!(
         "station store at '{}' is corrupt and was moved aside to '{}'; starting again creates a fresh library",
@@ -453,6 +559,17 @@ mod tests {
             ]
         }
 
+        /// Entries a library may hold that do not load: URLs earlier
+        /// releases accepted, missing or mistyped fields, and non-objects.
+        const BAD_ENTRIES: [&str; 6] = [
+            r#"{"id":"station-ws","name":"WS","url":"http:// /live","genre":"g"}"#,
+            r#"{"id":"station-nohost","name":"No Host","url":"http:///x","genre":"g"}"#,
+            r#"{"id":"station-ftp","name":"FTP","url":"ftp://a.test/x","genre":"g"}"#,
+            r#"{"id":"station-a","name":"A","url":"http://a.test/x"}"#,
+            r#"{"id":"station-n","name":7,"url":"http://n.test/x","genre":"g"}"#,
+            r#"[1, 2]"#,
+        ];
+
         fn assert_ids_unique(stations: &[Station]) -> Result<(), TestCaseError> {
             let mut seen = HashSet::new();
             for station in stations {
@@ -518,6 +635,47 @@ mod tests {
                 repo.save().unwrap();
                 let reopened = JsonStationRepository::open(&path).unwrap();
                 prop_assert_eq!(reopened.list(), repo.list());
+            }
+
+            /// A library with bad entries anywhere opens with exactly the
+            /// good ones, and a save keeps every bad entry byte for byte.
+            #[test]
+            fn bad_entries_are_skipped_and_survive_saves(
+                entries in prop::collection::vec(
+                    prop_oneof![
+                        station().prop_map(|s| (true, serde_json::to_string(&s).unwrap())),
+                        prop::sample::select(BAD_ENTRIES.to_vec())
+                            .prop_map(|raw| (false, raw.to_string())),
+                    ],
+                    0..8,
+                ),
+                legacy in any::<bool>(),
+            ) {
+                let dir = TempDir::new().unwrap();
+                let path = tmp_path(&dir);
+                let joined = entries.iter().map(|(_, raw)| raw.as_str()).collect::<Vec<_>>().join(",");
+                let body = if legacy {
+                    format!("[{joined}]")
+                } else {
+                    format!("{{\"version\":1,\"stations\":[{joined}]}}")
+                };
+                fs::write(&path, &body).unwrap();
+
+                let repo = JsonStationRepository::open(&path).unwrap();
+                let good = entries.iter().filter(|(ok, _)| *ok).count();
+                let bad: Vec<&str> = entries.iter().filter(|(ok, _)| !*ok).map(|(_, raw)| raw.as_str()).collect();
+                prop_assert_eq!(repo.list().len(), good);
+                assert_ids_unique(&repo.list())?;
+                let kept: Vec<&str> = repo.skipped().iter().map(SkippedStation::raw_json).collect();
+                prop_assert_eq!(&kept, &bad);
+                // Opening never writes.
+                prop_assert_eq!(fs::read_to_string(&path).unwrap(), body);
+
+                repo.save().unwrap();
+                let reopened = JsonStationRepository::open(&path).unwrap();
+                prop_assert_eq!(reopened.list(), repo.list());
+                let kept: Vec<&str> = reopened.skipped().iter().map(SkippedStation::raw_json).collect();
+                prop_assert_eq!(&kept, &bad);
             }
 
             #[test]
@@ -880,5 +1038,149 @@ mod tests {
             later
         );
         assert!(error.to_string().contains(&stamped[0]), "{error}");
+    }
+
+    const MIXED_LIBRARY: &str = r#"{"version":1,"stations":[
+  {"id":"station-good","name":"Good","url":"http://good.test/live","genre":"jazz"},
+  {"id":"station-blank-host","name":"Blank Host","url":"http:// /live","genre":"rock"},
+  {"id":"station-other","name":"Other","url":"https://other.test/x","genre":"pop"},
+  {"id":"station-half","name":"Half","url":"http://half.test/x"}
+]}"#;
+
+    #[test]
+    fn open_loads_good_stations_and_skips_bad_ones() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        fs::write(&path, MIXED_LIBRARY).unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        let names: Vec<String> = repo.list().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Good", "Other"]);
+        let skipped: Vec<String> = repo
+            .skipped()
+            .iter()
+            .map(|kept| kept.skipped.to_string())
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                r#"station 2 "Blank Host" (id "station-blank-host"): station url host must not contain whitespace"#,
+                r#"station 4 "Half" (id "station-half"): missing field `genre`"#,
+            ]
+        );
+
+        let warning = repo.skipped_warning().unwrap();
+        assert!(
+            warning.starts_with("skipped 2 station entries in '"),
+            "{warning}"
+        );
+        assert!(warning.contains(path.to_str().unwrap()), "{warning}");
+        assert!(warning.contains(&skipped[0]), "{warning}");
+        assert!(warning.contains(&skipped[1]), "{warning}");
+
+        // Opening reads only; nothing is moved aside or rewritten.
+        assert_eq!(fs::read_to_string(&path).unwrap(), MIXED_LIBRARY);
+        assert!(!dir.path().join("stations.json.bak").exists());
+    }
+
+    #[test]
+    fn save_keeps_skipped_entries_in_the_file() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        fs::write(&path, MIXED_LIBRARY).unwrap();
+
+        let mut repo = JsonStationRepository::open(&path).unwrap();
+        let raw: Vec<String> = repo
+            .skipped()
+            .iter()
+            .map(|kept| kept.raw_json().to_string())
+            .collect();
+        assert_eq!(
+            raw[0],
+            r#"{"id":"station-blank-host","name":"Blank Host","url":"http:// /live","genre":"rock"}"#
+        );
+        // Every mutation saves; none may drop the skipped entries.
+        repo.add(Station::new("New", "http://new.test/x", "g").unwrap())
+            .unwrap();
+        repo.remove(&StationId::new("station-good")).unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        for entry in &raw {
+            assert!(
+                content.contains(entry.as_str()),
+                "{entry} missing from {content}"
+            );
+        }
+        let saved: serde_json::Value = serde_json::from_str(&content).unwrap();
+        let ids: Vec<&str> = saved["stations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        // Loaded stations first, then the skipped entries in file order.
+        assert_eq!(
+            ids,
+            [
+                "station-other",
+                "station-new",
+                "station-blank-host",
+                "station-half"
+            ]
+        );
+
+        let reopened = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(reopened.list(), repo.list());
+        let kept: Vec<&str> = reopened
+            .skipped()
+            .iter()
+            .map(SkippedStation::raw_json)
+            .collect();
+        assert_eq!(kept, raw);
+
+        // Once fixed by hand, the entry loads like any other.
+        fs::write(
+            &path,
+            content.replace("http:// /live", "http://fixed.test/live"),
+        )
+        .unwrap();
+        let fixed = JsonStationRepository::open(&path).unwrap();
+        assert_eq!(fixed.skipped().len(), 1);
+        assert!(
+            fixed
+                .get(&StationId::new("station-blank-host"))
+                .is_some_and(|s| s.url == "http://fixed.test/live")
+        );
+    }
+
+    #[test]
+    fn library_of_only_bad_stations_opens_empty() {
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        let body = r#"[{"id":"station-a","name":"A","url":"http:// /a","genre":"g"},
+            {"id":"station-b","name":"B","url":"http://[::1] /b","genre":"g"}]"#;
+        fs::write(&path, body).unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        // An existing file is the user's library: no KEXP seed.
+        assert!(repo.list().is_empty());
+        assert_eq!(repo.skipped().len(), 2);
+        assert!(repo.skipped_warning().is_some());
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+
+        // The legacy array is migrated to the envelope with both entries.
+        repo.save().unwrap();
+        let reopened = JsonStationRepository::open(&path).unwrap();
+        assert!(reopened.list().is_empty());
+        assert_eq!(reopened.skipped().len(), 2);
+        assert!(fs::read_to_string(&path).unwrap().starts_with("{"));
+    }
+
+    #[test]
+    fn library_without_bad_stations_has_no_warning() {
+        let dir = TempDir::new().unwrap();
+        let repo = JsonStationRepository::open(tmp_path(&dir)).unwrap();
+        assert!(repo.skipped().is_empty());
+        assert!(repo.skipped_warning().is_none());
     }
 }

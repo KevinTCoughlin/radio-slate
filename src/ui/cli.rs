@@ -5,6 +5,7 @@ use serde_json::json;
 
 use crate::application::PlaybackService;
 use crate::domain::{PlaybackState, Station, StationRepository, station_name_from_url};
+use crate::infrastructure::station_entries::skipped_lines;
 use crate::infrastructure::{
     FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
 };
@@ -99,6 +100,9 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    if let Some(warning) = repository.skipped_warning() {
+        eprintln!("warning: {warning}");
+    }
 
     // --add-station
     if let Some(url) = &args.add_station {
@@ -125,9 +129,18 @@ pub fn run() {
     // --import
     if let Some(import_path) = &args.import {
         match import_from_path(import_path) {
-            Ok(stations) => {
-                let n = stations.len();
-                match repository.add_many(stations) {
+            Ok(imported) => {
+                if !imported.skipped.is_empty() {
+                    let count = imported.skipped.len();
+                    let noun = if count == 1 { "entry" } else { "entries" };
+                    eprintln!(
+                        "warning: skipped {count} invalid {noun} in '{}':{}",
+                        import_path.display(),
+                        skipped_lines(&imported.skipped),
+                    );
+                }
+                let n = imported.stations.len();
+                match repository.add_many(imported.stations) {
                     Ok(added) => report(format!(
                         "imported {added} of {n} stations (duplicates skipped)"
                     )),

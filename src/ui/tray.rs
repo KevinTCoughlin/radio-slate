@@ -179,6 +179,9 @@ pub fn run_tray() -> anyhow::Result<()> {
 
     let store_path = JsonStationRepository::default_path()?;
     let repository = JsonStationRepository::open(&store_path)?;
+    if let Some(warning) = repository.skipped_warning() {
+        eprintln!("radio-slate: warning: {warning}");
+    }
     let mut service = PlaybackService::new(repository, HttpAudioPlayer::new());
     let _ = service.select_default_station();
     let initial_label = current_station(&service)
