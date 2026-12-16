@@ -222,3 +222,31 @@ fn import_adds_good_entries_and_reports_bad_ones() {
         "{stderr}"
     );
 }
+
+#[test]
+fn add_station_saves_the_playlist_link_as_typed_without_fetching_it() {
+    // Port 9 (discard) is never asked: adding reads nothing, so a
+    // playlist's tokenised entry can never become the saved station.
+    let config_home = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", config_home.path())
+            .output()
+            .unwrap()
+    };
+    let link = "https://127.0.0.1:9/listen.pls?sid=1";
+    let added = run(&["--add-station", link, "--name", "Linked"]);
+    assert!(added.status.success(), "{added:?}");
+
+    // As after a restart: a new process reads the library back.
+    let listed = run(&["--list", "--format", "json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let urls: Vec<&str> = payload["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|station| station["url"].as_str())
+        .collect();
+    assert!(urls.contains(&link), "{urls:?}");
+}

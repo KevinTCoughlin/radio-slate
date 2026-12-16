@@ -18,6 +18,7 @@ use std::thread;
 
 use zbus::{ObjectPath, OwnedVariant, Variant, connection, interface};
 
+use super::redact::redact_url;
 use crate::domain::PlaybackState;
 
 const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.radio-slate";
@@ -296,7 +297,8 @@ impl MediaPlayer2Player {
 /// Build the MPRIS `Metadata` dict (`a{sv}`) for the current station.
 ///
 /// `mpris:trackid` is always present (required by spec); `xesam:title` and
-/// `xesam:url` are included when non-empty.
+/// `xesam:url` are included when non-empty; the URL is
+/// [`redact_url`]ed.
 pub fn build_metadata(station_name: &str, station_url: &str) -> HashMap<String, OwnedVariant> {
     let mut map: HashMap<String, OwnedVariant> = HashMap::new();
 
@@ -317,7 +319,8 @@ pub fn build_metadata(station_name: &str, station_url: &str) -> HashMap<String, 
     }
 
     if !station_url.is_empty() {
-        let val: Variant<'static> = Variant::Str(station_url.to_string().into());
+        // Any session bus client reads this; a login or token stays home.
+        let val: Variant<'static> = Variant::Str(redact_url(station_url).into());
         if let Ok(owned) = OwnedVariant::try_from(val) {
             map.insert("xesam:url".to_string(), owned);
         }
@@ -517,6 +520,19 @@ mod tests {
     fn metadata_includes_url_when_present() {
         let m = build_metadata("", "http://kexp.test/stream");
         assert!(m.contains_key("xesam:url"));
+    }
+
+    #[test]
+    fn metadata_url_carries_no_login_or_token() {
+        // Every session D-Bus client reads xesam:url: GNOME Shell,
+        // playerctl, KDE Connect. A station's login or token stays home.
+        let m = build_metadata(
+            "Private FM",
+            "https://dj:s3cret@radio.example:8443/live.mp3?token=TOPSECRET#t",
+        );
+        let url = m.get("xesam:url").expect("xesam:url");
+        let url = String::try_from(url.try_clone().unwrap()).unwrap();
+        assert_eq!(url, "https://radio.example:8443/live.mp3");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use std::{
-    process::{Child, Command, ExitStatus},
-    sync::{Mutex, MutexGuard, PoisonError},
+    io::{BufRead, BufReader, Read},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -42,6 +44,16 @@ pub fn classify_exit(status: ExitStatus, ran: Duration) -> PlayerExit {
     }
 }
 
+/// [`classify_exit`], knowing whether playback had `started`: a player that
+/// ran long but never started, such as one stopped at the start ceiling or
+/// a stall that ended on its own, did not play.
+fn classify(status: ExitStatus, ran: Duration, started: Option<bool>) -> PlayerExit {
+    match classify_exit(status, ran) {
+        PlayerExit::Played if started == Some(false) => PlayerExit::Failed,
+        exit => exit,
+    }
+}
+
 pub trait AudioPlayback {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError>;
     fn stop_playback(&self) -> Result<(), PlaybackError>;
@@ -65,6 +77,13 @@ pub trait AudioPlayback {
         None
     }
 
+    /// Whether the stream given to the running player has started playing:
+    /// `None` when the player cannot tell, which leaves it to run as long as
+    /// it likes, the behaviour before the start ceiling.
+    fn playback_started(&self) -> Option<bool> {
+        None
+    }
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -77,6 +96,9 @@ pub trait AudioPlayback {
 
 pub struct HttpAudioPlayer {
     active_child: Mutex<Option<Child>>,
+    /// Set once the running player says playback started; `None` for a
+    /// player that cannot say (ffplay).
+    started_flag: Mutex<Option<Arc<AtomicBool>>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
 }
@@ -91,6 +113,7 @@ impl Default for HttpAudioPlayer {
     fn default() -> Self {
         Self {
             active_child: Mutex::new(None),
+            started_flag: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
         }
@@ -126,22 +149,78 @@ pub(crate) fn spawn_reaped(command: &mut Command) -> Option<u32> {
     Some(pid)
 }
 
-fn spawn_player(url: &str) -> Result<Child, PlaybackError> {
+/// What mpv prints once playback has started. `--term-playing-msg` expands
+/// `${…}` and backslash escapes, so it has neither.
+const STARTED_MARKER: &str = "radio-slate:playback-started";
+
+/// Longest line of mpv output kept while looking for the marker.
+const MAX_OUTPUT_LINE: u64 = 4096;
+
+/// mpv's arguments: quiet, except for [`STARTED_MARKER`] on stdout once
+/// playback starts. `--no-terminal` would silence the marker too, so the
+/// terminal is kept from input with `--no-input-terminal` instead.
+fn mpv_args(url: &str) -> Vec<String> {
+    [
+        "--no-video",
+        "--really-quiet",
+        "--no-input-terminal",
+        "--msg-level=term-msg=info",
+        &format!("--term-playing-msg={STARTED_MARKER}"),
+        "--volume=70",
+        url,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Reads mpv's output until it ends, setting `started` at the marker line.
+/// Reading to the end keeps mpv from blocking on a full pipe.
+fn watch_for_start(output: impl Read, started: &AtomicBool) {
+    let mut reader = BufReader::new(output);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader
+            .by_ref()
+            .take(MAX_OUTPUT_LINE)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if line.trim_ascii_end() == STARTED_MARKER.as_bytes() {
+            started.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Starts mpv, or ffplay without it. Returns the child and, for mpv, the
+/// flag its output sets once playback starts.
+fn spawn_player(url: &str) -> Result<(Child, Option<Arc<AtomicBool>>), PlaybackError> {
     let mpv = Command::new("mpv")
-        .args([
-            "--no-video",
-            "--really-quiet",
-            "--no-terminal",
-            "--volume=70",
-            url,
-        ])
+        .args(mpv_args(url))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn();
 
     match mpv {
-        Ok(child) => Ok(child),
+        Ok(mut child) => {
+            let started = Arc::new(AtomicBool::new(false));
+            let watched = child.stdout.take().and_then(|stdout| {
+                let flag = Arc::clone(&started);
+                std::thread::Builder::new()
+                    .name("mpv-output".to_string())
+                    .spawn(move || watch_for_start(stdout, &flag))
+                    .ok()
+            });
+            // Without its output there is no telling, and so no ceiling.
+            Ok((child, watched.map(|_| started)))
+        }
         Err(_) => Command::new("ffplay")
             .args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", url])
             .spawn()
+            .map(|child| (child, None))
             .map_err(|error| {
                 PlaybackError::PlayerUnavailable(format!(
                     "failed to start audio player (mpv/ffplay): {error}"
@@ -154,14 +233,16 @@ impl AudioPlayback for HttpAudioPlayer {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
         self.stop_playback()?;
 
-        let child = spawn_player(&station.url)?;
+        let (child, started) = spawn_player(&station.url)?;
         recover_lock(&self.active_child).replace(child);
+        *recover_lock(&self.started_flag) = started;
         recover_lock(&self.started).replace(Instant::now());
         recover_lock(&self.last_exit).take();
         Ok(())
     }
 
     fn stop_playback(&self) -> Result<(), PlaybackError> {
+        recover_lock(&self.started_flag).take();
         let child = recover_lock(&self.active_child).take();
         if let Some(child) = child {
             finish_child(child);
@@ -182,7 +263,8 @@ impl AudioPlayback for HttpAudioPlayer {
                 let ran = recover_lock(&self.started)
                     .take()
                     .map_or(Duration::ZERO, |started| started.elapsed());
-                recover_lock(&self.last_exit).replace(classify_exit(status, ran));
+                let started = self.playback_started();
+                recover_lock(&self.last_exit).replace(classify(status, ran, started));
                 false
             }
             Err(_) => {
@@ -200,6 +282,12 @@ impl AudioPlayback for HttpAudioPlayer {
     fn last_exit(&self) -> Option<PlayerExit> {
         *recover_lock(&self.last_exit)
     }
+
+    fn playback_started(&self) -> Option<bool> {
+        recover_lock(&self.started_flag)
+            .as_ref()
+            .map(|started| started.load(Ordering::SeqCst))
+    }
 }
 
 impl Drop for HttpAudioPlayer {
@@ -211,12 +299,13 @@ impl Drop for HttpAudioPlayer {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioPlayback, HttpAudioPlayer, PLAYED_AFTER, PlayerExit, classify_exit, finish_child,
-        spawn_reaped,
+        AudioPlayback, HttpAudioPlayer, PLAYED_AFTER, PlayerExit, STARTED_MARKER, classify_exit,
+        finish_child, mpv_args, spawn_reaped, watch_for_start,
     };
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     fn process_state(pid: u32) -> Option<String> {
@@ -341,6 +430,65 @@ mod tests {
         assert_eq!(classify_exit(code(123), long), PlayerExit::Interrupted);
         let killed = std::process::ExitStatus::from_raw(9);
         assert_eq!(classify_exit(killed, long), PlayerExit::Interrupted);
+    }
+
+    #[test]
+    fn mpv_prints_the_start_marker_and_nothing_else() {
+        let args = mpv_args("https://radio.example/live.mp3");
+        // `--no-terminal` would silence the marker too.
+        assert!(!args.iter().any(|arg| arg == "--no-terminal"), "{args:?}");
+        for expected in [
+            "--really-quiet",
+            "--no-input-terminal",
+            "--msg-level=term-msg=info",
+            &format!("--term-playing-msg={STARTED_MARKER}"),
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "{expected}: {args:?}"
+            );
+        }
+        // The marker is printed as is: no property expansion.
+        assert!(!STARTED_MARKER.contains(['$', '\\']));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://radio.example/live.mp3")
+        );
+    }
+
+    #[test]
+    fn the_marker_line_and_only_it_means_started() {
+        let started = AtomicBool::new(false);
+        watch_for_start(
+            &b"[ffmpeg] noise\nradio-slate:playback-started-not\n"[..],
+            &started,
+        );
+        assert!(!started.load(Ordering::SeqCst));
+
+        let output = format!("noise\r\n{STARTED_MARKER}\nmore\n");
+        watch_for_start(output.as_bytes(), &started);
+        assert!(started.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_player_known_not_to_have_started_did_not_play() {
+        let code = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let long = PLAYED_AFTER * 2;
+        // mpv given up on after the ceiling, or a stall that ended on its
+        // own: it ran long but never started.
+        assert_eq!(
+            super::classify(code(0), long, Some(false)),
+            PlayerExit::Failed
+        );
+        assert_eq!(
+            super::classify(code(0), long, Some(true)),
+            PlayerExit::Played
+        );
+        assert_eq!(super::classify(code(0), long, None), PlayerExit::Played);
+        assert_eq!(
+            super::classify(code(4), long, Some(false)),
+            PlayerExit::Interrupted
+        );
     }
 
     #[test]

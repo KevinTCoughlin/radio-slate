@@ -6,6 +6,7 @@ pub mod mpris;
 pub mod notifications;
 pub mod output;
 pub mod playlist;
+pub mod redact;
 pub mod station_entries;
 
 pub use audio_player::{AudioPlayback, HttpAudioPlayer, PlayerExit};
@@ -17,4 +18,5 @@ pub use json_store::{JsonStationRepository, SkippedStation};
 pub use mpris::{MprisCommand, MprisHandle, spawn_mpris_service};
 pub use notifications::{send_now_playing, send_stopped};
 pub use output::{BufferedSink, FileSink, OutputSink, StdoutSink};
+pub use redact::redact_url;
 pub use station_entries::SkippedEntry;

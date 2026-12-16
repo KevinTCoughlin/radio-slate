@@ -15,6 +15,14 @@ impl StationId {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
+
+    /// The id [`Station::new`] gives a station named `name` (trimmed).
+    pub fn for_name(name: &str) -> Self {
+        Self(format!(
+            "station-{}",
+            name.trim().to_ascii_lowercase().replace(' ', "-")
+        ))
+    }
 }
 
 impl AsRef<str> for StationId {
@@ -66,6 +74,9 @@ pub enum PlaybackError {
     NoStationsConfigured,
     StationNotFound(StationId),
     PlayerUnavailable(String),
+    /// Reconnects ran out: nothing started, or the stream kept dropping.
+    /// The message names the station, never its URL.
+    StreamFailed(String),
 }
 
 impl std::fmt::Display for PlaybackError {
@@ -75,7 +86,9 @@ impl std::fmt::Display for PlaybackError {
             PlaybackError::StationNotFound(id) => {
                 write!(f, "station not found: {}", id.as_ref())
             }
-            PlaybackError::PlayerUnavailable(message) => write!(f, "{message}"),
+            PlaybackError::PlayerUnavailable(message) | PlaybackError::StreamFailed(message) => {
+                write!(f, "{message}")
+            }
         }
     }
 }
@@ -100,10 +113,7 @@ impl Station {
         let genre = genre.trim().to_string();
 
         let station = Self {
-            id: StationId::new(format!(
-                "station-{}",
-                name.to_ascii_lowercase().replace(' ', "-")
-            )),
+            id: StationId::for_name(&name),
             name,
             url,
             genre,

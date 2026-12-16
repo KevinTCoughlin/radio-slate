@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
+use super::redact::redact_url;
 use super::station_entries::{SkippedEntry, quoted, station_from_json};
 use crate::domain::{Station, station_name_from_url};
 
@@ -129,7 +130,7 @@ fn read_m3u(content: &str) -> ImportReport {
             match Station::new(&name, &url, "imported") {
                 Ok(station) => report.stations.push(station),
                 Err(reason) => report.skipped.push(SkippedEntry::new(
-                    format!("line {} {}", index + 1, quoted(&url)),
+                    format!("line {} {}", index + 1, quoted(&redact_url(&url))),
                     reason,
                 )),
             }
@@ -595,6 +596,24 @@ https://world.example.test/live
         assert_eq!(report.stations.len(), 1);
         assert_eq!(report.skipped.len(), 1);
         assert_eq!(report.skipped[0].entry, r#"line 2 "ftp://b.test/y""#);
+    }
+
+    #[test]
+    fn skipped_m3u_entries_are_named_without_their_secrets() {
+        // The warning goes to stderr and into terminal scrollback; a login
+        // or token in a rejected line stays in the file.
+        let report = read_m3u(
+            "rtsp://dj:s3cret@cam.example:554/live?token=TOPSECRET\n\
+             ftp://files.example/a8f3k29dk3l0qp7z/x.mp3#k=TOPSECRET\n",
+        );
+        let skipped: Vec<String> = report.skipped.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            skipped,
+            [
+                r#"line 1 "rtsp://cam.example:554/live": station url must use http or https"#,
+                r#"line 2 "ftp://files.example/…/x.mp3": station url must use http or https"#,
+            ]
+        );
     }
 
     // ── JSON ─────────────────────────────────────────────────────────────────

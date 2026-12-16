@@ -620,6 +620,52 @@ fn curl_resolver_reads_relative_entries_against_the_redirected_url() {
     );
 }
 
+/// Stopping, or playing another station, while a playlist is being read
+/// closes that request at once, rather than leaving `curl` connected until
+/// its deadline (sir-ios#6: an old connection left open beside the new).
+#[test]
+fn stopping_while_a_playlist_is_fetched_closes_its_connection() {
+    if !have_curl() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (accepted_tx, accepted) = std::sync::mpsc::channel();
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = accepted_tx.send(());
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let mut buffer = [0u8; 1024];
+        // Read the request, never answer, and note when the client leaves.
+        while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
+        let _ = closed_tx.send(Instant::now());
+    });
+    let resolver: Arc<dyn StreamResolver> = Arc::new(PlaylistResolver::new(Arc::new(
+        CurlPlaylistSource::default(),
+    )));
+    let mut h = harness(
+        &format!("{base}/held.pls"),
+        ScriptedPlayer::default(),
+        resolver,
+        policy(0),
+    );
+    h.service.play_selected().unwrap();
+    accepted.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let stopped = Instant::now();
+    assert_eq!(h.service.stop().unwrap(), PlaybackState::Stopped);
+    let closed = closed.recv_timeout(Duration::from_secs(14)).unwrap();
+    let open_for = closed.saturating_duration_since(stopped);
+    assert!(
+        open_for < Duration::from_secs(2),
+        "open {open_for:?} after stop"
+    );
+    assert!(h.plays().is_empty());
+}
+
 // ── the playback service ──────────────────────────────────────────────────────
 
 /// A player whose processes end as scripted per URL: each play of a URL takes
@@ -632,6 +678,10 @@ struct ScriptedPlayer {
     running: Mutex<Option<Option<PlayerExit>>>,
     last_exit: Mutex<Option<PlayerExit>>,
     fail_start: bool,
+    /// URLs that report when they start: this long after each play, or
+    /// never for `Duration::MAX`. Other URLs cannot tell.
+    start_after: HashMap<String, Duration>,
+    current: Mutex<Option<(String, Instant)>>,
 }
 
 impl ScriptedPlayer {
@@ -662,12 +712,20 @@ impl AudioPlayback for ScriptedPlayer {
             .and_then(VecDeque::pop_front)
             .flatten();
         *self.running.lock().unwrap() = Some(exit);
+        *self.current.lock().unwrap() = Some((station.url.clone(), Instant::now()));
         Ok(())
     }
 
     fn stop_playback(&self) -> Result<(), PlaybackError> {
         *self.running.lock().unwrap() = None;
         Ok(())
+    }
+
+    fn playback_started(&self) -> Option<bool> {
+        let current = self.current.lock().unwrap();
+        let (url, since) = current.as_ref()?;
+        let after = self.start_after.get(url)?;
+        Some(since.elapsed() >= *after)
     }
 
     fn is_active(&self) -> bool {
@@ -726,6 +784,7 @@ fn policy(max_reconnects: u32) -> ReconnectPolicy {
         max_reconnects,
         base_delay: Duration::ZERO,
         stable_after: Duration::from_secs(3600),
+        start_timeout: Duration::from_secs(3600),
     }
 }
 
@@ -776,7 +835,43 @@ impl Harness {
     fn plays(&self) -> Vec<String> {
         self.plays.lock().unwrap().clone()
     }
+
+    /// Poll for `duration`, or until playback stops.
+    fn run_for(&mut self, duration: Duration) -> PlaybackState {
+        let deadline = Instant::now() + duration;
+        loop {
+            let state = self.service.reconcile_playback();
+            if state == PlaybackState::Stopped || Instant::now() >= deadline {
+                return state;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
+
+/// A player that knows when each URL starts: `starts` lists how long after
+/// a play each one does, `Duration::MAX` for never.
+fn starting_player(
+    script: &[(&str, &[Option<PlayerExit>])],
+    starts: &[(&str, Duration)],
+) -> ScriptedPlayer {
+    ScriptedPlayer {
+        start_after: starts
+            .iter()
+            .map(|(url, after)| (url.to_string(), *after))
+            .collect(),
+        ..ScriptedPlayer::new(script)
+    }
+}
+
+fn ceiling(max_reconnects: u32, start_timeout: Duration) -> ReconnectPolicy {
+    ReconnectPolicy {
+        start_timeout,
+        ..policy(max_reconnects)
+    }
+}
+
+const NEVER: Duration = Duration::MAX;
 
 const S1: &str = "https://a.example/1.mp3";
 const S2: &str = "https://a.example/2.mp3";
@@ -980,6 +1075,139 @@ fn a_player_that_cannot_start_after_the_read_reports_why() {
         Some(PlaybackError::PlayerUnavailable("no player".into()))
     );
     assert_eq!(h.service.take_playback_error(), None);
+}
+
+#[test]
+fn a_source_that_never_starts_gives_way_at_the_ceiling_without_spending_the_budget() {
+    // S1 and S2 accept the connection and never send audio; S3 plays.
+    let player = starting_player(
+        &[(S1, &[RUNS]), (S2, &[RUNS]), (S3, &[RUNS])],
+        &[(S1, NEVER), (S2, NEVER), (S3, Duration::ZERO)],
+    );
+    let resolver = ScriptedResolver::new(vec![streams(&[S1, S2, S3])]);
+    // No reconnects: only fall-over can reach the third entry.
+    let mut h = harness(TOP, player, resolver, ceiling(0, Duration::from_millis(40)));
+    h.service.play_selected().unwrap();
+    let state = h.run_for(Duration::from_millis(600));
+    assert!(matches!(state, PlaybackState::Playing(_)), "{state:?}");
+    assert_eq!(h.plays(), [S1, S2, S3]);
+}
+
+#[test]
+fn a_station_that_never_starts_stops_with_an_error_in_bounded_time() {
+    let station = "https://dj:s3cret@radio.example/live.mp3?token=TOPSECRET";
+    let player = starting_player(&[(station, &[RUNS, RUNS])], &[(station, NEVER)]);
+    let resolver = ScriptedResolver::new(vec![]);
+    let mut h = harness(
+        station,
+        player,
+        resolver.clone(),
+        ceiling(1, Duration::from_millis(40)),
+    );
+    let started = Instant::now();
+    h.service.play_selected().unwrap();
+    assert_eq!(h.run_for(Duration::from_secs(3)), PlaybackState::Stopped);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // One pass, then the one reconnect the policy allows.
+    assert_eq!(h.plays(), [station, station]);
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+    let error = h.service.take_playback_error().expect("an error");
+    assert!(matches!(error, PlaybackError::StreamFailed(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains("Test FM"), "{message}");
+    for secret in ["s3cret", "TOPSECRET", "radio.example"] {
+        assert!(!message.contains(secret), "{message}");
+    }
+}
+
+#[test]
+fn the_ceiling_starts_at_hand_off_not_before_the_playlist_is_read() {
+    // The read takes longer than the ceiling; the entry then starts well
+    // within its own window.
+    let player = starting_player(&[(S1, &[RUNS])], &[(S1, Duration::from_millis(60))]);
+    let resolver = Arc::new(ScriptedResolver {
+        answers: Mutex::new(VecDeque::from([streams(&[S1, S2])])),
+        calls: AtomicUsize::new(0),
+        delay: Duration::from_millis(250),
+    });
+    let mut h = harness(
+        TOP,
+        player,
+        resolver,
+        ceiling(0, Duration::from_millis(150)),
+    );
+    h.service.play_selected().unwrap();
+    let state = h.run_for(Duration::from_millis(700));
+    assert!(matches!(state, PlaybackState::Playing(_)), "{state:?}");
+    assert_eq!(h.plays(), [S1]);
+}
+
+#[test]
+fn a_stream_that_started_is_never_cut_by_the_ceiling() {
+    let player = starting_player(&[(S1, &[RUNS])], &[(S1, Duration::from_millis(5))]);
+    let mut h = harness(
+        TOP,
+        player,
+        ScriptedResolver::new(vec![streams(&[S1, S2])]),
+        ceiling(0, Duration::from_millis(30)),
+    );
+    h.service.play_selected().unwrap();
+    let state = h.run_for(Duration::from_millis(300));
+    assert!(matches!(state, PlaybackState::Playing(_)), "{state:?}");
+    assert_eq!(h.plays(), [S1]);
+}
+
+#[test]
+fn reconnects_running_out_reports_why_without_the_url() {
+    let token_entry = "https://cdn.example/live.mp3?token=TOPSECRET";
+    let player = ScriptedPlayer::new(&[(token_entry, &[FAILED, FAILED])]);
+    let mut h = harness(
+        TOP,
+        player,
+        ScriptedResolver::new(vec![streams(&[token_entry])]),
+        policy(1),
+    );
+    h.service.play_selected().unwrap();
+    assert_eq!(h.settle(), PlaybackState::Stopped);
+    let error = h.service.take_playback_error().expect("an error");
+    let message = error.to_string();
+    assert!(message.contains("Test FM"), "{message}");
+    assert!(!message.contains("TOPSECRET"), "{message}");
+    assert!(!message.contains("cdn.example"), "{message}");
+
+    // Someone else stopping the player is not an error.
+    let player = ScriptedPlayer::new(&[(S1, &[Some(PlayerExit::Interrupted)])]);
+    let mut h = harness(
+        TOP,
+        player,
+        ScriptedResolver::new(vec![streams(&[S1])]),
+        policy(1),
+    );
+    h.service.play_selected().unwrap();
+    assert_eq!(h.settle(), PlaybackState::Stopped);
+    assert_eq!(h.service.take_playback_error(), None);
+}
+
+#[test]
+fn the_library_keeps_the_playlist_link_not_its_tokenised_entry() {
+    // The entry a playlist resolves to may carry a short-lived token. It
+    // lives in the play request only; the station, and so the library,
+    // the tray and MPRIS, keep the link the user added.
+    let token_entry = "https://cdn.example/live.mp3?token=TOPSECRET";
+    let player = ScriptedPlayer::new(&[(token_entry, &[RUNS])]);
+    let mut h = harness(
+        TOP,
+        player,
+        ScriptedResolver::new(vec![streams(&[token_entry])]),
+        policy(0),
+    );
+    h.service.play_selected().unwrap();
+    assert!(matches!(h.settle(), PlaybackState::Playing(_)));
+    assert_eq!(h.plays(), [token_entry]);
+    let selected = h.service.selected_station().unwrap();
+    let station = h.service.preview_station(selected.station_id()).unwrap();
+    assert_eq!(station.url, TOP);
+    assert_eq!(h.service.list_stations()[0].url, TOP);
 }
 
 /// The whole path over a real socket: `curl` follows the redirect, relative

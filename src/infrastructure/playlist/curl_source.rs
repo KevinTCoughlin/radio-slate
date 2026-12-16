@@ -17,9 +17,10 @@
 use std::ffi::OsString;
 use std::io::Read;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use url::Url;
 
@@ -36,6 +37,8 @@ const BINARY_SNIFF_BYTES: usize = 512;
 const MAX_REDIRECTS: &str = "5";
 /// Time `curl` gets past the deadline to exit on its own before it is killed.
 const KILL_GRACE: Duration = Duration::from_millis(250);
+/// How often the watchdog checks whether the request was abandoned.
+const ABANDON_POLL: Duration = Duration::from_millis(50);
 
 /// Fetches playlists with the `curl` command.
 #[derive(Debug, Clone)]
@@ -100,6 +103,12 @@ impl CurlPlaylistSource {
 
 impl PlaylistSource for CurlPlaylistSource {
     fn fetch(&self, url: &Url, timeout: Duration) -> PlaylistResponse {
+        self.fetch_until(url, timeout, &AtomicBool::new(false))
+    }
+
+    /// Kills `curl`, closing its connection, once `abandon` is set or the
+    /// timeout has passed, whichever comes first.
+    fn fetch_until(&self, url: &Url, timeout: Duration, abandon: &AtomicBool) -> PlaylistResponse {
         let Ok(mut child) = self.command(url, timeout).spawn() else {
             return PlaylistResponse::Unreachable;
         };
@@ -107,30 +116,38 @@ impl PlaylistSource for CurlPlaylistSource {
             finish(child, false);
             return PlaylistResponse::Unreachable;
         };
-        let child = Arc::new(Mutex::new(Some(child)));
+        let child = Mutex::new(Some(child));
         let (done, finished) = mpsc::channel::<()>();
-        let watchdog = {
-            let child = Arc::clone(&child);
-            std::thread::Builder::new()
+        let deadline = Instant::now() + timeout + KILL_GRACE;
+        let child_ref = &child;
+        let read = std::thread::scope(|scope| {
+            let _watchdog = std::thread::Builder::new()
                 .name("playlist-curl-watchdog".to_string())
-                .spawn(move || {
-                    if finished.recv_timeout(timeout + KILL_GRACE) == Err(RecvTimeoutError::Timeout)
-                        && let Some(child) = child
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .as_mut()
-                    {
-                        let _ = child.kill();
+                .spawn_scoped(scope, move || {
+                    loop {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if finished.recv_timeout(left.min(ABANDON_POLL))
+                            != Err(RecvTimeoutError::Timeout)
+                        {
+                            return;
+                        }
+                        if abandon.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                            if let Some(child) = child_ref
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .as_mut()
+                            {
+                                let _ = child.kill();
+                            }
+                            return;
+                        }
                     }
-                })
-        };
-
-        let read = read_response(stdout, url, self.max_bytes);
-        drop(done);
-        if let Ok(watchdog) = watchdog {
-            let _ = watchdog.join();
-        }
-        let child = child.lock().unwrap_or_else(PoisonError::into_inner).take();
+                });
+            let read = read_response(stdout, url, self.max_bytes);
+            drop(done);
+            read
+        });
+        let child = child.into_inner().unwrap_or_else(PoisonError::into_inner);
         let Some(child) = child else {
             return PlaylistResponse::Unreachable;
         };
