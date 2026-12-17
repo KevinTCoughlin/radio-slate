@@ -1,5 +1,6 @@
 pub mod cli;
 mod metadata;
+pub mod quit_signals;
 mod shortcuts;
 pub mod tray;
 

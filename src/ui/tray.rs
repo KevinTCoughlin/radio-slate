@@ -1,5 +1,4 @@
 use std::{
-    process::Command,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -10,7 +9,7 @@ use libappindicator::{AppIndicator, AppIndicatorStatus};
 
 use crate::application::PlaybackService;
 use crate::domain::{PlaybackError, PlaybackState, Station, StationRepository};
-use crate::infrastructure::audio_player::spawn_reaped;
+use crate::infrastructure::notifications::notify;
 use crate::infrastructure::{
     AudioPlayback, HttpAudioPlayer, JsonStationRepository, MprisCommand, MprisHandle,
     send_now_playing, send_stopped, spawn_mpris_service,
@@ -18,6 +17,7 @@ use crate::infrastructure::{
 use crate::ui::metadata::{
     StationMetadata, format_metadata, parse_bitrate_from_url, parse_stream_title,
 };
+use crate::ui::quit_signals::{exit_status, quit_gtk_on_signals};
 use crate::ui::shortcuts::{ShortcutAction, shortcut_action_for_key};
 
 pub fn tray_toggle_label(state: &PlaybackState) -> &'static str {
@@ -47,7 +47,7 @@ fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn send_notification(summary: &str, body: &str) {
-    let _ = spawn_reaped(Command::new("notify-send").args([summary, body]));
+    notify(summary, body);
 }
 
 fn metadata_for_station(station: &Station) -> StationMetadata {
@@ -325,8 +325,15 @@ pub fn run_tray() -> anyhow::Result<()> {
         glib::ControlFlow::Continue
     });
 
+    // SIGTERM, SIGINT and SIGHUP quit the loop like the Quit item, so the
+    // player is stopped below rather than left playing.
+    let quit_signal = quit_gtk_on_signals();
+
     gtk::main();
     let mut state = recover_lock(&state);
     let _ = state.service.stop();
-    Ok(())
+    match quit_signal.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => Ok(()),
+        signal => std::process::exit(exit_status(signal)),
+    }
 }
