@@ -134,21 +134,6 @@ fn finish_child(mut child: Child) {
     let _ = child.wait();
 }
 
-/// Spawn a fire-and-forget helper such as `notify-send` and wait for it on
-/// a short-lived thread. A dropped [`Child`] is never waited on, so without
-/// this each helper stays a zombie until the long-running tray exits.
-/// Returns the child's pid, or `None` if it could not be started.
-pub(crate) fn spawn_reaped(command: &mut Command) -> Option<u32> {
-    let mut child = command.spawn().ok()?;
-    let pid = child.id();
-    let _ = std::thread::Builder::new()
-        .name("child-reaper".to_string())
-        .spawn(move || {
-            let _ = child.wait();
-        });
-    Some(pid)
-}
-
 /// What mpv prints once playback has started. `--term-playing-msg` expands
 /// `${…}` and backslash escapes, so it has neither.
 const STARTED_MARKER: &str = "radio-slate:playback-started";
@@ -159,6 +144,8 @@ const MAX_OUTPUT_LINE: u64 = 4096;
 /// mpv's arguments: quiet, except for [`STARTED_MARKER`] on stdout once
 /// playback starts. `--no-terminal` would silence the marker too, so the
 /// terminal is kept from input with `--no-input-terminal` instead.
+///
+/// [`NO_BACK_BUFFER`] keeps mpv from holding on to what it already played.
 fn mpv_args(url: &str) -> Vec<String> {
     [
         "--no-video",
@@ -166,12 +153,21 @@ fn mpv_args(url: &str) -> Vec<String> {
         "--no-input-terminal",
         "--msg-level=term-msg=info",
         &format!("--term-playing-msg={STARTED_MARKER}"),
+        NO_BACK_BUFFER,
         "--volume=70",
         url,
     ]
     .map(String::from)
     .to_vec()
 }
+
+/// mpv keeps the stream it already played, to seek back in: up to 50 MiB,
+/// plus whatever of the 150 MiB forward buffer a live stream leaves unused.
+/// Radio cannot seek, and on an endless stream that buffer only grows. On a
+/// 128 kbit/s stream mpv's memory went from 80 MB to 134 MB in 21 minutes,
+/// without levelling off. `0` turns it off (mpv 0.32 has the option). The
+/// forward buffer, which rides out network hiccups, is unchanged.
+const NO_BACK_BUFFER: &str = "--demuxer-max-back-bytes=0";
 
 /// Reads mpv's output until it ends, setting `started` at the marker line.
 /// Reading to the end keeps mpv from blocking on a full pipe.
@@ -300,7 +296,7 @@ impl Drop for HttpAudioPlayer {
 mod tests {
     use super::{
         AudioPlayback, HttpAudioPlayer, PLAYED_AFTER, PlayerExit, STARTED_MARKER, classify_exit,
-        finish_child, mpv_args, spawn_reaped, watch_for_start,
+        finish_child, mpv_args, watch_for_start,
     };
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
@@ -448,6 +444,11 @@ mod tests {
                 "{expected}: {args:?}"
             );
         }
+        // Played audio is not kept: an endless stream would grow it.
+        assert!(
+            args.iter().any(|arg| arg == "--demuxer-max-back-bytes=0"),
+            "{args:?}"
+        );
         // The marker is printed as is: no property expansion.
         assert!(!STARTED_MARKER.contains(['$', '\\']));
         assert_eq!(
@@ -488,25 +489,6 @@ mod tests {
         assert_eq!(
             super::classify(code(4), long, Some(false)),
             PlayerExit::Interrupted
-        );
-    }
-
-    #[test]
-    fn spawn_reaped_does_not_leave_a_zombie() {
-        let pid = spawn_reaped(&mut Command::new("true")).expect("true child");
-
-        let state = wait_until(pid, |state| state.is_none());
-        assert!(
-            state.is_none(),
-            "a fire-and-forget child should be reaped, state={state:?}"
-        );
-    }
-
-    #[test]
-    fn spawn_reaped_reports_a_missing_program() {
-        assert_eq!(
-            spawn_reaped(&mut Command::new("radio-slate-no-such-program")),
-            None
         );
     }
 

@@ -7,8 +7,10 @@ use crate::application::PlaybackService;
 use crate::domain::{PlaybackState, Station, StationRepository, station_name_from_url};
 use crate::infrastructure::station_entries::skipped_lines;
 use crate::infrastructure::{
-    FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
+    AudioPlayback, FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path,
+    import_from_path,
 };
+use crate::ui::quit_signals::{QuitSignals, exit_status};
 use crate::ui::run_tray;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
@@ -60,6 +62,15 @@ struct CliArgs {
     /// Export all stations to a file (.json, .m3u, or .m3u8).
     #[arg(long, value_name = "FILE")]
     export: Option<std::path::PathBuf>,
+}
+
+/// Stop the player, then exit as `signal` asked.
+fn stop_and_exit<R: StationRepository, P: AudioPlayback>(
+    service: &mut PlaybackService<R, P>,
+    signal: i32,
+) -> ! {
+    let _ = service.stop();
+    std::process::exit(exit_status(signal));
 }
 
 pub fn run() {
@@ -193,6 +204,9 @@ pub fn run() {
         return;
     }
 
+    // Watched before mpv starts, so a signal at any point stops it.
+    let quit_signals = args.play.then(QuitSignals::install);
+
     if args.play {
         if default_selection.is_none() {
             eprintln!("playback failed: no stations configured");
@@ -242,12 +256,22 @@ pub fn run() {
     // The player owns the child process and kills it on drop. Keep the
     // service alive until that process exits so `--play` is not stopped
     // by the command returning.
-    if args.play {
+    //
+    // SIGTERM, SIGINT and SIGHUP stop the player before exiting: their
+    // default action would leave mpv playing with nothing to stop it.
+    if let Some(quit_signals) = quit_signals {
         while matches!(
             service.reconcile_playback(),
             PlaybackState::Playing(_) | PlaybackState::Buffering(_)
         ) {
+            if let Some(signal) = quit_signals.received() {
+                stop_and_exit(&mut service, signal);
+            }
             std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        // Ctrl-C reaches mpv too, which may have quit first.
+        if let Some(signal) = quit_signals.received() {
+            stop_and_exit(&mut service, signal);
         }
         if let Some(error) = service.take_playback_error() {
             eprintln!("playback failed: {error}");

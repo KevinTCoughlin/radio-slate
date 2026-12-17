@@ -33,6 +33,10 @@ shows station metadata with safe fallback labels, and accepts keyboard/media sho
 - play/pause: `Space`, `P`, `K`, `XF86AudioPlay`, `XF86AudioPause`
 - next station: `N`, `XF86AudioNext`
 
+`SIGTERM`, `SIGINT` and `SIGHUP` stop playback before radio-slate exits, in tray
+mode and with `--play`, so `kill`, `pkill` or a closed terminal never leaves mpv
+playing. The exit status is 128 plus the signal number (143 for `SIGTERM`).
+
 ### MPRIS / media keys
 
 When tray mode starts, radio-slate registers itself on the session D-Bus as
@@ -92,6 +96,11 @@ A brief `libnotify`-style desktop notification is sent whenever playback starts
 or stops.  Notifications are silently suppressed when no notification daemon is
 running.
 
+Notifications are sent with `notify-send`, one at a time, on a thread of their
+own. A slow or stuck notification daemon never holds up the tray, the media
+keys or MPRIS. While one notification waits, at most four more are kept and the
+rest are dropped.
+
 ### PipeWire / PulseAudio
 
 Audio output is handled by `mpv` (preferred) with an automatic fallback to
@@ -111,6 +120,11 @@ plus `--ao=null --vo=null`, against a local HTTP stream in MP3 and in Ogg.
 Every version accepted all the arguments. Each printed the start line within
 0.25 s of launch, and printed nothing for a stream that never sent
 audio or a connection that was refused.
+
+Since then radio-slate also passes `--demuxer-max-back-bytes=0`, so mpv does
+not keep audio it has already played. On an endless stream that buffer only
+grows. The option is in mpv 0.32's manual, but the versions below were not
+tested with it again.
 
 | Distribution | mpv |
 |---|---|
