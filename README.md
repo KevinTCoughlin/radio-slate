@@ -99,6 +99,32 @@ Audio output is handled by `mpv` (preferred) with an automatic fallback to
 [Playlist stations](#playlist-stations)).  Both players use the system audio stack transparently, so
 PipeWire and PulseAudio environments are supported out of the box.
 
+### mpv versions
+
+radio-slate needs **mpv 0.32 or newer**, the oldest version tested. The
+[30-second start limit](#playlist-stations) waits for a line that mpv prints
+once playback starts (`--term-playing-msg` at the `term-msg` log level).
+
+These versions were tested on 2026-12-16 with each distribution's own mpv
+package, run in a container. Each test used radio-slate's exact mpv arguments
+plus `--ao=null --vo=null`, against a local HTTP stream in MP3 and in Ogg.
+Every version accepted all the arguments. Each printed the start line within
+0.25 s of launch, and printed nothing for a stream that never sent
+audio or a connection that was refused.
+
+| Distribution | mpv |
+|---|---|
+| Ubuntu 20.04 | 0.32.0 |
+| Ubuntu 22.04 | 0.34.1 |
+| Debian 12 | 0.35.1 |
+| Ubuntu 24.04 | 0.37.0 |
+| Fedora 45 | 0.41.0 |
+| Arch Linux (SteamOS proxy) | 0.42.0 |
+
+SteamOS's package repositories carry mpv 0.35.1 (3.5), 0.37.0 (3.6),
+0.39.0 (3.7), 0.40.0 (3.8) and 0.41.0 (3.9, 3.10), all within the tested
+range.
+
 ## Playlist stations
 
 A station URL may point to a playlist rather than a stream: `.pls`, `.m3u`,
