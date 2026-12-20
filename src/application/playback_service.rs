@@ -21,7 +21,7 @@ pub struct ReconnectPolicy {
     /// Wait before the first reconnect, doubled for each one after it.
     pub base_delay: Duration,
     /// A stream that played this long before it dropped gets the whole
-    /// budget back.
+    /// budget back. Players without a start signal use process lifetime.
     pub stable_after: Duration,
     /// How long a stream may take to start once the player has it, when
     /// the player can tell (see [`AudioPlayback::playback_started`]).
@@ -49,7 +49,9 @@ struct Session {
     reconnects_used: u32,
     /// Whether the station's unnamed URL has been read as a playlist once.
     checked: bool,
-    started: Option<Instant>,
+    handed_off: Option<Instant>,
+    /// First poll that observed playback start on this attempt.
+    playing_since: Option<Instant>,
 }
 
 enum Phase {
@@ -242,7 +244,8 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             station,
             reconnects_used: 0,
             checked: false,
-            started: None,
+            handed_off: None,
+            playing_since: None,
         };
         if playlist {
             if let Err(error) = self.player.stop_playback() {
@@ -312,6 +315,10 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     /// when the player can tell. The ceiling starts at each hand-off, so a
     /// slow playlist read does not eat into it.
     pub fn reconcile_playback(&mut self) -> PlaybackState {
+        self.reconcile_playback_at(Instant::now())
+    }
+
+    fn reconcile_playback_at(&mut self, now: Instant) -> PlaybackState {
         if matches!(self.playback_state, PlaybackState::Stopped) {
             return self.playback_state.clone();
         }
@@ -321,7 +328,6 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             }
             return self.playback_state.clone();
         };
-        let handed_off = session.started;
         match &session.phase {
             Phase::Resolving {
                 receiver, check, ..
@@ -339,20 +345,26 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             Phase::Running => {
                 if !self.player.is_active() {
                     let exit = self.player.last_exit();
-                    self.on_exit(exit);
-                } else if self.player.playback_started() == Some(false)
-                    && handed_off.is_some_and(|at| at.elapsed() >= self.reconnect.start_timeout)
-                {
-                    // Connected, maybe, but nothing came: give up on it as
-                    // on a stream the player could not open.
-                    match self.player.stop_playback() {
-                        Ok(()) => self.on_exit(Some(PlayerExit::Failed)),
-                        Err(error) => self.finish(Some(error)),
+                    self.on_exit(exit, now);
+                } else {
+                    let started = self.player.playback_started();
+                    if started == Some(true) {
+                        session.playing_since.get_or_insert(now);
+                    } else if started == Some(false)
+                        && session.handed_off.is_some_and(|at| {
+                            now.duration_since(at) >= self.reconnect.start_timeout
+                        })
+                    {
+                        // Give up as on a stream the player could not open.
+                        match self.player.stop_playback() {
+                            Ok(()) => self.on_exit(Some(PlayerExit::Failed), now),
+                            Err(error) => self.finish(Some(error)),
+                        }
                     }
                 }
             }
             Phase::Waiting { until, reread } => {
-                if Instant::now() >= *until {
+                if now >= *until {
                     if *reread {
                         let url = session.station.url.clone();
                         session.phase = spawn_resolve(&self.resolver, &url, false);
@@ -382,7 +394,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     }
 
     /// The player exited on its own.
-    fn on_exit(&mut self, exit: Option<PlayerExit>) {
+    fn on_exit(&mut self, exit: Option<PlayerExit>, now: Instant) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -390,9 +402,15 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             None | Some(PlayerExit::Interrupted) => self.finish(None),
             Some(PlayerExit::Played) => {
                 session.candidates.mark_played();
-                let stable = session
-                    .started
-                    .is_some_and(|started| started.elapsed() >= self.reconnect.stable_after);
+                // Connection time is not playback time. If a start-capable
+                // player exited before we saw it play, do not refill the budget.
+                let since = if self.player.playback_started().is_none() {
+                    session.handed_off
+                } else {
+                    session.playing_since
+                };
+                let stable =
+                    since.is_some_and(|at| now.duration_since(at) >= self.reconnect.stable_after);
                 if stable {
                     session.reconnects_used = 0;
                 }
@@ -456,7 +474,8 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         let url = session.candidates.current().to_string();
         self.player.play_stream(&session.station, &url)?;
         session.phase = Phase::Running;
-        session.started = Some(Instant::now());
+        session.handed_off = Some(Instant::now());
+        session.playing_since = None;
         self.playback_state = PlaybackState::Playing(session.selection.clone());
         Ok(())
     }
@@ -497,12 +516,14 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
 
 #[cfg(test)]
 mod tests {
-    use super::PlaybackService;
+    use super::{PlaybackService, ReconnectPolicy};
     use crate::domain::{
         PlaybackError, PlaybackState, Station, StationId, StationRepository, StationSelection,
     };
-    use crate::infrastructure::{AudioPlayback, BufferedSink};
+    use crate::infrastructure::{AudioPlayback, BufferedSink, PlayerExit};
+    use std::cell::Cell;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct StubRepo {
@@ -705,6 +726,94 @@ mod tests {
         let playing = service.play_selected().unwrap();
 
         assert_eq!(service.reconcile_playback(), playing);
+    }
+
+    #[derive(Default)]
+    struct ObservedPlayer {
+        reports_start: bool,
+        started: Cell<bool>,
+        exited: Cell<bool>,
+    }
+
+    impl AudioPlayback for ObservedPlayer {
+        fn play_station(&self, _: &Station) -> Result<(), PlaybackError> {
+            self.started.set(false);
+            self.exited.set(false);
+            Ok(())
+        }
+
+        fn stop_playback(&self) -> Result<(), PlaybackError> {
+            self.exited.set(true);
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            !self.exited.get()
+        }
+
+        fn playback_started(&self) -> Option<bool> {
+            self.reports_start.then(|| self.started.get())
+        }
+
+        fn last_exit(&self) -> Option<PlayerExit> {
+            Some(PlayerExit::Played)
+        }
+    }
+
+    #[test]
+    fn reconnects_are_earned_by_playback_not_connection_time() {
+        for (reports_start, seconds_playing, earns_retry) in
+            [(true, 6, false), (true, 30, true), (false, 6, true)]
+        {
+            let station = Station::new("Echo", "https://example.test/stream.mp3", "news").unwrap();
+            let repo = StubRepo {
+                stations: vec![station.clone()],
+            };
+            let player = ObservedPlayer {
+                reports_start,
+                ..ObservedPlayer::default()
+            };
+            let mut service =
+                PlaybackService::new(repo, player).with_reconnect_policy(ReconnectPolicy {
+                    max_reconnects: 1,
+                    base_delay: Duration::ZERO,
+                    ..ReconnectPolicy::default()
+                });
+            let selection = service.select_station(&station.id).unwrap();
+            let playing = PlaybackState::Playing(selection.clone());
+            let buffering = PlaybackState::Buffering(selection);
+            service.play_selected().unwrap();
+            let first_handoff = service.session.as_ref().unwrap().handed_off.unwrap();
+            service.player.started.set(true);
+            assert_eq!(service.reconcile_playback_at(first_handoff), playing);
+            service.player.exited.set(true);
+            // First attempt drops promptly, spending the only retry.
+            assert_eq!(service.reconcile_playback_at(first_handoff), buffering);
+            assert_eq!(service.reconcile_playback(), playing);
+
+            let handed_off = service.session.as_ref().unwrap().handed_off.unwrap();
+            let connected = handed_off + Duration::from_secs(25);
+            assert_eq!(service.reconcile_playback_at(connected), playing);
+            service.player.started.set(true);
+            assert_eq!(service.reconcile_playback_at(connected), playing);
+            let dropped = connected + Duration::from_secs(seconds_playing);
+            assert_eq!(
+                service.reconcile_playback_at(dropped - Duration::from_secs(1)),
+                playing
+            );
+            service.player.exited.set(true);
+            let state = service.reconcile_playback_at(dropped);
+            if earns_retry {
+                assert_eq!(state, buffering);
+                assert_eq!(service.take_playback_error(), None);
+            } else {
+                assert_eq!(state, PlaybackState::Stopped);
+                assert!(matches!(
+                    service.take_playback_error(),
+                    Some(PlaybackError::StreamFailed(_))
+                ));
+            }
+        }
     }
 
     #[test]

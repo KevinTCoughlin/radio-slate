@@ -224,10 +224,11 @@ with the same rules as the other ShoutKit apps:
 - Before anything has played, a stream that fails moves on to the next entry
   without spending a reconnect. After the last entry, one reconnect tries the
   list again. Once an entry has played, a dropped stream reconnects to that
-  entry only. There are 3 reconnects per play, 2, 4 and 8 seconds apart, and
-  30 seconds of playback earns them back. When they run out, playback stops
-  with an error naming the station (the CLI exits 1; the tray shows a
-  notification).
+  entry only. There are 3 reconnects per play, 2, 4 and 8 seconds apart.
+  With mpv, the 30-second window to earn them back starts when radio-slate
+  sees playback begin, not when it hands off the stream. With ffplay it
+  uses the process lifetime. When retries run out, playback stops with an
+  error naming the station (the CLI exits 1; the tray shows a notification).
 - A stream that has not started 30 seconds after mpv was given it counts as
   one mpv could not open. The 30 seconds start at each hand-off to mpv, not
   when the playlist read began. (ffplay cannot say when it starts, so it gets

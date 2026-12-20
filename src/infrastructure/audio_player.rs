@@ -77,9 +77,9 @@ pub trait AudioPlayback {
         None
     }
 
-    /// Whether the stream given to the running player has started playing:
-    /// `None` when the player cannot tell, which leaves it to run as long as
-    /// it likes, the behaviour before the start ceiling.
+    /// Whether the latest stream started playing. Retain that observation
+    /// across a natural exit so recovery can distinguish playback time from
+    /// process lifetime. `None` when the player cannot tell.
     fn playback_started(&self) -> Option<bool> {
         None
     }
