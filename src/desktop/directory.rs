@@ -1,13 +1,13 @@
 //! The starter dial works offline. Only an explicit name search contacts Radio Browser.
 use std::{
     collections::HashSet,
-    io::{ErrorKind, Read},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    io::Read,
     process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
 };
 
 use anyhow::{Result, ensure};
-use radio_slate::domain::Station;
+use radio_slate::{domain::Station, infrastructure::process::curl_command};
 use url::Url;
 
 pub fn featured() -> Result<Vec<Station>> {
@@ -82,8 +82,8 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// Own the process, not just the task waiting for its result.
 pub struct Search {
     child: Child,
-    stdout: UnixStream,
-    bytes: Vec<u8>,
+    output: Receiver<Result<Vec<u8>>>,
+    bytes: Option<Vec<u8>>,
 }
 
 impl Search {
@@ -96,12 +96,15 @@ impl Search {
             ("reverse", "true"),
             ("limit", "50"),
         ]);
-        let mut command = Command::new("curl");
+        let mut command = curl_command()?;
         command
             .args([
                 "--disable",
                 "--silent",
                 "--fail",
+                "--globoff",
+                "--proto",
+                "=https",
                 "--max-time",
                 "8",
                 "--max-filesize",
@@ -116,41 +119,57 @@ impl Search {
     }
 
     fn spawn(mut command: Command) -> Result<Self> {
-        let (stdout, writer) = UnixStream::pair()?;
-        stdout.set_nonblocking(true)?;
+        let (stdout, writer) = std::io::pipe()?;
+        let output = read_output(stdout)?;
         let child = command
             .stdin(Stdio::null())
-            .stdout(OwnedFd::from(writer))
+            .stdout(writer)
             .stderr(Stdio::null())
             .spawn()?;
         Ok(Self {
             child,
-            stdout,
-            bytes: Vec::new(),
+            output,
+            bytes: None,
         })
     }
 
     pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
-        // Drain without waiting on the child, reading one extra byte to detect overflow.
-        let remaining = MAX_RESPONSE_BYTES + 1 - self.bytes.len();
-        let read = (&mut self.stdout)
-            .take(remaining as u64)
-            .read_to_end(&mut self.bytes);
-        ensure!(
-            self.bytes.len() <= MAX_RESPONSE_BYTES,
-            "Radio Browser response too large"
-        );
-        match read {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(None),
-            Err(error) => return Err(error.into()),
+        if self.bytes.is_none() {
+            match self.output.try_recv() {
+                Ok(result) => self.bytes = Some(result?),
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => anyhow::bail!("Radio Browser reader stopped"),
+            }
         }
         let Some(status) = self.child.try_wait()? else {
             return Ok(None);
         };
         ensure!(status.success(), "Radio Browser request failed");
-        Ok(Some(std::mem::take(&mut self.bytes)))
+        Ok(self.bytes.take())
     }
+}
+
+/// Blocking pipe reads stay off the UI thread, and killing curl closes its
+/// writer. Read one extra byte to detect overflow without buffering the rest.
+fn read_output(stdout: impl Read + Send + 'static) -> std::io::Result<Receiver<Result<Vec<u8>>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("directory-curl-output".into())
+        .spawn(move || {
+            let result = (|| {
+                let mut bytes = Vec::new();
+                stdout
+                    .take((MAX_RESPONSE_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                ensure!(
+                    bytes.len() <= MAX_RESPONSE_BYTES,
+                    "Radio Browser response too large"
+                );
+                Ok(bytes)
+            })();
+            let _ = tx.send(result);
+        })?;
+    Ok(rx)
 }
 
 impl Drop for Search {
@@ -170,26 +189,28 @@ mod tests {
 
     #[test]
     fn search_retains_partial_output_until_eof() -> Result<()> {
-        let (stdout, mut writer) = UnixStream::pair()?;
-        stdout.set_nonblocking(true)?;
-        let mut search = Search {
-            child: Command::new("true").spawn()?,
-            stdout,
-            bytes: Vec::new(),
-        };
-        assert!(search.child.wait()?.success());
-
+        let (stdout, mut writer) = std::io::pipe()?;
+        let output = read_output(stdout)?;
         writer.write_all(br#"[{"name":"Offline fixture","#)?;
-        assert!(search.poll()?.is_none());
+        assert!(matches!(output.try_recv(), Err(TryRecvError::Empty)));
         writer.write_all(br#""url":"https://example.com/play"}]"#)?;
         drop(writer);
 
-        let bytes = search
-            .poll()?
-            .ok_or_else(|| anyhow::anyhow!("missing response"))?;
+        let bytes = output.recv_timeout(std::time::Duration::from_secs(5))??;
         let rows = parse_stations(&bytes)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "Offline fixture");
+        Ok(())
+    }
+
+    #[test]
+    fn reader_rejects_oversized_output() -> Result<()> {
+        let input = std::io::repeat(b'a').take((MAX_RESPONSE_BYTES + 1) as u64);
+        assert!(
+            read_output(input)?
+                .recv_timeout(std::time::Duration::from_secs(5))?
+                .is_err()
+        );
         Ok(())
     }
 

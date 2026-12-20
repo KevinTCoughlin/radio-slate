@@ -30,6 +30,16 @@ fn json_list_output_is_one_valid_document() {
     assert_eq!(payload["stations"].as_array().unwrap().len(), 1);
 }
 
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn tray_mode_is_reported_as_linux_only() {
+    let output = run_cli(&["--tray"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("tray mode is only available on Linux")
+    );
+}
+
 #[test]
 fn json_status_reports_the_service_state() {
     let output = run_cli(&["--status", "--format", "json"]);
@@ -76,7 +86,7 @@ fn add_station_names_station_from_url_without_query_or_trailing_slash() {
 }
 
 #[test]
-fn empty_or_relative_xdg_config_home_falls_back_to_home_config() {
+fn empty_or_relative_xdg_config_home_falls_back_to_platform_config() {
     // The XDG Base Directory spec says an empty or relative
     // $XDG_CONFIG_HOME must be ignored; it must not put the library
     // under the current directory.
@@ -86,17 +96,23 @@ fn empty_or_relative_xdg_config_home_falls_back_to_home_config() {
         let output = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
             .args(["--add-station", "http://a.test/x"])
             .env("HOME", home.path())
+            .env("APPDATA", home.path())
             .env("XDG_CONFIG_HOME", xdg)
             .current_dir(cwd.path())
             .output()
             .unwrap();
 
         assert!(output.status.success(), "XDG_CONFIG_HOME={xdg:?}");
+        let relative = if cfg!(windows) {
+            "radio-slate/stations.json"
+        } else if cfg!(target_os = "macos") {
+            "Library/Application Support/radio-slate/stations.json"
+        } else {
+            ".config/radio-slate/stations.json"
+        };
         assert!(
-            home.path()
-                .join(".config/radio-slate/stations.json")
-                .exists(),
-            "XDG_CONFIG_HOME={xdg:?}: library not under $HOME/.config"
+            home.path().join(relative).exists(),
+            "XDG_CONFIG_HOME={xdg:?}"
         );
         assert_eq!(
             std::fs::read_dir(cwd.path()).unwrap().count(),

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Package a previously built ARM64 ShoutKit release executable on macOS.
+set -euo pipefail
+binary=${1:?provide a path to the shoutkit executable}
+version=${2:?provide the Cargo package version}
+dest=${3:?provide the destination directory}
+
+# This version is used in both filenames and XML. Use the numeric core in the plist.
+version_pattern='^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?([+][0-9A-Za-z.-]+)?$'
+if [[ $version == *[!0-9A-Za-z.+-]* ]] || ! grep -Eq "$version_pattern" <<< "$version"; then
+    echo "Expected a Cargo package version" >&2
+    exit 1
+fi
+core=${version%%[+-]*}
+if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME:-} != "v$version" ]]; then
+    echo "Release tag must match Cargo version v$version" >&2
+    exit 1
+fi
+if [[ $(lipo -archs "$binary") != arm64 ]]; then
+    echo "Expected an ARM64 Mach-O executable" >&2
+    exit 1
+fi
+
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd)
+archive="shoutkit-v${version}-macos-arm64.zip"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/ShoutKit/ShoutKit.app/Contents"
+mkdir -p "$bundle/MacOS"
+install -m755 "$binary" "$bundle/MacOS/shoutkit"
+install -m644 LICENSE assets/LICENSE-{LUCIDE,APACHE} "$stage/ShoutKit/"
+install -m644 packaging/native/macos.txt "$stage/ShoutKit/START-HERE.txt"
+cat > "$bundle/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>ShoutKit</string>
+  <key>CFBundleDisplayName</key><string>ShoutKit</string>
+  <key>CFBundleExecutable</key><string>shoutkit</string>
+  <key>CFBundleIdentifier</key><string>io.github.kevintcoughlin.shoutkit</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$core</string>
+  <key>CFBundleVersion</key><string>$core</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+
+# ditto preserves the app layout and executable mode. Read back the delivered archive.
+ditto -c -k --keepParent "$stage/ShoutKit" "$dest/$archive"
+ditto -x -k "$dest/$archive" "$stage/check"
+extracted="$stage/check/ShoutKit"
+plutil -lint "$extracted/ShoutKit.app/Contents/Info.plist"
+test -x "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
+cmp "$binary" "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
+for notice in LICENSE LICENSE-LUCIDE LICENSE-APACHE START-HERE.txt; do
+    test -s "$extracted/$notice"
+done
+(
+    cd "$dest"
+    shasum -a 256 "$archive" > "$archive.sha256"
+    shasum -a 256 -c "$archive.sha256"
+)

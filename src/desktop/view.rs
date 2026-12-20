@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::{Sizable, input::Input};
 use gpui_kit_assets::{IconName as Icon, icon_assets};
-use radio_slate::{domain::PlaybackState, infrastructure::MprisCommand};
+use radio_slate::domain::PlaybackState;
 
 icon_assets!(pub Icons, [Radio, SkipBack, SkipForward, Play, Square, Bookmark, BookmarkCheck, Search, Close, AudioLines, WindowMinimize, WindowRestore, WindowMaximize, WindowClose]);
 
@@ -41,9 +41,18 @@ fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
 impl Desktop {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.control {
+        let modifiers = event.keystroke.modifiers;
+        let shortcut = if cfg!(target_os = "macos") {
+            modifiers.platform
+        } else {
+            modifiers.control
+        };
+        if shortcut {
             match key {
-                "q" | "w" => window.remove_window(),
+                "q" | "w" => {
+                    self.shutdown();
+                    window.remove_window();
+                }
                 "f" => self.input.update(cx, |input, cx| input.focus(window, cx)),
                 _ => {}
             }
@@ -51,7 +60,7 @@ impl Desktop {
             self.focus.focus(window, cx);
         } else if !event.is_held && !self.input.focus_handle(cx).is_focused(window) {
             match key {
-                "space" => self.command(MprisCommand::Toggle, cx),
+                "space" => self.toggle(cx),
                 "left" => self.step(false, cx),
                 "right" => self.step(true, cx),
                 _ => {}
@@ -90,7 +99,7 @@ impl Desktop {
                     .child(icon(if active { Icon::Square } else { Icon::Play }, 28.))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
-                        this.command(MprisCommand::Toggle, cx);
+                        this.toggle(cx);
                     })),
             )
             .child(skip(true))
@@ -263,7 +272,7 @@ impl Desktop {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.focus.focus(window, cx);
                             if selected && this.player.active() {
-                                this.command(MprisCommand::Stop, cx);
+                                this.set_playing(false, cx);
                             } else {
                                 this.tune(i, cx);
                             }
@@ -432,18 +441,30 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         column()
             .size_full()
-            .font_family("Adwaita Sans")
+            .when(cfg!(target_os = "linux"), |view| {
+                view.font_family("Adwaita Sans")
+            })
             .bg(rgb(BACK))
             .text_color(rgb(TEXT))
             .text_size(px(16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .when(
-                matches!(
-                    window.window_decorations(),
-                    gpui::Decorations::Client { .. }
-                ),
-                |s| s.child(gpui_component::TitleBar::new().bg(rgb(BACK))),
+                cfg!(target_os = "linux")
+                    && matches!(
+                        window.window_decorations(),
+                        gpui::Decorations::Client { .. }
+                    ),
+                |s| {
+                    s.child(
+                        gpui_component::TitleBar::new()
+                            .bg(rgb(BACK))
+                            .on_close_window(cx.listener(|this, _, window, _| {
+                                this.shutdown();
+                                window.remove_window();
+                            })),
+                    )
+                },
             )
             .child(
                 row()
