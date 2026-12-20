@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::{Sizable, input::Input};
 use gpui_kit_assets::{IconName as Icon, icon_assets};
-use radio_slate::{domain::PlaybackState, infrastructure::MprisCommand};
+use radio_slate::domain::PlaybackState;
 
 icon_assets!(pub Icons, [Radio, SkipBack, SkipForward, Play, Square, Bookmark, BookmarkCheck, Search, Close, AudioLines, WindowMinimize, WindowRestore, WindowMaximize, WindowClose]);
 
@@ -51,7 +51,7 @@ impl Desktop {
             self.focus.focus(window, cx);
         } else if !event.is_held && !self.input.focus_handle(cx).is_focused(window) {
             match key {
-                "space" => self.command(MprisCommand::Toggle, cx),
+                "space" => self.toggle(cx),
                 "left" => self.step(false, cx),
                 "right" => self.step(true, cx),
                 _ => {}
@@ -90,7 +90,7 @@ impl Desktop {
                     .child(icon(if active { Icon::Square } else { Icon::Play }, 28.))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
-                        this.command(MprisCommand::Toggle, cx);
+                        this.toggle(cx);
                     })),
             )
             .child(skip(true))
@@ -263,7 +263,7 @@ impl Desktop {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.focus.focus(window, cx);
                             if selected && this.player.active() {
-                                this.command(MprisCommand::Stop, cx);
+                                this.set_playing(false, cx);
                             } else {
                                 this.tune(i, cx);
                             }

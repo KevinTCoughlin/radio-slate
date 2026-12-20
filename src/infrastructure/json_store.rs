@@ -152,17 +152,26 @@ impl JsonStationRepository {
     }
 
     /// Return the platform-appropriate default path for the station store:
-    /// `$XDG_CONFIG_HOME/radio-slate/stations.json` or
-    /// `~/.config/radio-slate/stations.json`. An empty or relative
-    /// `$XDG_CONFIG_HOME` is ignored, as the XDG Base Directory spec requires.
+    /// An absolute `$XDG_CONFIG_HOME` overrides the platform default:
+    /// `~/.config` on Linux, `~/Library/Application Support` on macOS,
+    /// or `%APPDATA%` on Windows. Empty or relative overrides are ignored.
     pub fn default_path() -> anyhow::Result<PathBuf> {
         let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let config_root = if let Some(xdg) = xdg.filter(|p| p.is_absolute()) {
             xdg
         } else {
-            let home = std::env::var("HOME")
-                .map_err(|_| anyhow::anyhow!("HOME environment variable is not set"))?;
-            PathBuf::from(home).join(".config")
+            let root_var = if cfg!(windows) { "APPDATA" } else { "HOME" };
+            let root = std::env::var_os(root_var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| anyhow::anyhow!("{root_var} must be set to an absolute path"))?;
+            if cfg!(windows) {
+                root
+            } else if cfg!(target_os = "macos") {
+                root.join("Library").join("Application Support")
+            } else {
+                root.join(".config")
+            }
         };
         Ok(config_root.join("radio-slate").join("stations.json"))
     }

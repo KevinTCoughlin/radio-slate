@@ -7,11 +7,16 @@ use crate::application::PlaybackService;
 use crate::domain::{PlaybackState, Station, StationRepository, station_name_from_url};
 use crate::infrastructure::station_entries::skipped_lines;
 use crate::infrastructure::{
-    AudioPlayback, FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path,
-    import_from_path,
+    FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
 };
-use crate::ui::quit_signals::{QuitSignals, exit_status};
-use crate::ui::run_tray;
+#[cfg(target_os = "linux")]
+use crate::{
+    infrastructure::AudioPlayback,
+    ui::{
+        quit_signals::{QuitSignals, exit_status},
+        run_tray,
+    },
+};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
@@ -34,6 +39,7 @@ struct CliArgs {
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 
+    /// Start the GTK/AppIndicator tray (Linux only).
     #[arg(long, default_value_t = false)]
     tray: bool,
 
@@ -65,6 +71,7 @@ struct CliArgs {
 }
 
 /// Stop the player, then exit as `signal` asked.
+#[cfg(target_os = "linux")]
 fn stop_and_exit<R: StationRepository, P: AudioPlayback>(
     service: &mut PlaybackService<R, P>,
     signal: i32,
@@ -77,11 +84,19 @@ pub fn run() {
     let args = CliArgs::parse();
 
     if args.tray {
-        if let Err(error) = run_tray() {
-            eprintln!("tray mode failed: {error}");
+        #[cfg(target_os = "linux")]
+        {
+            if let Err(error) = run_tray() {
+                eprintln!("tray mode failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            eprintln!("tray mode is only available on Linux; use ShoutKit for desktop playback");
             std::process::exit(1);
         }
-        return;
     }
 
     // Resolve the persistent station store path.
@@ -205,6 +220,7 @@ pub fn run() {
     }
 
     // Watched before mpv starts, so a signal at any point stops it.
+    #[cfg(target_os = "linux")]
     let quit_signals = args.play.then(QuitSignals::install);
 
     if args.play {
@@ -257,20 +273,21 @@ pub fn run() {
     // service alive until that process exits so `--play` is not stopped
     // by the command returning.
     //
-    // SIGTERM, SIGINT and SIGHUP stop the player before exiting: their
-    // default action would leave mpv playing with nothing to stop it.
-    if let Some(quit_signals) = quit_signals {
+    // On Linux also catch SIGTERM, SIGINT and SIGHUP and clean up before exit.
+    if args.play {
         while matches!(
             service.reconcile_playback(),
             PlaybackState::Playing(_) | PlaybackState::Buffering(_)
         ) {
-            if let Some(signal) = quit_signals.received() {
+            #[cfg(target_os = "linux")]
+            if let Some(signal) = quit_signals.as_ref().and_then(QuitSignals::received) {
                 stop_and_exit(&mut service, signal);
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         // Ctrl-C reaches mpv too, which may have quit first.
-        if let Some(signal) = quit_signals.received() {
+        #[cfg(target_os = "linux")]
+        if let Some(signal) = quit_signals.as_ref().and_then(QuitSignals::received) {
             stop_and_exit(&mut service, signal);
         }
         if let Some(error) = service.take_playback_error() {

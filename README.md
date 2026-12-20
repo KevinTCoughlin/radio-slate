@@ -1,17 +1,17 @@
 # radio-slate
 
-Radio Slate is a Linux internet radio player with a CLI, a GTK tray menu and the ShoutKit desktop app.
+Radio Slate is an internet radio player with a CLI, the ShoutKit desktop app, and a GTK tray menu on Linux.
 
 ![ShoutKit playing Radio Paradise on Fedora](https://raw.githubusercontent.com/KevinTCoughlin/radio-slate/main/docs/assets/shoutkit.png)
 
 ## ShoutKit desktop
 
-ShoutKit uses Zed’s GPUI on Wayland or X11. It shares the Radio Slate player
-and station library. The default Cargo commands still target the CLI.
+ShoutKit uses Zed’s GPUI and shares the Radio Slate player and station library.
+The default Cargo commands still target the CLI.
 
-### Build from source
+### Build from source on Linux
 
-Use Rust 1.100.1 or later and a Linux desktop with a Vulkan driver. Install
+Use Rust 1.100.1 or later and a Wayland or X11 desktop with a Vulkan driver. Install
 the dependencies for your distribution, then run the installer as your
 regular user.
 
@@ -43,7 +43,36 @@ Choose **ShoutKit** in the applications menu on subsequent launches. The
 installer leaves the CLI and tray launcher in place. For a temporary run
 use `cargo run --locked --features desktop --bin shoutkit`.
 
-### Install a release bundle
+### Build from source on Apple silicon or Windows ARM64
+
+Use a native Rust 1.100.1 toolchain (`aarch64-apple-darwin` or
+`aarch64-pc-windows-msvc`). macOS needs Xcode command-line tools and Metal;
+Windows needs the Visual Studio ARM64 C++ build tools, Windows SDK (including
+`fxc.exe`), and Direct3D 11. GTK and D-Bus are not required.
+
+```sh
+cargo run --locked --features desktop --bin shoutkit
+```
+
+ShoutKit does not download or bundle playback executables. Install **mpv**
+(0.32 or newer, recommended) or **ffplay** from a trusted source:
+
+- On Apple silicon, Homebrew’s `mpv` formula installs the executable in
+  `/opt/homebrew/bin`, which ShoutKit also checks when launched from Finder.
+- On Windows, use a trusted Windows build from a distributor you have verified
+  (see the [mpv installation page](https://mpv.io/installation/) or your package
+  manager). Put the absolute path to the directory containing `mpv.exe` or
+  `ffplay.exe` on your user `PATH`, with any DLLs supplied by that distributor
+  beside the player. ShoutKit launches the `.exe` directly, not `mpv.com` or a
+  script. Restart ShoutKit after changing `PATH`.
+
+Search and playlist resolution use the OS-provided `curl` on macOS and
+Windows 11. Do not disable system trust or download protections to run ShoutKit
+or its dependencies. The tray, `notify-send` notifications, MPRIS/media keys,
+and Unix signal cleanup hooks are Linux-only; on macOS and Windows, stop
+playback by closing ShoutKit normally rather than force-quitting the process.
+
+### Install a Linux release bundle
 
 For [releases](https://github.com/KevinTCoughlin/radio-slate/releases) with
 a Linux x86-64 ShoutKit bundle, download the archive and `SHA256SUMS` to an
@@ -65,11 +94,13 @@ bash shoutkit/scripts/install-shoutkit.sh --prebuilt
   to return to the featured list.
 - **Library** shows saved stations. Click a bookmark to add or remove a
   station in the same `radio-slate/stations.json` used by the CLI. The file
-  lives under `$XDG_CONFIG_HOME` or `~/.config`. Library filtering stays local.
+  lives under an absolute `$XDG_CONFIG_HOME` if set, otherwise under `~/.config`
+  (Linux), `~/Library/Application Support` (macOS), or `%APPDATA%` (Windows).
+  Library filtering stays local.
 - **Controls** include Space for play or stop, Left and Right for the
   previous and next visible stations, Ctrl+F for search, Escape to leave
   the field and Ctrl+Q to quit. Use the system mixer for volume.
-- Desktop and tray share the same MPRIS name. Run one at a time for media
+- On Linux, desktop and tray share the same MPRIS name. Run one at a time for media
   keys. Closing the desktop stops playback.
 
 For troubleshooting, the dev container, CI, releases and removal, see the
@@ -108,9 +139,9 @@ shows station metadata with safe fallback labels, and accepts keyboard/media sho
 - play/pause: `Space`, `P`, `K`, `XF86AudioPlay`, `XF86AudioPause`
 - next station: `N`, `XF86AudioNext`
 
-`SIGTERM`, `SIGINT` and `SIGHUP` stop playback before radio-slate exits, in ShoutKit, tray
-mode and with `--play`, so `kill`, `pkill` or a closed terminal never leaves mpv
-playing. The exit status is 128 plus the signal number (143 for `SIGTERM`).
+On Linux, `SIGTERM`, `SIGINT` and `SIGHUP` stop playback before ShoutKit, the
+tray or `radio-slate --play` exits. The exit status is 128 plus the signal
+number (143 for `SIGTERM`). Forced termination is not a clean shutdown.
 
 ### MPRIS / media keys
 

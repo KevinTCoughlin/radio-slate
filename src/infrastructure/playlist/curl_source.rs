@@ -26,7 +26,10 @@ use url::Url;
 
 use super::entries::{self, MAX_BYTES};
 use super::resolver::{PlaylistResponse, PlaylistSource};
-use crate::infrastructure::import_export::playlist_text;
+use crate::infrastructure::{
+    import_export::playlist_text,
+    process::{background_command, curl_command},
+};
 
 /// Most header bytes read across every response of one request, redirects
 /// included.
@@ -43,7 +46,7 @@ const ABANDON_POLL: Duration = Duration::from_millis(50);
 /// Fetches playlists with the `curl` command.
 #[derive(Debug, Clone)]
 pub struct CurlPlaylistSource {
-    program: OsString,
+    program: Option<OsString>,
     max_bytes: usize,
     user_agent: String,
 }
@@ -51,7 +54,7 @@ pub struct CurlPlaylistSource {
 impl Default for CurlPlaylistSource {
     fn default() -> Self {
         Self {
-            program: OsString::from("curl"),
+            program: None,
             max_bytes: MAX_BYTES,
             user_agent: format!("radio-slate/{}", env!("CARGO_PKG_VERSION")),
         }
@@ -59,16 +62,19 @@ impl Default for CurlPlaylistSource {
 }
 
 impl CurlPlaylistSource {
-    /// A source that runs `program` instead of `curl` from `PATH`.
+    /// A source that runs `program` instead of the default `curl`.
     pub fn with_program(program: impl Into<OsString>) -> Self {
         Self {
-            program: program.into(),
+            program: Some(program.into()),
             ..Self::default()
         }
     }
 
-    fn command(&self, url: &Url, timeout: Duration) -> Command {
-        let mut command = Command::new(&self.program);
+    fn command(&self, url: &Url, timeout: Duration) -> std::io::Result<Command> {
+        let mut command = match &self.program {
+            Some(program) => background_command(program),
+            None => curl_command()?,
+        };
         // `-q` must come first: it keeps a user's ~/.curlrc out of the request.
         command
             .arg("-q")
@@ -97,7 +103,7 @@ impl CurlPlaylistSource {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        command
+        Ok(command)
     }
 }
 
@@ -109,7 +115,7 @@ impl PlaylistSource for CurlPlaylistSource {
     /// Kills `curl`, closing its connection, once `abandon` is set or the
     /// timeout has passed, whichever comes first.
     fn fetch_until(&self, url: &Url, timeout: Duration, abandon: &AtomicBool) -> PlaylistResponse {
-        let Ok(mut child) = self.command(url, timeout).spawn() else {
+        let Ok(mut child) = self.command(url, timeout).and_then(|mut cmd| cmd.spawn()) else {
             return PlaylistResponse::Unreachable;
         };
         let Some(stdout) = child.stdout.take() else {

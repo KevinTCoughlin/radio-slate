@@ -2,11 +2,7 @@ mod directory;
 mod player;
 mod view;
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use gpui::{
@@ -19,9 +15,11 @@ use gpui_component::{
 };
 use radio_slate::{
     domain::{PlaybackState, Station, StationRepository},
-    infrastructure::{
-        HttpAudioPlayer, JsonStationRepository, MprisCommand, MprisHandle, spawn_mpris_service,
-    },
+    infrastructure::{HttpAudioPlayer, JsonStationRepository},
+};
+#[cfg(target_os = "linux")]
+use radio_slate::{
+    infrastructure::{MprisCommand, MprisHandle, spawn_mpris_service},
     ui::quit_signals::{QuitSignals, exit_status},
 };
 
@@ -41,6 +39,7 @@ enum DirectorySearch {
 struct Desktop {
     player: Player<HttpAudioPlayer>,
     state: PlaybackState,
+    #[cfg(target_os = "linux")]
     mpris: Option<MprisHandle>,
     tab: Tab,
     path: PathBuf,
@@ -78,9 +77,11 @@ impl Desktop {
         )
         .detach();
 
-        let signals = QuitSignals::install();
-        let (tx, rx) = mpsc::channel();
-        let mpris = spawn_mpris_service(tx);
+        #[cfg(target_os = "linux")]
+        let (signals, rx, mpris) = {
+            let (tx, rx) = std::sync::mpsc::channel();
+            (QuitSignals::install(), rx, spawn_mpris_service(tx))
+        };
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -88,9 +89,9 @@ impl Desktop {
                     .await;
                 if this
                     .update(cx, |this, cx| {
+                        #[cfg(target_os = "linux")]
                         if let Some(signal) = signals.received() {
-                            this.search = None;
-                            let _ = this.player.stop();
+                            this.shutdown();
                             std::process::exit(exit_status(signal));
                         }
                         this.poll_search(cx);
@@ -101,6 +102,7 @@ impl Desktop {
                         if this.state != this.player.state() {
                             this.sync(cx);
                         }
+                        #[cfg(target_os = "linux")]
                         for command in rx.try_iter() {
                             this.command(command, cx);
                         }
@@ -112,9 +114,9 @@ impl Desktop {
             }
         })
         .detach();
+        // Stop even when the platform quits before the window's entities drop.
         cx.on_app_quit(|this, _| {
-            this.search = None;
-            let _ = this.player.stop();
+            this.shutdown();
             async {}
         })
         .detach();
@@ -122,6 +124,7 @@ impl Desktop {
         Self {
             player: Player::new(featured[0].clone()),
             state: PlaybackState::Stopped,
+            #[cfg(target_os = "linux")]
             mpris,
             tab: Tab::Discover,
             path,
@@ -141,8 +144,14 @@ impl Desktop {
         }
     }
 
+    fn shutdown(&mut self) {
+        self.search = None;
+        let _ = self.player.stop();
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
         self.state = self.player.state();
+        #[cfg(target_os = "linux")]
         if let Some(mpris) = &self.mpris {
             if self.player.active() {
                 mpris.set_playing(&self.player.current.name, &self.player.current.url);
@@ -153,18 +162,28 @@ impl Desktop {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
     fn command(&mut self, command: MprisCommand, cx: &mut Context<Self>) {
         use MprisCommand::*;
         let active = self.player.active();
-        let result = match command {
-            Quit => {
-                cx.quit();
-                return;
-            }
-            Pause | Stop if !active => return,
-            Play if active => return,
-            Toggle | Play if !active => self.player.play(self.player.current.clone()),
-            _ => self.player.stop(),
+        match command {
+            Quit => cx.quit(),
+            Pause | Stop if !active => (),
+            Play if active => (),
+            Toggle | Play => self.toggle(cx),
+            Pause | Stop => self.set_playing(false, cx),
+        }
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.set_playing(!self.player.active(), cx);
+    }
+
+    fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        let result = if playing {
+            self.player.play(self.player.current.clone())
+        } else {
+            self.player.stop()
         };
         self.message = result.err().map(|e| e.to_string());
         self.sync(cx);
@@ -331,6 +350,11 @@ fn main() -> Result<()> {
                     window.set_window_title("ShoutKit");
                     let desktop =
                         cx.new(|cx| Desktop::new(path, repo.list(), featured, window, cx));
+                    let closing = desktop.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        let _ = closing.update(cx, |this, _| this.shutdown());
+                        true
+                    });
                     cx.new(|cx| Root::new(desktop, window, cx))
                 },
             );

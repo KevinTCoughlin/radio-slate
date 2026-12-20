@@ -8,6 +8,8 @@ use std::{
 
 use crate::domain::{PlaybackError, Station};
 
+use super::process::background_command;
+
 /// How a player process that was not stopped by radio-slate ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerExit {
@@ -190,15 +192,53 @@ fn watch_for_start(output: impl Read, started: &AtomicBool) {
     }
 }
 
+fn player_command(name: &str) -> std::io::Result<Command> {
+    // Finder does not inherit the interactive shell's PATH. On Windows, avoid
+    // Command's implicit current/executable-directory search and .cmd wrappers.
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let file = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        };
+        let path = std::env::var_os("PATH");
+        let fallback = if cfg!(target_os = "macos") {
+            Some("/opt/homebrew/bin")
+        } else {
+            None
+        };
+        let program = path
+            .as_deref()
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .chain(fallback.map(std::path::PathBuf::from))
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(&file))
+            .find(|path| path.is_file())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("{file} not found on PATH"),
+                )
+            })?;
+        Ok(background_command(program))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok(background_command(name))
+}
+
 /// Starts mpv, or ffplay without it. Returns the child and, for mpv, the
 /// flag its output sets once playback starts.
 fn spawn_player(url: &str) -> Result<(Child, Option<Arc<AtomicBool>>), PlaybackError> {
-    let mpv = Command::new("mpv")
-        .args(mpv_args(url))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+    let mpv = player_command("mpv").and_then(|mut command| {
+        command
+            .args(mpv_args(url))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    });
 
     match mpv {
         Ok(mut child) => {
@@ -213,13 +253,17 @@ fn spawn_player(url: &str) -> Result<(Child, Option<Arc<AtomicBool>>), PlaybackE
             // Without its output there is no telling, and so no ceiling.
             Ok((child, watched.map(|_| started)))
         }
-        Err(_) => Command::new("ffplay")
-            .args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", url])
-            .spawn()
+        Err(mpv_error) => player_command("ffplay")
+            .and_then(|mut command| {
+                command
+                    .args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", url])
+                    .stdin(Stdio::null())
+                    .spawn()
+            })
             .map(|child| (child, None))
             .map_err(|error| {
                 PlaybackError::PlayerUnavailable(format!(
-                    "failed to start audio player (mpv/ffplay): {error}"
+                    "Install mpv (recommended) or ffplay and make it available on PATH. mpv: {mpv_error}; ffplay: {error}"
                 ))
             }),
     }
@@ -294,22 +338,40 @@ impl Drop for HttpAudioPlayer {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
-        AudioPlayback, HttpAudioPlayer, PLAYED_AFTER, PlayerExit, STARTED_MARKER, classify_exit,
-        finish_child, mpv_args, watch_for_start,
+        PLAYED_AFTER, PlayerExit, STARTED_MARKER, classify_exit, mpv_args, watch_for_start,
     };
-    use std::fs;
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    #[cfg(target_os = "linux")]
+    use std::{
+        fs,
+        process::Command,
+        time::{Duration, Instant},
+    };
 
+    fn code(code: u8) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(i32::from(code) << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(u32::from(code))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn process_state(pid: u32) -> Option<String> {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let state = stat.rsplit_once(')')?.1.split_whitespace().next()?;
         Some(state.to_string())
     }
 
+    #[cfg(target_os = "linux")]
     fn wait_until(pid: u32, pred: impl Fn(Option<&str>) -> bool) -> Option<String> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -321,6 +383,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn adopt_sleep(player: &HttpAudioPlayer, seconds: &str) -> u32 {
         let child = Command::new("sleep")
             .arg(seconds)
@@ -331,6 +394,7 @@ mod tests {
         pid
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn drop_kills_and_reaps_sleep_child() {
         let player = HttpAudioPlayer::new();
@@ -349,6 +413,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn drop_kills_sleep_child_when_mutex_is_poisoned() {
         let player = HttpAudioPlayer::new();
@@ -373,6 +438,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn stop_reaps_already_exited_child() {
         let player = HttpAudioPlayer::new();
@@ -395,6 +461,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn is_active_reaps_exited_child_and_reports_inactive() {
         let player = HttpAudioPlayer::new();
@@ -416,7 +483,6 @@ mod tests {
 
     #[test]
     fn classify_exit_reads_codes_and_run_time() {
-        let code = |code: i32| std::process::ExitStatus::from_raw(code << 8);
         let long = PLAYED_AFTER * 2;
         assert_eq!(classify_exit(code(0), long), PlayerExit::Played);
         assert_eq!(classify_exit(code(3), long), PlayerExit::Played);
@@ -424,8 +490,12 @@ mod tests {
         assert_eq!(classify_exit(code(2), long), PlayerExit::Failed);
         assert_eq!(classify_exit(code(4), long), PlayerExit::Interrupted);
         assert_eq!(classify_exit(code(123), long), PlayerExit::Interrupted);
-        let killed = std::process::ExitStatus::from_raw(9);
-        assert_eq!(classify_exit(killed, long), PlayerExit::Interrupted);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            let killed = std::process::ExitStatus::from_raw(9);
+            assert_eq!(classify_exit(killed, long), PlayerExit::Interrupted);
+        }
     }
 
     #[test]
@@ -473,7 +543,6 @@ mod tests {
 
     #[test]
     fn a_player_known_not_to_have_started_did_not_play() {
-        let code = |code: i32| std::process::ExitStatus::from_raw(code << 8);
         let long = PLAYED_AFTER * 2;
         // mpv given up on after the ceiling, or a stall that ended on its
         // own: it ran long but never started.
@@ -492,6 +561,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn finish_child_kills_live_process() {
         let child = Command::new("sleep")
