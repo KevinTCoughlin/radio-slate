@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ShoutKit
+GenericName=Internet Radio
+Comment=Discover, save and play internet radio stations
+Exec=/usr/bin/shoutkit
+Icon=shoutkit
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Radio;Stream;Music;Radio Slate;
+StartupWMClass=shoutkit

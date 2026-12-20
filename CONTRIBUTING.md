@@ -102,3 +102,26 @@ without publishing a tag. Inspect the uploaded artifacts and verify
 `sha256sum --check SHA256SUMS` in the extracted artifact directory. The
 CLI archive, desktop archive and Cargo source package are separate files.
 A push of a `v*` tag publishes those files and their checksums to GitHub Releases.
+
+### Fedora RPM validation (not a release asset)
+
+The separate [Fedora RPM validation workflow](.github/workflows/fedora-rpm.yml)
+builds ShoutKit from source on Fedora 44 x86-64 and installs it with DNF in a
+fresh container. It verifies the installed files and runs the offline Xvfb
+smoke test as a regular user, using fake `mpv` and `curl` processes. This
+covers the window, playback child lifecycle, and search cancellation; it
+is not a real audio, hardware graphics, or Wayland test.
+
+To reproduce the build in a disposable Fedora 44 x86-64 container with a Git
+checkout, install the tools and the spec's build dependencies as in the
+workflow. Then run `bash packaging/fedora/build-rpm.sh dist` from the checkout.
+It builds the checked-out commit in a temporary directory and downloads locked
+Cargo dependencies. The RPM is an upstream package, not a submission to the
+Fedora repositories.
+
+The RPM owns `/usr/bin/shoutkit`, the system launcher and icon, and the
+license notices. It leaves the CLI, tray, and shared user library alone.
+A previous per-user tarball installation may still shadow the system launcher
+or executable, so use a fresh container for validation. GitHub Actions stores
+the RPM as a short-lived workflow artifact; the tag release workflow and its
+existing tarballs are unchanged.
