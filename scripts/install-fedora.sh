@@ -13,11 +13,12 @@ if [[ ! -f "$REPO_ROOT/Cargo.toml" ]]; then
   exit 1
 fi
 
-sudo dnf update -y
 sudo dnf install -y \
   cargo \
   clang \
-  ffmpeg \
+  curl \
+  fontconfig-devel \
+  libxkbcommon-x11-devel \
   gcc \
   gtk3-devel \
   libappindicator-gtk3-devel \
@@ -28,6 +29,8 @@ cargo install --path "$REPO_ROOT" --locked --force
 
 cat <<'EOF'
 Installation complete.
+
+To add ShoutKit Desktop, run bash scripts/install-shoutkit.sh from the checkout.
 
 Try:
   ~/.cargo/bin/radio-slate --list --format json

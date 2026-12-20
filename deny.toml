@@ -36,9 +36,25 @@ allow = [
     # memchr is Unlicense OR MIT.
     "Unlicense",
 ]
-# gtk, glib, gio, gdk, pango, cairo, atk, and their -sys crates are MIT.
-# libappindicator is Apache-2.0 OR MIT. Most of the rest of the graph is
-# MIT OR Apache-2.0, including zbus, tokio, serde, and clap.
+# Limit the additional licenses to the crates pulled in by the GPUI desktop.
+exceptions = [
+    { crate = "enum-iterator", allow = ["0BSD"] },
+    { crate = "enum-iterator-derive", allow = ["0BSD"] },
+    { crate = "arrayref", allow = ["BSD-2-Clause"] },
+    { crate = "encoding_rs", allow = ["BSD-3-Clause"] },
+    { crate = "exr", allow = ["BSD-3-Clause"] },
+    { crate = "lebe", allow = ["BSD-3-Clause"] },
+    { crate = "sha1_smol", allow = ["BSD-3-Clause"] },
+    { crate = "subtle", allow = ["BSD-3-Clause"] },
+    { crate = "tiny-skia", allow = ["BSD-3-Clause"] },
+    { crate = "tiny-skia-path", allow = ["BSD-3-Clause"] },
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+    { crate = "notify", allow = ["CC0-1.0"] },
+    { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    { crate = "foldhash", allow = ["Zlib"] },
+    { crate = "slotmap", allow = ["Zlib"] },
+]
 
 [bans]
 # gtk 0.18 pulls glib 0.18 next to the direct glib 0.22 dependency, so

@@ -1,0 +1,84 @@
+# Developing Radio Slate and ShoutKit
+
+## Start a checkout
+
+Follow the [Linux prerequisites](README.md#build-from-source) and install Rust
+1.100.1 with rustfmt and Clippy. CI uses that version. Open the repository
+root in Zed or VS Code. Zed enables all Cargo features. The VS Code dev
+container uses the Dockerfile's `development` stage, including Rust, GTK,
+X11, Mesa and the virtual display tools. The final image runs only the CLI.
+
+```sh
+cargo run --locked -- --list --format json
+cargo run --locked --features desktop --bin shoutkit
+```
+
+For a throwaway library, prefix the command with `XDG_CONFIG_HOME="$(mktemp -d)"`.
+The default library is shared with the tray and CLI. Avoid concurrent edits
+from different processes. Add a custom station before launch with
+`cargo run --locked -- --add-station URL --name NAME`.
+
+## Verify changes
+
+Run `just verify` for formatting, shell lint, Clippy and the full feature suite.
+Use the following commands to cover the default feature set and dependency policy too.
+
+```sh
+cargo fmt --all --check
+shellcheck scripts/*.sh
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked
+cargo test --locked --all-features
+cargo deny --all-features check
+```
+
+For smaller local builds, set `CARGO_PROFILE_DEV_DEBUG=0`. Run
+`actionlint` after editing a workflow. Keep the release and CI system
+dependencies in sync with the installer helpers and the dev container.
+
+### Test the desktop without speakers
+
+On Ubuntu, install `desktop-file-utils dbus-daemon mesa-vulkan-drivers
+fonts-dejavu-core xauth xdotool xvfb`. On Fedora use `desktop-file-utils
+dbus-daemon mesa-vulkan-drivers xorg-x11-xauth xdotool xorg-x11-server-Xvfb`.
+Run `just smoke-desktop` or the following from the repository root.
+
+```sh
+cargo build --locked --features desktop --bin shoutkit --target-dir target
+bash scripts/package-shoutkit.sh target/debug/shoutkit target/shoutkit-smoke.tar.gz
+bash scripts/smoke-desktop.sh target/shoutkit-smoke.tar.gz
+```
+
+The smoke test extracts a locally built archive, installs into a temporary
+home, validates the launcher, then runs under Xvfb and a private session bus.
+A fake mpv records its PID and emits the start marker. The test checks that
+Space starts the child and quitting reaps it. It makes no station requests.
+
+Also test on a Linux desktop before shipping. Play a featured stream,
+switch during connection, save a search result and reopen the app. Confirm
+the bookmark survived, playback stayed stopped at launch, and closing during
+playback stopped audio. Check media keys with the tray closed.
+
+## Troubleshooting and removal
+
+- If linking fails on `xkbcommon-x11`, install the X11 development package
+  listed in the README. The base xkbcommon package alone is insufficient.
+- For a blank window, run `~/.local/bin/shoutkit` in a terminal in the same
+  graphical session. Check the graphics driver. With XWayland available,
+  try `env -u WAYLAND_DISPLAY ~/.local/bin/shoutkit` to isolate Wayland issues.
+- If a station stays on Connecting, try another featured station and check
+  `mpv --version`. Search and playlist resolution require curl. The terminal
+  and the desktop launcher may inherit different PATH values.
+- To uninstall, remove `~/.local/bin/shoutkit` and the three installed entries
+  `applications/shoutkit.desktop`, `icons/hicolor/scalable/apps/shoutkit.svg`
+  and `doc/shoutkit/` under `XDG_DATA_HOME` (default `~/.local/share`).
+  Keep the shared station library if you still use Radio Slate.
+
+## Delivery
+
+Pull requests run CI. Changes under `docs/` deploy to GitHub Pages after merge.
+Use the Release workflow's manual dispatch on a branch to rehearse packaging
+without publishing a tag. Inspect the uploaded artifacts and verify
+`sha256sum --check SHA256SUMS` in the extracted artifact directory. The
+CLI archive, desktop archive and Cargo source package are separate files.
+A push of a `v*` tag publishes those files and their checksums to GitHub Releases.

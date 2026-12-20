@@ -1,0 +1,457 @@
+use super::{Desktop, Tab};
+use gpui::Focusable;
+use gpui::{
+    AnimationExt, Context, Div, ElementId, FontWeight, KeyDownEvent, Role, SpringAnimation,
+    SpringConfig, Stateful, Window, div, img, prelude::*, px, rgb, uniform_list,
+};
+use gpui_component::{Sizable, input::Input};
+use gpui_kit_assets::{IconName as Icon, icon_assets};
+use radio_slate::{domain::PlaybackState, infrastructure::MprisCommand};
+
+icon_assets!(pub Icons, [Radio, SkipBack, SkipForward, Play, Square, Bookmark, BookmarkCheck, Search, Close, AudioLines, WindowMinimize, WindowRestore, WindowMaximize, WindowClose]);
+
+const TEXT: u32 = 0xf2f6f6;
+const MUTED: u32 = 0xa1afb8;
+const MINT: u32 = 0x87efd1;
+const BACK: u32 = 0x10151b;
+const PANEL: u32 = 0x172129;
+const HOVER: u32 = 0x26323d;
+
+fn row() -> Div {
+    div().flex().items_center()
+}
+fn column() -> Div {
+    div().flex().flex_col()
+}
+fn icon(name: Icon, size: f32) -> impl IntoElement {
+    gpui_component::Icon::new(name).with_size(px(size))
+}
+
+fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.to_owned())
+        .justify_center()
+        .cursor_pointer()
+        .flex_shrink_0()
+        .rounded_full()
+}
+
+impl Desktop {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.control {
+            match key {
+                "q" | "w" => window.remove_window(),
+                "f" => self.input.update(cx, |input, cx| input.focus(window, cx)),
+                _ => {}
+            }
+        } else if key == "escape" {
+            self.focus.focus(window, cx);
+        } else if !event.is_held && !self.input.focus_handle(cx).is_focused(window) {
+            match key {
+                "space" => self.command(MprisCommand::Toggle, cx),
+                "left" => self.step(false, cx),
+                "right" => self.step(true, cx),
+                _ => {}
+            }
+        }
+    }
+
+    fn transport(&self, cx: &Context<Self>) -> Div {
+        let active = self.player.active();
+        let skip = |forward| {
+            let (id, label, glyph) = if forward {
+                ("next", "Next station", Icon::SkipForward)
+            } else {
+                ("previous", "Previous station", Icon::SkipBack)
+            };
+            button(id, label)
+                .hover(|s| s.bg(rgb(HOVER)))
+                .size(px(46.))
+                .child(icon(glyph, 22.))
+                .when(self.rows.is_empty(), |b| b.opacity(0.3).cursor_default())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.step(forward, cx);
+                }))
+        };
+        row()
+            .gap_5()
+            .justify_center()
+            .child(skip(false))
+            .child(
+                button("toggle", if active { "Stop" } else { "Play" })
+                    .size(px(64.))
+                    .bg(rgb(MINT))
+                    .text_color(rgb(BACK))
+                    .hover(|s| s.bg(rgb(0xb1ffe7)).text_color(rgb(BACK)))
+                    .child(icon(if active { Icon::Square } else { Icon::Play }, 28.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.command(MprisCommand::Toggle, cx);
+                    })),
+            )
+            .child(skip(true))
+    }
+
+    fn deck(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) * 0.42).clamp(300., 540.);
+        let title_height = if matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        ) {
+            f32::from(gpui_component::TITLE_BAR_HEIGHT)
+        } else {
+            0.
+        };
+        let side = (width - 74.)
+            .min(f32::from(viewport.height) - title_height - 310.)
+            .max(140.);
+        let (label, color) = match self.state {
+            PlaybackState::Stopped => ("Stopped", MUTED),
+            PlaybackState::Buffering(_) => ("Connecting", 0xffb07d),
+            PlaybackState::Playing(_) => ("Live", MINT),
+        };
+        let station = &self.player.current;
+        column()
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(PANEL))
+            .px_7()
+            .py_6()
+            .items_center()
+            .justify_between()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        row()
+                            .gap_2()
+                            .text_color(rgb(MINT))
+                            .child(icon(Icon::Radio, 26.))
+                            .child(
+                                div()
+                                    .text_color(rgb(TEXT))
+                                    .text_size(px(21.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("ShoutKit"),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(rgb(color))
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                            .child(label),
+                    ),
+            )
+            .child(
+                img(self.artwork.clone())
+                    .size(px(side))
+                    .rounded_xl()
+                    .shadow_lg(),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .gap_1()
+                    .text_center()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(station.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(station.genre.clone()),
+                    ),
+            )
+            .child(self.transport(cx))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(if width < 350. {
+                        "←  Prev    Space  Play/Stop    Next  →"
+                    } else {
+                        "←   Prev      Space  Play / Stop      Next   →"
+                    }),
+            )
+    }
+
+    fn tabs(&self, cx: &Context<Self>) -> Div {
+        let tab = |kind, label: &'static str| {
+            button(label, label)
+                .hover(|s| s.bg(rgb(HOVER)))
+                .w(px(108.))
+                .h(px(40.))
+                .text_size(px(18.))
+                .text_color(rgb(if self.tab == kind { TEXT } else { MUTED }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.switch(kind, window, cx)))
+        };
+        column()
+            .gap_1()
+            .child(
+                row()
+                    .child(tab(Tab::Discover, "Discover"))
+                    .child(tab(Tab::Library, "Library")),
+            )
+            .child(
+                div()
+                    .h(px(3.))
+                    .w(px(78.))
+                    .bg(rgb(MINT))
+                    .rounded_full()
+                    .with_spring(
+                        "tab-marker",
+                        SpringAnimation::new(SpringConfig::new(340., 29., 1.))
+                            .to(px(if self.tab == Tab::Library { 123. } else { 15. })),
+                        |marker, x| marker.ml(x),
+                    ),
+            )
+    }
+
+    fn station(&self, i: usize, cx: &Context<Self>) -> Div {
+        let station = &self.rows[i];
+        let selected = self.player.current.url == station.url;
+        let action = if selected && self.player.active() {
+            "Stop"
+        } else {
+            "Play"
+        };
+        let saved = self.library.iter().any(|s| s.url == station.url);
+        let mark = station
+            .name
+            .split_whitespace()
+            .take(2)
+            .filter_map(|w| w.chars().next())
+            .collect::<String>()
+            .to_uppercase();
+        let colors = [0xffb383, 0x9dbdff, 0xd0a6ff, 0x88dbcd, 0xf3da8d, 0xf29bae];
+        let accent = colors[i % colors.len()];
+        let copy = station.clone();
+        div().h(px(68.)).py(px(2.)).child(
+            row()
+                .h_full()
+                .w_full()
+                .px_3()
+                .rounded_lg()
+                .when(selected, |s| s.bg(rgb(0x1d3537)))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(
+                    row()
+                        .id(("tune", i))
+                        .role(Role::Button)
+                        .aria_label(format!("{action} {}", station.name))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_3()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            if selected && this.player.active() {
+                                this.command(MprisCommand::Stop, cx);
+                            } else {
+                                this.tune(i, cx);
+                            }
+                        }))
+                        .child(
+                            row()
+                                .justify_center()
+                                .size(px(42.))
+                                .flex_shrink_0()
+                                .rounded_lg()
+                                .bg(rgb(accent))
+                                .text_color(rgb(BACK))
+                                .font_weight(FontWeight::BOLD)
+                                .child(mark),
+                        )
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .when(selected, |s| s.text_color(rgb(MINT)))
+                                        .child(station.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(MUTED))
+                                        .child(station.genre.clone()),
+                                ),
+                        )
+                        .when(selected, |s| {
+                            s.child(div().mr_2().text_color(rgb(MINT)).child(icon(
+                                if self.player.active() {
+                                    Icon::AudioLines
+                                } else {
+                                    Icon::Play
+                                },
+                                18.,
+                            )))
+                        }),
+                )
+                .child(
+                    button(
+                        ("save", i),
+                        if saved {
+                            "Remove from library"
+                        } else {
+                            "Save to library"
+                        },
+                    )
+                    .size(px(36.))
+                    .hover(|s| s.bg(rgb(BACK)))
+                    .text_color(rgb(if saved { MINT } else { MUTED }))
+                    .child(icon(
+                        if saved {
+                            Icon::BookmarkCheck
+                        } else {
+                            Icon::Bookmark
+                        },
+                        19.,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| this.save(copy.clone(), cx))),
+                ),
+        )
+    }
+
+    fn browser(&self, cx: &Context<Self>) -> Div {
+        let discover = self.tab == Tab::Discover;
+        let caption = match self.tab {
+            Tab::Library => "Saved stations",
+            Tab::Discover if self.showing_results => "Search results",
+            Tab::Discover => "Featured stations",
+        };
+        let hint = if self.search.is_some() {
+            "Searching Radio Browser…"
+        } else if self.showing_results {
+            "No matches. Try another station name."
+        } else if discover {
+            "Press Enter to search Radio Browser for this station."
+        } else if self.library.is_empty() {
+            "Bookmark a station in Discover to save it here."
+        } else {
+            "No matching stations in your library."
+        };
+        column()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_6()
+            .gap_4()
+            .child(self.tabs(cx))
+            .child(
+                row()
+                    .gap_2()
+                    .px_2()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.input)
+                                .cleanable(true)
+                                .prefix(icon(Icon::Search, 16.)),
+                        ),
+                    )
+                    .when(discover, |s| {
+                        s.child(
+                            button("search", "Search Radio Browser")
+                                .h(px(34.))
+                                .px_4()
+                                .bg(rgb(HOVER))
+                                .text_sm()
+                                .text_color(rgb(MINT))
+                                .hover(|s| s.bg(rgb(0x34444e)))
+                                .child("Search")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                row()
+                    .px_3()
+                    .justify_between()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{caption}  ·  {}", self.rows.len()))
+                    .when(discover, |s| {
+                        s.child(if self.showing_results {
+                            "Radio Browser"
+                        } else {
+                            "Enter to search online"
+                        })
+                    }),
+            )
+            .when_some(self.message.clone(), |s, message| {
+                s.child(
+                    div()
+                        .px_3()
+                        .text_sm()
+                        .text_color(rgb(0xffba90))
+                        .child(message),
+                )
+            })
+            .when(self.rows.is_empty() && self.message.is_none(), |s| {
+                s.child(div().p_4().text_color(rgb(MUTED)).child(hint))
+            })
+            .child(
+                uniform_list(
+                    "stations",
+                    self.rows.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|i| this.station(i, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+    }
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        column()
+            .size_full()
+            .font_family("Adwaita Sans")
+            .bg(rgb(BACK))
+            .text_color(rgb(TEXT))
+            .text_size(px(16.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .when(
+                matches!(
+                    window.window_decorations(),
+                    gpui::Decorations::Client { .. }
+                ),
+                |s| s.child(gpui_component::TitleBar::new().bg(rgb(BACK))),
+            )
+            .child(
+                row()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .child(self.deck(window, cx))
+                    .child(self.browser(cx)),
+            )
+    }
+}

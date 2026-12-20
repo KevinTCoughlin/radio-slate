@@ -1,0 +1,337 @@
+mod directory;
+mod player;
+mod view;
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+use anyhow::Result;
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, Image, ImageFormat, ScrollStrategy, Task,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
+};
+use gpui_component::{
+    Root, Theme, ThemeMode,
+    input::{InputEvent, InputState},
+};
+use radio_slate::{
+    domain::{PlaybackState, Station, StationRepository},
+    infrastructure::{
+        HttpAudioPlayer, JsonStationRepository, MprisCommand, MprisHandle, spawn_mpris_service,
+    },
+    ui::quit_signals::{QuitSignals, exit_status},
+};
+
+use player::Player;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Discover,
+    Library,
+}
+
+struct Desktop {
+    player: Player<HttpAudioPlayer>,
+    state: PlaybackState,
+    mpris: Option<MprisHandle>,
+    tab: Tab,
+    path: PathBuf,
+    library: Vec<Station>,
+    featured: Vec<Station>,
+    rows: Vec<Station>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    input: Entity<InputState>,
+    search: Option<Task<()>>,
+    showing_results: bool,
+    message: Option<String>,
+    artwork: Arc<Image>,
+}
+
+impl Desktop {
+    fn new(
+        path: PathBuf,
+        library: Vec<Station>,
+        featured: Vec<Station>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Station name"));
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
+                InputEvent::Change => this.filter(cx),
+                _ => {}
+            },
+        )
+        .detach();
+
+        let signals = QuitSignals::install();
+        let (tx, rx) = mpsc::channel();
+        let mpris = spawn_mpris_service(tx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if let Some(signal) = signals.received() {
+                            let _ = this.player.stop();
+                            std::process::exit(exit_status(signal));
+                        }
+                        if let Some(error) = this.player.poll() {
+                            this.message = Some(error.to_string());
+                            cx.notify();
+                        }
+                        if this.state != this.player.state() {
+                            this.sync(cx);
+                        }
+                        for command in rx.try_iter() {
+                            this.command(command, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            let _ = this.player.stop();
+            async {}
+        })
+        .detach();
+
+        Self {
+            player: Player::new(featured[0].clone()),
+            state: PlaybackState::Stopped,
+            mpris,
+            tab: Tab::Discover,
+            path,
+            library,
+            rows: featured.clone(),
+            featured,
+            scroll: UniformListScrollHandle::new(),
+            focus,
+            input,
+            search: None,
+            showing_results: false,
+            message: None,
+            artwork: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("../../assets/dial.svg").to_vec(),
+            )),
+        }
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        self.state = self.player.state();
+        if let Some(mpris) = &self.mpris {
+            if self.player.active() {
+                mpris.set_playing(&self.player.current.name, &self.player.current.url);
+            } else {
+                mpris.set_stopped();
+            }
+        }
+        cx.notify();
+    }
+
+    fn command(&mut self, command: MprisCommand, cx: &mut Context<Self>) {
+        use MprisCommand::*;
+        let active = self.player.active();
+        let result = match command {
+            Quit => {
+                cx.quit();
+                return;
+            }
+            Pause | Stop if !active => return,
+            Play if active => return,
+            Toggle | Play if !active => self.player.play(self.player.current.clone()),
+            _ => self.player.stop(),
+        };
+        self.message = result.err().map(|e| e.to_string());
+        self.sync(cx);
+    }
+
+    fn tune(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(station) = self.rows.get(index) else {
+            return;
+        };
+        self.message = self
+            .player
+            .play(station.clone())
+            .err()
+            .map(|e| e.to_string());
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.sync(cx);
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(i) = self.player.adjacent(&self.rows, forward) {
+            self.tune(i, cx);
+        }
+    }
+
+    fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.focus.focus(window, cx);
+        self.filter(cx);
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        // Dropping the task discards any stale response after an edit or tab change.
+        self.search = None;
+        self.showing_results = false;
+        self.message = None;
+        let text = self.input.read(cx).value().trim().to_lowercase();
+        let source = match self.tab {
+            Tab::Discover => &self.featured,
+            Tab::Library => &self.library,
+        };
+        self.rows = source
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&text) || s.genre.to_lowercase().contains(&text)
+            })
+            .cloned()
+            .collect();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
+        self.focus.focus(window, cx);
+        if self.tab == Tab::Library || self.search.is_some() {
+            return;
+        }
+        self.showing_results = true;
+        self.rows.clear();
+        self.message = None;
+        self.search = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { directory::search(&query) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.search = None;
+                match result {
+                    Ok(rows) => this.rows = rows,
+                    Err(_) => {
+                        this.message = Some(
+                            "Radio Browser unavailable. Check your connection and try again."
+                                .into(),
+                        )
+                    }
+                }
+                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn save(&mut self, station: Station, cx: &mut Context<Self>) {
+        let saved = self.library.iter().any(|s| s.url == station.url);
+        match change_library(&self.path, station, !saved) {
+            Ok(library) => {
+                self.library = library;
+                if self.tab == Tab::Library {
+                    self.filter(cx);
+                }
+                self.message = None;
+            }
+            Err(error) => self.message = Some(format!("Library update failed. {error}")),
+        }
+        cx.notify();
+    }
+}
+
+// Reopen before edits so CLI imports since launch survive a bookmark change.
+fn change_library(path: &std::path::Path, station: Station, save: bool) -> Result<Vec<Station>> {
+    let mut repo = JsonStationRepository::open(path)?;
+    let existing = repo.list().into_iter().find(|s| s.url == station.url);
+    match (save, existing) {
+        (true, None) => {
+            repo.add(station)?;
+        }
+        (false, Some(entry)) => {
+            repo.remove(&entry.id)?;
+        }
+        _ => {}
+    }
+    Ok(repo.list())
+}
+
+fn main() -> Result<()> {
+    let path = JsonStationRepository::default_path()?;
+    let repo = JsonStationRepository::open(&path)?;
+    if let Some(warning) = repo.skipped_warning() {
+        eprintln!("{warning}");
+    }
+    let featured = directory::featured()?;
+    gpui_platform::application()
+        .with_assets(view::Icons)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let bounds = Bounds::centered(None, size(px(960.), px(666.)), cx);
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(720.), px(510.))),
+                    app_id: Some("shoutkit".into()),
+                    ..gpui_component::TitleBar::window_options()
+                },
+                move |window, cx| {
+                    window.set_window_title("ShoutKit");
+                    let desktop =
+                        cx.new(|cx| Desktop::new(path, repo.list(), featured, window, cx));
+                    cx.new(|cx| Root::new(desktop, window, cx))
+                },
+            );
+            cx.spawn(async move |_| {
+                if let Err(error) = opening.await {
+                    eprintln!("Could not open ShoutKit: {error:#}");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bookmark_keeps_other_library_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stations.json");
+        let picks = directory::featured()?;
+        change_library(&path, picks[0].clone(), true)?;
+        JsonStationRepository::open(&path)?.add(picks[1].clone())?;
+        let remaining = change_library(&path, picks[0].clone(), false)?;
+        assert!(remaining.contains(&picks[1]));
+        assert!(!remaining.contains(&picks[0]));
+        assert_eq!(JsonStationRepository::open(&path)?.list(), remaining);
+        Ok(())
+    }
+}

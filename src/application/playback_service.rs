@@ -199,6 +199,17 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.playback_state.clone()
     }
 
+    /// For live indicators, distinguish a running mpv process from audible playback.
+    /// Players without a start signal retain the normal process-based status.
+    pub fn presentation_state(&self) -> PlaybackState {
+        match &self.playback_state {
+            PlaybackState::Playing(selection) if self.player.playback_started() == Some(false) => {
+                PlaybackState::Buffering(selection.clone())
+            }
+            state => state.clone(),
+        }
+    }
+
     pub fn status_label(&self) -> &'static str {
         self.playback_state.status_label()
     }

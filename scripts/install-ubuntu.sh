@@ -29,14 +29,16 @@ sudo apt-get install -y \
   clang \
   curl \
   ffmpeg \
-  libappindicator3-dev \
+  libayatana-appindicator3-dev \
+  libfontconfig-dev \
+  libxkbcommon-x11-dev \
   libgtk-3-dev \
   mpv \
   pkg-config
 
 if ! command -v cargo >/dev/null 2>&1; then
   curl https://sh.rustup.rs -sSf | sh -s -- -y
-  # shellcheck disable=SC1090
+  # shellcheck disable=SC1090,SC1091
   source "${CARGO_HOME:-$HOME/.cargo}/env"
 fi
 
@@ -44,6 +46,8 @@ cargo install --path "$REPO_ROOT" --locked --force
 
 cat <<'EOF'
 Installation complete.
+
+To add ShoutKit Desktop, run bash scripts/install-shoutkit.sh from the checkout.
 
 Try:
   ~/.cargo/bin/radio-slate --list --format json
