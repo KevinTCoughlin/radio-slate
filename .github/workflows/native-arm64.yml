@@ -1,6 +1,7 @@
 name: Native ARM64
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -8,27 +9,41 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+
 jobs:
   macos:
     name: macOS ARM64
     runs-on: macos-15
     timeout-minutes: 35
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
       TARGET: aarch64-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify native host and install Rust
         run: |
           test "$RUNNER_ARCH" = ARM64
           test "$(uname -m)" = arm64
           rustup toolchain install "1.100.1-$TARGET" --profile minimal
           rustc "+1.100.1-$TARGET" -vV | grep -Fx "host: $TARGET"
-      - name: Compile and run tests natively
+      - name: Compile release binaries and run tests natively
+        run: cargo "+1.100.1-$TARGET" test --locked --release --all-features --target "$TARGET"
+      - name: Verify architecture and package the release executable
         run: |
-          cargo "+1.100.1-$TARGET" test --locked --all-features --target "$TARGET"
-          test "$(lipo -archs "target/$TARGET/debug/shoutkit")" = arm64
+          pkgid=$(cargo "+1.100.1-$TARGET" pkgid --locked -p radio-slate)
+          bash packaging/native/macos.sh "target/$TARGET/release/shoutkit" "${pkgid##*@}" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shoutkit-macos-arm64
+          path: dist/*
+          if-no-files-found: error
 
   windows:
     name: Windows ARM64
@@ -38,11 +53,11 @@ jobs:
       run:
         shell: pwsh
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
       TARGET: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify native host and install Rust
         run: |
           if ($env:RUNNER_ARCH -ne 'ARM64' -or
@@ -54,13 +69,17 @@ jobs:
           if ((rustc "+1.100.1-$env:TARGET" -vV) -notcontains "host: $env:TARGET") {
             throw 'Expected native ARM64 Rust'
           }
-      - name: Compile and run tests natively
+      - name: Compile release binaries and run tests natively
+        run: cargo "+1.100.1-$env:TARGET" test --locked --release --all-features --target $env:TARGET
+      - name: Verify architecture and package the release executable
         run: |
-          cargo "+1.100.1-$env:TARGET" test --locked --all-features --target $env:TARGET
+          $pkgid = cargo "+1.100.1-$env:TARGET" pkgid --locked -p radio-slate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $pe = [System.IO.File]::ReadAllBytes("$PWD/target/$env:TARGET/debug/shoutkit.exe")
-          $offset = [BitConverter]::ToInt32($pe, 0x3c)
-          if ([BitConverter]::ToUInt32($pe, $offset) -ne 0x4550 -or
-              [BitConverter]::ToUInt16($pe, $offset + 4) -ne 0xaa64) {
-            throw 'Expected an ARM64 PE executable'
-          }
+          $version = ($pkgid -split '@')[-1]
+          ./packaging/native/windows.ps1 -Binary "target/$env:TARGET/release/shoutkit.exe" `
+            -Version $version -Destination dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shoutkit-windows-arm64
+          path: dist/*
+          if-no-files-found: error

@@ -7,7 +7,10 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   build:
@@ -67,13 +70,51 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  native-arm64:
+    uses: ./.github/workflows/native-arm64.yml
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, native-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the release ref with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a commit already merged into main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - name: Download Linux release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: radio-slate-release-artifacts
+          path: dist
+      - name: Download native ARM64 assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shoutkit-*-arm64
+          path: dist
+          merge-multiple: true
+      - name: Verify release checksums
+        working-directory: dist
+        run: |
+          sha256sum --check SHA256SUMS
+          for platform in macos windows; do
+            file="shoutkit-$GITHUB_REF_NAME-$platform-arm64.zip"
+            test -f "$file"
+            sha256sum --check "$file.sha256"
+          done
       - name: Publish GitHub release assets
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "Automated release for $GITHUB_REF_NAME."
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
+              --notes "Automated release for $GITHUB_REF_NAME. The macOS ARM64 app is not Developer ID signed or notarized; the Windows ARM64 executable is not Authenticode signed. Install mpv or ffplay separately."
           fi

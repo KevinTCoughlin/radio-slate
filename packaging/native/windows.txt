@@ -1,0 +1,13 @@
+ShoutKit for Windows 11 on ARM64
+
+This is a portable ZIP, not an installer. The executable is not Authenticode
+signed. Keep Windows security protections enabled. If your system or policy
+rejects the app, do not bypass the protection; use the source build instead.
+
+Verify the published .sha256 file, then extract the entire ZIP and open
+ShoutKit/shoutkit.exe. Direct3D 11 is required. The app starts silent.
+Playback requires a trusted mpv.exe (recommended) or ffplay.exe on your user
+PATH. Neither is included. Search and playlist resolution use Windows curl.
+Close the window normally to stop playback.
+
+Source and runtime setup: https://github.com/KevinTCoughlin/radio-slate

@@ -88,6 +88,25 @@ tar -xzf shoutkit-linux-x86_64.tar.gz
 bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ```
 
+### Install a native ARM64 release bundle
+
+When a [release](https://github.com/KevinTCoughlin/radio-slate/releases) includes
+native bundles, download the ZIP and its matching `.sha256` file. For a given
+release `vX.Y.Z`:
+
+- **macOS 15+ on Apple silicon:** `shoutkit-vX.Y.Z-macos-arm64.zip`. Verify it
+  with `shasum -a 256 -c shoutkit-vX.Y.Z-macos-arm64.zip.sha256`, extract, and
+  open `ShoutKit.app`. The bundle is not Developer ID signed or notarized.
+- **Windows 11 ARM64:** `shoutkit-vX.Y.Z-windows-arm64.zip`. Compare
+  `(Get-FileHash .\shoutkit-vX.Y.Z-windows-arm64.zip -Algorithm SHA256).Hash`
+  with the first field in the `.sha256` file, extract the ZIP, and open
+  `ShoutKit\shoutkit.exe`. The executable is not Authenticode signed.
+
+These are portable archives, not installers. Neither includes mpv or ffplay;
+see the [runtime setup above](#build-from-source-on-apple-silicon-or-windows-arm64).
+Keep OS security protections enabled. If the system or local policy rejects
+an unsigned build, use the source build instead.
+
 ### Listen
 
 - **Discover** starts silent with eight featured stations. Click a station to

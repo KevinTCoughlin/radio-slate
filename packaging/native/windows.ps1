@@ -1,0 +1,54 @@
+param(
+    [Parameter(Mandatory)][string]$Binary,
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$Destination
+)
+$ErrorActionPreference = 'Stop'
+
+if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+    throw 'Expected a Cargo package version'
+}
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$Version") {
+    throw "Release tag must match Cargo version v$Version"
+}
+
+$Binary = (Resolve-Path -LiteralPath $Binary).Path
+$pe = [System.IO.File]::ReadAllBytes($Binary)
+if ($pe.Length -lt 64 -or [BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d) {
+    throw 'Expected a Windows PE executable'
+}
+$offset = [BitConverter]::ToInt32($pe, 0x3c)
+if ($offset -lt 0 -or $offset -gt $pe.Length - 6 -or
+    [BitConverter]::ToUInt32($pe, $offset) -ne 0x4550 -or
+    [BitConverter]::ToUInt16($pe, $offset + 4) -ne 0xaa64) {
+    throw 'Expected an ARM64 PE executable'
+}
+
+$Destination = (New-Item -Path $Destination -ItemType Directory -Force).FullName
+$filename = "shoutkit-v$Version-windows-arm64.zip"
+$archive = Join-Path $Destination $filename
+$stage = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
+$root = Join-Path $stage 'ShoutKit'
+try {
+    New-Item -Path $root -ItemType Directory -Force | Out-Null
+    Copy-Item -LiteralPath $Binary -Destination (Join-Path $root 'shoutkit.exe')
+    Copy-Item -LiteralPath LICENSE,assets/LICENSE-LUCIDE,assets/LICENSE-APACHE -Destination $root
+    Copy-Item -LiteralPath packaging/native/windows.txt -Destination (Join-Path $root 'START-HERE.txt')
+    Compress-Archive -LiteralPath $root -DestinationPath $archive -Force
+
+    Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $stage 'check')
+    $extracted = Join-Path $stage 'check/ShoutKit'
+    foreach ($file in @('shoutkit.exe', 'LICENSE', 'LICENSE-LUCIDE', 'LICENSE-APACHE', 'START-HERE.txt')) {
+        if ((Get-FileHash -LiteralPath (Join-Path $root $file)).Hash -ne
+            (Get-FileHash -LiteralPath (Join-Path $extracted $file)).Hash) {
+            throw "Archive did not preserve $file"
+        }
+    }
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$archive.sha256", "$digest  $filename`n", [Text.Encoding]::ASCII)
+}
+finally {
+    if (Test-Path -LiteralPath $stage) {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+}
