@@ -34,7 +34,9 @@ jobs:
           dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
           dnf clean all
           rustc --version
-          bash packaging/fedora/build-rpm.sh dist
+          # The container user differs from the owner of the mounted checkout.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            bash packaging/fedora/build-rpm.sh dist
           rpm -qpl dist/*.rpm
           rpm -qpR dist/*.rpm
 
