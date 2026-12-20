@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the packaged launcher in a private X display with no audio or network.
 set -euo pipefail
-archive=${1:?provide a ShoutKit archive built by package-shoutkit.sh}
+input=${1:?provide a ShoutKit archive or --installed for an installed RPM}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
@@ -23,13 +23,21 @@ echo $$ > "$HOME/search-child"
 exec sleep 60
 DIRECTORY
 chmod +x "$work/fakes/mpv" "$work/fakes/curl"
-tar -xzf "$archive" -C "$work"
-bash "$work/shoutkit/scripts/install-shoutkit.sh" --prebuilt
-desktop-file-validate "$XDG_DATA_HOME/applications/shoutkit.desktop"
-test -s "$XDG_DATA_HOME/icons/hicolor/scalable/apps/shoutkit.svg"
-cmp "$HOME/.local/bin/shoutkit" "$work/shoutkit/bin/shoutkit"
-timeout 45s xvfb-run -a dbus-run-session -- bash -eu <<'SESSION'
-"$HOME/.local/bin/shoutkit" &
+if [[ "$input" == --installed ]]; then
+  binary=/usr/bin/shoutkit
+  data=/usr/share
+  grep -Fx "Exec=$binary" "$data/applications/shoutkit.desktop"
+else
+  tar -xzf "$input" -C "$work"
+  bash "$work/shoutkit/scripts/install-shoutkit.sh" --prebuilt
+  binary="$HOME/.local/bin/shoutkit"
+  data="$XDG_DATA_HOME"
+  cmp "$binary" "$work/shoutkit/bin/shoutkit"
+fi
+desktop-file-validate "$data/applications/shoutkit.desktop"
+test -s "$data/icons/hicolor/scalable/apps/shoutkit.svg"
+timeout 45s xvfb-run -a dbus-run-session -- bash -eu -s -- "$binary" <<'SESSION'
+"$1" &
 app=$!
 cleanup() {
   kill "$app" 2>/dev/null || true
