@@ -21,7 +21,9 @@ from different processes. Add a custom station before launch with
 ## Verify changes
 
 Run `just verify` for formatting, shell lint, Clippy and the full feature suite.
-Use the following commands to cover the default feature set and dependency policy too.
+See [Playback parity](docs/playback-parity.md) for playback ownership, recovery
+rules and focused offline checks. Use the following commands to cover the
+default feature set and dependency policy too.
 
 ```sh
 cargo fmt --all --check
