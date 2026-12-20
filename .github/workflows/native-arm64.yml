@@ -42,7 +42,9 @@ jobs:
       - name: Verify architecture and package the release executable
         run: |
           pkgid=$(cargo "+1.100.1-$TARGET" pkgid --locked -p radio-slate)
-          bash packaging/native/macos.sh "target/$TARGET/release/shoutkit" "${pkgid##*@}" dist
+          # Cargo prints either path#version or path#name@version.
+          version=${pkgid##*#}
+          bash packaging/native/macos.sh "target/$TARGET/release/shoutkit" "${version##*@}" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shoutkit-macos-arm64
@@ -83,7 +85,8 @@ jobs:
         run: |
           $pkgid = cargo "+1.100.1-$env:TARGET" pkgid --locked -p radio-slate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = ($pkgid -split '@')[-1]
+          # Cargo prints either path#version or path#name@version.
+          $version = ($pkgid -split '[#@]')[-1]
           ./packaging/native/windows.ps1 -Binary "target/$env:TARGET/release/shoutkit.exe" `
             -Version $version -Destination dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

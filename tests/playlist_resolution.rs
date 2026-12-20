@@ -372,20 +372,30 @@ fn gives_up_once_the_deadline_has_passed_even_if_the_source_does_not() {
 
 #[test]
 fn entries_found_before_the_deadline_are_kept() {
-    let nested = "https://a.example/slow.pls";
-    let network = FakeNetwork::slow(
-        [route(
-            TOP,
-            body(&format!("https://a.example/s.mp3\n{nested}"), TOP),
-        )],
-        Duration::from_millis(150),
-    );
-    let source: Arc<dyn PlaylistSource> = network.clone();
-    let resolver = PlaylistResolver::new(source).with_timeout(Duration::from_millis(250));
+    #[derive(Default)]
+    struct SlowChild(AtomicBool);
+
+    impl PlaylistSource for SlowChild {
+        fn fetch(&self, url: &Url, timeout: Duration) -> PlaylistResponse {
+            if url.as_str() == TOP {
+                // Give the first entry the full budget even on busy runners.
+                body("https://a.example/s.mp3\nhttps://a.example/slow.pls", TOP)
+            } else {
+                self.0.store(true, Ordering::Relaxed);
+                // Make only the nested response arrive after the deadline.
+                std::thread::sleep(timeout + Duration::from_millis(10));
+                body("https://a.example/too-late.mp3", url.as_str())
+            }
+        }
+    }
+
+    let source = Arc::new(SlowChild::default());
+    let resolver = PlaylistResolver::new(source.clone()).with_timeout(Duration::from_secs(1));
     assert_eq!(
         resolver.resolve_url(TOP, &AtomicBool::new(false)),
         streams(&["https://a.example/s.mp3"])
     );
+    assert!(source.0.load(Ordering::Relaxed));
 }
 
 #[test]
