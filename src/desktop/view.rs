@@ -41,9 +41,18 @@ fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
 impl Desktop {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.control {
+        let modifiers = event.keystroke.modifiers;
+        let shortcut = if cfg!(target_os = "macos") {
+            modifiers.platform
+        } else {
+            modifiers.control
+        };
+        if shortcut {
             match key {
-                "q" | "w" => window.remove_window(),
+                "q" | "w" => {
+                    self.shutdown();
+                    window.remove_window();
+                }
                 "f" => self.input.update(cx, |input, cx| input.focus(window, cx)),
                 _ => {}
             }
@@ -432,18 +441,30 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         column()
             .size_full()
-            .font_family("Adwaita Sans")
+            .when(cfg!(target_os = "linux"), |view| {
+                view.font_family("Adwaita Sans")
+            })
             .bg(rgb(BACK))
             .text_color(rgb(TEXT))
             .text_size(px(16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .when(
-                matches!(
-                    window.window_decorations(),
-                    gpui::Decorations::Client { .. }
-                ),
-                |s| s.child(gpui_component::TitleBar::new().bg(rgb(BACK))),
+                cfg!(target_os = "linux")
+                    && matches!(
+                        window.window_decorations(),
+                        gpui::Decorations::Client { .. }
+                    ),
+                |s| {
+                    s.child(
+                        gpui_component::TitleBar::new()
+                            .bg(rgb(BACK))
+                            .on_close_window(cx.listener(|this, _, window, _| {
+                                this.shutdown();
+                                window.remove_window();
+                            })),
+                    )
+                },
             )
             .child(
                 row()

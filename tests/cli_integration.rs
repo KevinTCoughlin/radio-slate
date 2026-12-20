@@ -30,6 +30,16 @@ fn json_list_output_is_one_valid_document() {
     assert_eq!(payload["stations"].as_array().unwrap().len(), 1);
 }
 
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn tray_mode_is_reported_as_linux_only() {
+    let output = run_cli(&["--tray"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("tray mode is only available on Linux")
+    );
+}
+
 #[test]
 fn json_status_reports_the_service_state() {
     let output = run_cli(&["--status", "--format", "json"]);

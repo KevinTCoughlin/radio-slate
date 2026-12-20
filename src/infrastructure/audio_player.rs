@@ -482,6 +482,62 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for drop_closes_live_child_pipe"]
+    fn playback_child_fixture() {
+        use std::io::Write as _;
+        if std::env::var_os("SHOUTKIT_TEST_PLAYBACK_CHILD").as_deref() != Some("1".as_ref()) {
+            return;
+        }
+        // The process is killed by the parent; the finite timeout bounds it
+        // even if that parent crashes. No network or audio device is used.
+        println!("\n{STARTED_MARKER}");
+        std::io::stdout().flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn drop_closes_live_child_pipe() -> anyhow::Result<()> {
+        use std::{io::BufRead as _, sync::mpsc, time::Duration};
+
+        let player = super::HttpAudioPlayer::new();
+        let mut child = super::background_command(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--nocapture",
+                "--exact",
+                "infrastructure::audio_player::tests::playback_child_fixture",
+            ])
+            .env("SHOUTKIT_TEST_PLAYBACK_CHILD", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let stdout = child.stdout.take();
+        super::recover_lock(&player.active_child).replace(child);
+        let stdout = stdout.ok_or_else(|| anyhow::anyhow!("missing fixture stdout"))?;
+        let (tx, rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut stream = std::io::BufReader::new(stdout);
+            let mut line = String::new();
+            while stream.read_line(&mut line).is_ok_and(|n| n != 0) {
+                if line.trim_end() == STARTED_MARKER {
+                    let _ = tx.send(());
+                }
+                line.clear();
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        rx.recv_timeout(timeout)?;
+        drop(player);
+        assert_eq!(
+            rx.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        reader
+            .join()
+            .map_err(|_| anyhow::anyhow!("fixture reader panicked"))?;
+        Ok(())
+    }
+
+    #[test]
     fn classify_exit_reads_codes_and_run_time() {
         let long = PLAYED_AFTER * 2;
         assert_eq!(classify_exit(code(0), long), PlayerExit::Played);

@@ -59,12 +59,14 @@ ShoutKit does not download or bundle playback executables. Install **mpv**
 
 - On Apple silicon, Homebrew’s `mpv` formula installs the executable in
   `/opt/homebrew/bin`, which ShoutKit also checks when launched from Finder.
-- On Windows, use a trusted Windows build from a distributor you have verified
-  (see the [mpv installation page](https://mpv.io/installation/) or your package
-  manager). Put the absolute path to the directory containing `mpv.exe` or
-  `ffplay.exe` on your user `PATH`, with any DLLs supplied by that distributor
-  beside the player. ShoutKit launches the `.exe` directly, not `mpv.com` or a
-  script. Restart ShoutKit after changing `PATH`.
+- On Windows, choose an ARM64 build from a trusted distributor. For example,
+  the [mpv installation page](https://mpv.io/installation/) lists shinchiro’s
+  Windows builds, which offer `mpv-aarch64-*` archives (not `mpv-dev-*`). Verify
+  the download with your distributor or package manager. Put the absolute path
+  to the directory containing `mpv.exe` or `ffplay.exe` on your user `PATH`,
+  with any DLLs supplied by that distributor beside the player. ShoutKit launches
+  the `.exe` directly, not `mpv.com` or a script. Restart ShoutKit after changing
+  `PATH`.
 
 Search and playlist resolution use the OS-provided `curl` on macOS and
 Windows 11. Do not disable system trust or download protections to run ShoutKit
@@ -99,7 +101,8 @@ bash shoutkit/scripts/install-shoutkit.sh --prebuilt
   Library filtering stays local.
 - **Controls** include Space for play or stop, Left and Right for the
   previous and next visible stations, Ctrl+F for search, Escape to leave
-  the field and Ctrl+Q to quit. Use the system mixer for volume.
+  the field and Ctrl+Q to quit (use Command instead of Ctrl on macOS). Use
+  the system mixer for volume.
 - On Linux, desktop and tray share the same MPRIS name. Run one at a time for media
   keys. Closing the desktop stops playback.
 

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod directory;
 mod player;
 mod view;
@@ -339,12 +341,16 @@ fn main() -> Result<()> {
             Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(960.), px(666.)), cx);
+            #[cfg(target_os = "linux")]
+            let chrome = gpui_component::TitleBar::window_options();
+            #[cfg(not(target_os = "linux"))]
+            let chrome = WindowOptions::default();
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(720.), px(510.))),
                     app_id: Some("shoutkit".into()),
-                    ..gpui_component::TitleBar::window_options()
+                    ..chrome
                 },
                 move |window, cx| {
                     window.set_window_title("ShoutKit");
