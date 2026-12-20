@@ -1,0 +1,72 @@
+name: Fedora RPM validation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/fedora-rpm.yml
+      - packaging/fedora/**
+      - scripts/smoke-desktop.sh
+      - src/**
+      - assets/**
+      - Cargo.toml
+      - Cargo.lock
+      - LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:44@sha256:01ec3de10b3d03adb199b98ddaff22fc8356e080271863c7d49fe6d73f7fcaf2
+    timeout-minutes: 40
+    steps:
+      - name: Install packaging tools
+        run: dnf -y --setopt=install_weak_deps=False install git-core tar gzip rpm-build findutils
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the RPM from source
+        run: |
+          dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
+          dnf clean all
+          rustc --version
+          bash packaging/fedora/build-rpm.sh dist
+          rpm -qpl dist/*.rpm
+          rpm -qpR dist/*.rpm
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shoutkit-fedora-44-x86_64-rpm
+          path: dist/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:44@sha256:01ec3de10b3d03adb199b98ddaff22fc8356e080271863c7d49fe6d73f7fcaf2
+    timeout-minutes: 15
+    steps:
+      - name: Install checkout tools
+        run: dnf -y --setopt=install_weak_deps=False install git-core
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shoutkit-fedora-44-x86_64-rpm
+          path: dist
+
+      - name: Install and smoke-test the RPM in a clean Fedora container
+        run: |
+          dnf -y install ./dist/*.rpm desktop-file-utils dbus-daemon xorg-x11-server-Xvfb \
+            xorg-x11-xauth xdotool dejavu-sans-fonts shadow-utils
+          rpm -V shoutkit
+          useradd --create-home smoke
+          runuser -u smoke -- bash scripts/smoke-desktop.sh --installed

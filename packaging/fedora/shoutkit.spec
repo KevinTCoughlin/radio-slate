@@ -24,6 +24,9 @@ Requires:       mpv
 Requires:       vulkan-loader%{?_isa}
 Requires:       hicolor-icon-theme
 Recommends:     mesa-vulkan-drivers%{?_isa}
+# The Wayland backend loads these dynamically; X11 does not need them.
+Recommends:     libwayland-client%{?_isa}
+Recommends:     libwayland-cursor%{?_isa}
 
 %description
 ShoutKit is the GPUI desktop player for Radio Slate. It can discover, save,
