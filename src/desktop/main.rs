@@ -33,6 +33,11 @@ enum Tab {
     Library,
 }
 
+enum DirectorySearch {
+    Reading(directory::Search),
+    Parsing { _task: Task<()> },
+}
+
 struct Desktop {
     player: Player<HttpAudioPlayer>,
     state: PlaybackState,
@@ -45,7 +50,7 @@ struct Desktop {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     input: Entity<InputState>,
-    search: Option<Task<()>>,
+    search: Option<DirectorySearch>,
     showing_results: bool,
     message: Option<String>,
     artwork: Arc<Image>,
@@ -84,9 +89,11 @@ impl Desktop {
                 if this
                     .update(cx, |this, cx| {
                         if let Some(signal) = signals.received() {
+                            this.search = None;
                             let _ = this.player.stop();
                             std::process::exit(exit_status(signal));
                         }
+                        this.poll_search(cx);
                         if let Some(error) = this.player.poll() {
                             this.message = Some(error.to_string());
                             cx.notify();
@@ -106,6 +113,7 @@ impl Desktop {
         })
         .detach();
         cx.on_app_quit(|this, _| {
+            this.search = None;
             let _ = this.player.stop();
             async {}
         })
@@ -190,7 +198,7 @@ impl Desktop {
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
-        // Dropping the task discards any stale response after an edit or tab change.
+        // Cancel the old request before updating the rows for the new filter.
         self.search = None;
         self.showing_results = false;
         self.message = None;
@@ -223,26 +231,46 @@ impl Desktop {
         self.showing_results = true;
         self.rows.clear();
         self.message = None;
-        self.search = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { directory::search(&query) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.search = None;
-                match result {
-                    Ok(rows) => this.rows = rows,
-                    Err(_) => {
-                        this.message = Some(
-                            "Radio Browser unavailable. Check your connection and try again."
-                                .into(),
-                        )
-                    }
-                }
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        match directory::Search::start(&query) {
+            Ok(search) => {
+                self.search = Some(DirectorySearch::Reading(search));
                 cx.notify();
-            });
-        }));
+            }
+            Err(error) => self.finish_search(Err(error), cx),
+        }
+    }
+
+    fn poll_search(&mut self, cx: &mut Context<Self>) {
+        let Some(DirectorySearch::Reading(search)) = &mut self.search else {
+            return;
+        };
+        match search.poll() {
+            Ok(None) => {}
+            Ok(Some(bytes)) => {
+                // Keep JSON decoding off the UI thread. Edits also discard this task's result.
+                let task = cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { directory::parse_stations(&bytes) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.finish_search(result, cx));
+                });
+                self.search = Some(DirectorySearch::Parsing { _task: task });
+            }
+            Err(error) => self.finish_search(Err(error), cx),
+        }
+    }
+
+    fn finish_search(&mut self, result: Result<Vec<Station>>, cx: &mut Context<Self>) {
+        self.search = None;
+        match result {
+            Ok(rows) => self.rows = rows,
+            Err(_) => {
+                self.message =
+                    Some("Radio Browser unavailable. Check your connection and try again.".into());
+            }
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
