@@ -303,7 +303,7 @@ fn find_line_end(bytes: &[u8], from: usize) -> Option<usize> {
 }
 
 /// Line ranges after a leading byte order mark, split at CRLF, CR or LF.
-fn lines(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let bytes = text.as_bytes();
     let mut start = Some(skip_bom(text));
     std::iter::from_fn(move || {

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
+use super::playlist::parsers::lines as playlist_line_ranges;
 use super::redact::redact_url;
 use super::station_entries::{SkippedEntry, quoted, station_from_json};
 use crate::domain::{Station, station_name_from_url};
@@ -59,7 +60,8 @@ fn read_pls(content: &str) -> ImportReport {
     let mut files: HashMap<u32, String> = HashMap::new();
     let mut titles: HashMap<u32, String> = HashMap::new();
 
-    for line in strip_bom(content).lines() {
+    for (start, end) in playlist_line_ranges(content) {
+        let line = &content[start..end];
         // Keys are case-insensitive and may have spaces around '='.
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -113,8 +115,8 @@ fn read_m3u(content: &str) -> ImportReport {
     let mut report = ImportReport::default();
     let mut pending_name: Option<String> = None;
 
-    for (index, line) in strip_bom(content).lines().enumerate() {
-        let line = line.trim();
+    for (index, (start, end)) in playlist_line_ranges(content).enumerate() {
+        let line = content[start..end].trim();
         if line.is_empty() || line == "#EXTM3U" {
             continue;
         }
@@ -436,6 +438,14 @@ mod tests {
     // ── PLS ──────────────────────────────────────────────────────────────────
 
     #[test]
+    fn parse_pls_accepts_cr_only_line_endings() {
+        let pls = "\u{feff}[playlist]\rFile1=http://a.test/live\rTitle1=First\rFile2=http://b.test/live\rTitle2=Second";
+        let stations = parse_pls(pls).unwrap();
+        let names: Vec<_> = stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["First", "Second"]);
+    }
+
+    #[test]
     fn parse_pls_extracts_stations() {
         let pls = "\
 [playlist]
@@ -511,6 +521,17 @@ Version=2
     }
 
     // ── M3U ──────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn read_m3u_counts_mixed_line_endings_once() {
+        let m3u =
+            "#EXTM3U\r#EXTINF:-1,First\rhttp://a.test/live\r\n\nnot-a-url\rhttp://b.test/second";
+        let report = read_m3u(m3u);
+        let names: Vec<_> = report.stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["First", "second"]);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].entry, r#"line 5 "not-a-url""#);
+    }
 
     #[test]
     fn parse_m3u_names_stations_without_a_path() {
