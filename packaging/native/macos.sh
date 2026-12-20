@@ -6,13 +6,20 @@ version=${2:?provide the Cargo package version}
 dest=${3:?provide the destination directory}
 
 # This version is used in both filenames and XML. Use the numeric core in the plist.
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+version_pattern='^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?([+][0-9A-Za-z.-]+)?$'
+if [[ $version == *[!0-9A-Za-z.+-]* ]] || ! grep -Eq "$version_pattern" <<< "$version"; then
+    echo "Expected a Cargo package version" >&2
+    exit 1
+fi
 core=${version%%[+-]*}
 if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME:-} != "v$version" ]]; then
     echo "Release tag must match Cargo version v$version" >&2
     exit 1
 fi
-[[ $(lipo -archs "$binary") == arm64 ]]
+if [[ $(lipo -archs "$binary") != arm64 ]]; then
+    echo "Expected an ARM64 Mach-O executable" >&2
+    exit 1
+fi
 
 mkdir -p "$dest"
 dest=$(cd "$dest" && pwd)

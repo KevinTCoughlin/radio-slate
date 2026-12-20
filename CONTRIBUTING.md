@@ -61,6 +61,24 @@ switch during connection, save a search result and reopen the app. Confirm
 the bookmark survived, playback stayed stopped at launch, and closing during
 playback stopped audio. Check media keys with the tray closed.
 
+## Native ARM64 validation
+
+The [Native ARM64 workflow](.github/workflows/native-arm64.yml) uses Apple
+silicon and Windows 11 ARM64 runners. It runs release-profile tests, opens a
+GPUI window with a fake `mpv`, and checks that closing the window stops the
+child. This does not test real decoding, speakers, or live stations.
+
+To repeat the offline window test in a native graphical session, set
+`SHOUTKIT_NATIVE_SMOKE=1` and run
+`cargo test --locked --release --features desktop --test native-desktop-smoke`.
+The fixture uses a temporary directory and does not edit your library.
+
+The resulting workflow artifacts contain the versioned ZIPs and individual
+`.sha256` files; they are not published releases. Release publication requires
+both native jobs and the Linux build to pass for a tag on `main` history. Use a
+`v<version>` tag matching `Cargo.toml` only after review and merge. Manual
+workflow dispatch only rehearses the release.
+
 ## Troubleshooting and removal
 
 - If linking fails on `xkbcommon-x11`, install the X11 development package
