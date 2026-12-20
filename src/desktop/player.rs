@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn starts_silent_and_switches_even_between_equal_names() -> anyhow::Result<()> {
-        let mut stations = crate::directory::featured()?;
+        let mut stations = super::super::directory::featured()?;
         stations[1].id = stations[0].id.clone();
         stations[1].name = stations[0].name.clone();
         let mut player = Player::<Starting>::new(stations[0].clone());

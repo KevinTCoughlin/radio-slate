@@ -26,6 +26,12 @@ name = "shoutkit"
 path = "src/desktop/main.rs"
 required-features = ["desktop"]
 
+[[test]]
+name = "native-desktop-smoke"
+path = "src/desktop/native_smoke.rs"
+harness = false
+required-features = ["desktop"]
+
 [features]
 desktop = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets"]
 

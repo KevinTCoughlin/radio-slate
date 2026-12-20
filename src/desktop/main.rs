@@ -38,7 +38,7 @@ enum DirectorySearch {
     Parsing { _task: Task<()> },
 }
 
-struct Desktop {
+pub(crate) struct Desktop {
     player: Player<HttpAudioPlayer>,
     state: PlaybackState,
     #[cfg(target_os = "linux")]
@@ -191,7 +191,7 @@ impl Desktop {
         self.sync(cx);
     }
 
-    fn tune(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn tune(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(station) = self.rows.get(index) else {
             return;
         };
@@ -202,6 +202,15 @@ impl Desktop {
             .map(|e| e.to_string());
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         self.sync(cx);
+    }
+
+    #[cfg(all(test, any(target_os = "macos", windows)))]
+    #[allow(
+        dead_code,
+        reason = "only used by the separate native-desktop-smoke harness"
+    )]
+    pub(crate) fn playing(&self) -> bool {
+        matches!(self.state, PlaybackState::Playing(_))
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -327,13 +336,26 @@ fn change_library(path: &std::path::Path, station: Station, save: bool) -> Resul
     Ok(repo.list())
 }
 
+#[allow(
+    dead_code,
+    reason = "the native-desktop-smoke harness supplies its own entry point"
+)]
 fn main() -> Result<()> {
     let path = JsonStationRepository::default_path()?;
     let repo = JsonStationRepository::open(&path)?;
     if let Some(warning) = repo.skipped_warning() {
         eprintln!("{warning}");
     }
-    let featured = directory::featured()?;
+    run(path, repo.list(), directory::featured()?, |_, _, _| {});
+    Ok(())
+}
+
+pub(crate) fn run(
+    path: PathBuf,
+    library: Vec<Station>,
+    featured: Vec<Station>,
+    on_open: impl FnOnce(Entity<Desktop>, &mut Window, &mut App) + 'static,
+) {
     gpui_platform::application()
         .with_assets(view::Icons)
         .run(move |cx: &mut App| {
@@ -354,13 +376,13 @@ fn main() -> Result<()> {
                 },
                 move |window, cx| {
                     window.set_window_title("ShoutKit");
-                    let desktop =
-                        cx.new(|cx| Desktop::new(path, repo.list(), featured, window, cx));
+                    let desktop = cx.new(|cx| Desktop::new(path, library, featured, window, cx));
                     let closing = desktop.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         let _ = closing.update(cx, |this, _| this.shutdown());
                         true
                     });
+                    on_open(desktop.clone(), window, cx);
                     cx.new(|cx| Root::new(desktop, window, cx))
                 },
             );
@@ -373,7 +395,6 @@ fn main() -> Result<()> {
             .detach();
             cx.activate(true);
         });
-    Ok(())
 }
 
 #[cfg(test)]

@@ -35,6 +35,10 @@ jobs:
           rustc "+1.100.1-$TARGET" -vV | grep -Fx "host: $TARGET"
       - name: Compile release binaries and run tests natively
         run: cargo "+1.100.1-$TARGET" test --locked --release --all-features --target "$TARGET"
+      - name: Smoke-test the native window and playback cleanup offline
+        env:
+          SHOUTKIT_NATIVE_SMOKE: "1"
+        run: cargo "+1.100.1-$TARGET" test --locked --release --features desktop --target "$TARGET" --test native-desktop-smoke
       - name: Verify architecture and package the release executable
         run: |
           pkgid=$(cargo "+1.100.1-$TARGET" pkgid --locked -p radio-slate)
@@ -71,6 +75,10 @@ jobs:
           }
       - name: Compile release binaries and run tests natively
         run: cargo "+1.100.1-$env:TARGET" test --locked --release --all-features --target $env:TARGET
+      - name: Smoke-test the native window and playback cleanup offline
+        env:
+          SHOUTKIT_NATIVE_SMOKE: "1"
+        run: cargo "+1.100.1-$env:TARGET" test --locked --release --features desktop --target $env:TARGET --test native-desktop-smoke
       - name: Verify architecture and package the release executable
         run: |
           $pkgid = cargo "+1.100.1-$env:TARGET" pkgid --locked -p radio-slate
