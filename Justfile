@@ -24,6 +24,12 @@ verify-release:
 run:
     cargo run -- --play
 
+desktop:
+    cargo run --locked --features desktop --bin shoutkit
+
+install-desktop:
+    bash scripts/install-shoutkit.sh
+
 list:
     cargo run -- --list --format json
 
@@ -47,3 +53,16 @@ container-run:
 
 clean:
     cargo clean
+
+# Match CI, including the optional desktop binary.
+verify:
+    cargo fmt --all --check
+    shellcheck scripts/*.sh
+    cargo clippy --locked --all-targets --all-features -- -D warnings
+    cargo test --locked --all-features
+
+# Run without a desktop session, an audio device or a live station.
+smoke-desktop:
+    cargo build --locked --features desktop --bin shoutkit --target-dir target
+    bash scripts/package-shoutkit.sh target/debug/shoutkit target/shoutkit-smoke.tar.gz
+    bash scripts/smoke-desktop.sh target/shoutkit-smoke.tar.gz

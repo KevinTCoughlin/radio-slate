@@ -1,18 +1,25 @@
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.100-bookworm AS development
 
 RUN rustup toolchain install 1.100.1 --profile minimal \
-    && rustup default 1.100.1
+    && rustup default 1.100.1 \
+    && rustup component add rustfmt clippy
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libgtk-3-dev \
-        libappindicator3-dev \
+        libayatana-appindicator3-dev \
+        libfontconfig-dev \
+        libxkbcommon-x11-dev \
+        desktop-file-utils dbus-daemon mesa-vulkan-drivers xauth xdotool xvfb shellcheck \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
+
+FROM development AS builder
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY assets ./assets
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
@@ -22,7 +29,7 @@ RUN apt-get update \
         ca-certificates \
         curl \
         ffmpeg \
-        libappindicator3-1 \
+        libayatana-appindicator3-1 \
         libgtk-3-0 \
         mpv \
     && useradd --create-home --shell /usr/sbin/nologin radio-slate \

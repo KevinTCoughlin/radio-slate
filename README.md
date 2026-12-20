@@ -1,13 +1,87 @@
 # radio-slate
 
-Fresh local Rust radio player for Linux desktop development.
+Radio Slate is a Linux internet radio player with a CLI, a GTK tray menu and the ShoutKit desktop app.
 
-This project uses a small clean-architecture Rust layout with a CLI-first workflow and a local tray-menu path for quick playback testing on Fedora, Ubuntu, and WSL2.
+![ShoutKit playing Radio Paradise on Fedora](https://raw.githubusercontent.com/KevinTCoughlin/radio-slate/main/docs/assets/shoutkit.png)
+
+## ShoutKit desktop
+
+ShoutKit uses Zed’s GPUI on Wayland or X11. It shares the Radio Slate player
+and station library. The default Cargo commands still target the CLI.
+
+### Build from source
+
+Use Rust 1.100.1 or later and a Linux desktop with a Vulkan driver. Install
+the dependencies for your distribution, then run the installer as your
+regular user.
+
+**Fedora**
+
+```sh
+sudo dnf install git gcc pkgconf-pkg-config gtk3-devel libappindicator-gtk3-devel \
+  libxkbcommon-x11-devel fontconfig-devel curl mpv
+```
+
+**Ubuntu 24.04**
+
+```sh
+sudo apt-get update
+sudo apt-get install git build-essential pkg-config libgtk-3-dev libayatana-appindicator3-dev \
+  libxkbcommon-x11-dev libfontconfig-dev curl mpv
+```
+
+**Install and launch**
+
+```sh
+git clone https://github.com/KevinTCoughlin/radio-slate.git
+cd radio-slate
+bash scripts/install-shoutkit.sh
+~/.local/bin/shoutkit
+```
+
+Choose **ShoutKit** in the applications menu on subsequent launches. The
+installer leaves the CLI and tray launcher in place. For a temporary run
+use `cargo run --locked --features desktop --bin shoutkit`.
+
+### Install a release bundle
+
+For [releases](https://github.com/KevinTCoughlin/radio-slate/releases) with
+a Linux x86-64 ShoutKit bundle, download the archive and `SHA256SUMS` to an
+empty directory. The bundle is built on Ubuntu 24.04. It needs a graphics
+driver, GLib, XCB, xkbcommon with X11 support, curl and mpv or ffplay.
+No Rust toolchain is needed.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf shoutkit-linux-x86_64.tar.gz
+bash shoutkit/scripts/install-shoutkit.sh --prebuilt
+```
+
+### Listen
+
+- **Discover** starts silent with eight featured stations. Click a station to
+  listen. Type to filter locally by name or genre. Enter or Search sends the
+  station name to Radio Browser and returns up to 50 matches. Clear the field
+  to return to the featured list.
+- **Library** shows saved stations. Click a bookmark to add or remove a
+  station in the same `radio-slate/stations.json` used by the CLI. The file
+  lives under `$XDG_CONFIG_HOME` or `~/.config`. Library filtering stays local.
+- **Controls** include Space for play or stop, Left and Right for the
+  previous and next visible stations, Ctrl+F for search, Escape to leave
+  the field and Ctrl+Q to quit. Use the system mixer for volume.
+- Desktop and tray share the same MPRIS name. Run one at a time for media
+  keys. Closing the desktop stops playback.
+
+For troubleshooting, the dev container, CI, releases and removal, see the
+[contributor guide](https://github.com/KevinTCoughlin/radio-slate/blob/main/CONTRIBUTING.md).
+
+## Project layout
 
 - domain: station models and playback rules
 - application: playback orchestration and service behavior
 - infrastructure: repository, playback adapters, MPRIS D-Bus service, desktop notifications
 - ui: CLI and tray entry points
+- desktop: ShoutKit GPUI window and station discovery
 
 ## Development workflow
 
@@ -15,7 +89,8 @@ This project uses a small clean-architecture Rust layout with a CLI-first workfl
 just fmt
 just check
 just test
-just run
+just desktop
+just verify
 just list
 ```
 
@@ -33,7 +108,7 @@ shows station metadata with safe fallback labels, and accepts keyboard/media sho
 - play/pause: `Space`, `P`, `K`, `XF86AudioPlay`, `XF86AudioPause`
 - next station: `N`, `XF86AudioNext`
 
-`SIGTERM`, `SIGINT` and `SIGHUP` stop playback before radio-slate exits, in tray
+`SIGTERM`, `SIGINT` and `SIGHUP` stop playback before radio-slate exits, in ShoutKit, tray
 mode and with `--play`, so `kill`, `pkill` or a closed terminal never leaves mpv
 playing. The exit status is 128 plus the signal number (143 for `SIGTERM`).
 
@@ -199,7 +274,7 @@ cd radio-slate
 bash scripts/install-fedora.sh
 ```
 
-The script installs the Fedora build/runtime prerequisites (`cargo`, `mpv`, `ffmpeg`, GTK/AppIndicator development headers), then installs the binary into `~/.cargo/bin`.
+The script installs the Fedora build/runtime prerequisites (`cargo`, `mpv`, `curl`, GTK/AppIndicator and GPUI development headers), then installs the binary into `~/.cargo/bin`.
 
 ## Ubuntu / WSL install helper
 
@@ -225,7 +300,7 @@ if `cargo` is missing.
 
 ## GitHub Pages site
 
-The repository includes a simple marketing site in `docs/` and an automated Pages deployment workflow in `.github/workflows/pages.yml`.
+The [project site](https://kevintcoughlin.github.io/radio-slate/) is deployed from `docs/` by `.github/workflows/pages.yml`.
 
 ## Containerized build
 
@@ -234,11 +309,11 @@ podman build -t radio-slate .
 podman run --rm -it localhost/radio-slate --list --format json
 ```
 
-The container path is intended for reproducible builds and CLI workflows. Tray/desktop integration still uses the host GTK/AppIndicator session.
+The final container runs the CLI. The development container targets the earlier toolchain stage. Run interactive GPUI or GTK sessions on the host.
 
 ## Default station
 
-The current default test stream is pinned to KEXP:
+The CLI and tray seed a new library with KEXP. ShoutKit opens Discover on Radio Paradise.
 
 ```text
 http://live-mp3-128.kexp.org/kexp128.mp3

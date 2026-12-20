@@ -1,13 +1,13 @@
 [package]
 name = "radio-slate"
+default-run = "radio-slate"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
-description = "Fresh local Rust radio player scaffold for Linux desktop development"
+description = "Internet radio for Linux with a CLI, tray and ShoutKit desktop player"
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/kevintcoughlin/radio-slate"
-homepage = "https://github.com/kevintcoughlin/radio-slate"
 documentation = "https://docs.rs/radio-slate"
 keywords = ["radio", "audio", "linux", "tray"]
 categories = ["command-line-utilities", "multimedia::audio"]
@@ -21,10 +21,22 @@ include = [
     "/src/**",
 ]
 
+[[bin]]
+name = "shoutkit"
+path = "src/desktop/main.rs"
+required-features = ["desktop"]
+
+[features]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets"]
+
 [dependencies]
 anyhow = "1.0"
 clap = { version = "4.0", features = ["derive"] }
 glib = "0.22.10"
+gpui = { version = "0.3", optional = true }
+gpui-component = { version = "1.0", optional = true }
+gpui-kit-assets = { version = "1.0", optional = true }
+gpui_platform = { version = "0.3", features = ["wayland", "x11"], optional = true }
 gtk = { version = "0.18.2", features = ["v3_24"] }
 libappindicator = "0.9"
 serde = { version = "1.0", features = ["derive"] }

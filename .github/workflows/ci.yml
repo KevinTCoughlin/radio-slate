@@ -11,7 +11,11 @@ permissions:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
 
     steps:
       - name: Check out repository
@@ -33,19 +37,30 @@ jobs:
           arguments: --all-features
 
       - name: Install Linux system packages
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libappindicator3-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev pkg-config \
+            libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers fonts-dejavu-core \
+            dbus-daemon desktop-file-utils xauth xdotool xvfb shellcheck
 
       - name: Check formatting
         run: cargo fmt --all --check
 
       - name: Check installer syntax
-        run: bash -n scripts/*.sh
+        run: |
+          for script in scripts/*.sh; do bash -n "$script"; done
+          shellcheck scripts/*.sh
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --locked --all-features
+
+      - name: Install the desktop bundle and exercise playback under Xvfb
+        run: |
+          bash scripts/package-shoutkit.sh target/debug/shoutkit "$RUNNER_TEMP/shoutkit.tar.gz"
+          bash scripts/smoke-desktop.sh "$RUNNER_TEMP/shoutkit.tar.gz"
 
       - name: Validate package
         run: cargo package --locked

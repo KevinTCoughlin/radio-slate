@@ -2,7 +2,8 @@
   "name": "radio-slate",
   "build": {
     "dockerfile": "../Dockerfile",
-    "context": ".."
+    "context": "..",
+    "target": "development"
   },
   "customizations": {
     "vscode": {
