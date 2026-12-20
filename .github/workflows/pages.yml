@@ -3,6 +3,9 @@ name: Deploy Pages
 on:
   push:
     branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +20,8 @@ concurrency:
 
 jobs:
   deploy:
+    env:
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -32,6 +37,23 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs
+          name: ${{ env.PAGES_ARTIFACT }}
+      - name: Wait for the upload to appear in the Actions API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for delay in 0 1 2 4 8 16; do
+            sleep "$delay"
+            if name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT" \
+                --jq '.artifacts[] | select(.expired == false) | .name') &&
+                [[ "$name" == "$PAGES_ARTIFACT" ]]; then
+              exit 0
+            fi
+          done
+          echo "::error::Upload $PAGES_ARTIFACT was not visible to the deployment job"
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
