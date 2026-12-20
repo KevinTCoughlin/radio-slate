@@ -1,5 +1,10 @@
 //! The starter dial works offline. Only an explicit name search contacts Radio Browser.
-use std::{collections::HashSet, process::Command};
+use std::{
+    collections::HashSet,
+    io::{ErrorKind, Read},
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Child, Command, Stdio},
+};
 
 use anyhow::{Result, ensure};
 use radio_slate::domain::Station;
@@ -45,7 +50,7 @@ pub fn featured() -> Result<Vec<Station>> {
     .collect()
 }
 
-fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
+pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
     let entries: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
     let mut seen = HashSet::new();
     Ok(entries
@@ -72,36 +77,121 @@ fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
         .collect())
 }
 
-pub fn search(name: &str) -> Result<Vec<Station>> {
-    let mut endpoint = Url::parse("https://all.api.radio-browser.info/json/stations/search")?;
-    endpoint.query_pairs_mut().extend_pairs([
-        ("name", name),
-        ("hidebroken", "true"),
-        ("order", "clickcount"),
-        ("reverse", "true"),
-        ("limit", "50"),
-    ]);
-    let response = Command::new("curl")
-        .args([
-            "--disable",
-            "--silent",
-            "--fail",
-            "--max-time",
-            "8",
-            "--max-filesize",
-            "1048576",
-            "--user-agent",
-            concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
-        ])
-        .arg(endpoint.as_str())
-        .output()?;
-    ensure!(response.status.success(), "Radio Browser request failed");
-    parse_stations(&response.stdout)
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// Own the process, not just the task waiting for its result.
+pub struct Search {
+    child: Child,
+    stdout: UnixStream,
+    bytes: Vec<u8>,
+}
+
+impl Search {
+    pub fn start(name: &str) -> Result<Self> {
+        let mut endpoint = Url::parse("https://all.api.radio-browser.info/json/stations/search")?;
+        endpoint.query_pairs_mut().extend_pairs([
+            ("name", name),
+            ("hidebroken", "true"),
+            ("order", "clickcount"),
+            ("reverse", "true"),
+            ("limit", "50"),
+        ]);
+        let mut command = Command::new("curl");
+        command
+            .args([
+                "--disable",
+                "--silent",
+                "--fail",
+                "--max-time",
+                "8",
+                "--max-filesize",
+            ])
+            .arg(MAX_RESPONSE_BYTES.to_string())
+            .args([
+                "--user-agent",
+                concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
+            ])
+            .arg(endpoint.as_str());
+        Self::spawn(command)
+    }
+
+    fn spawn(mut command: Command) -> Result<Self> {
+        let (stdout, writer) = UnixStream::pair()?;
+        stdout.set_nonblocking(true)?;
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(OwnedFd::from(writer))
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Self {
+            child,
+            stdout,
+            bytes: Vec::new(),
+        })
+    }
+
+    pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        // Drain without waiting on the child, reading one extra byte to detect overflow.
+        let remaining = MAX_RESPONSE_BYTES + 1 - self.bytes.len();
+        let read = (&mut self.stdout)
+            .take(remaining as u64)
+            .read_to_end(&mut self.bytes);
+        ensure!(
+            self.bytes.len() <= MAX_RESPONSE_BYTES,
+            "Radio Browser response too large"
+        );
+        match read {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let Some(status) = self.child.try_wait()? else {
+            return Ok(None);
+        };
+        ensure!(status.success(), "Radio Browser request failed");
+        Ok(Some(std::mem::take(&mut self.bytes)))
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        // Child::drop neither terminates nor reaps the process. This also runs
+        // when an edit, tab switch or window close discards the search.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
+
+    #[test]
+    fn search_retains_partial_output_until_eof() -> Result<()> {
+        let (stdout, mut writer) = UnixStream::pair()?;
+        stdout.set_nonblocking(true)?;
+        let mut search = Search {
+            child: Command::new("true").spawn()?,
+            stdout,
+            bytes: Vec::new(),
+        };
+        assert!(search.child.wait()?.success());
+
+        writer.write_all(br#"[{"name":"Offline fixture","#)?;
+        assert!(search.poll()?.is_none());
+        writer.write_all(br#""url":"https://example.com/play"}]"#)?;
+        drop(writer);
+
+        let bytes = search
+            .poll()?
+            .ok_or_else(|| anyhow::anyhow!("missing response"))?;
+        let rows = parse_stations(&bytes)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Offline fixture");
+        Ok(())
+    }
 
     #[test]
     fn directory_prefers_resolved_urls_and_skips_bad_and_duplicate_rows() -> Result<()> {
