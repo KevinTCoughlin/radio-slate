@@ -6,7 +6,7 @@ use std::{
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_STATION_URL: &str = "http://live-mp3-128.kexp.org/kexp128.mp3";
+pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
 const APP_DIR: &str = "radio-slate";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

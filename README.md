@@ -388,7 +388,7 @@ The final container runs the CLI. The development container targets the earlier 
 The CLI and tray seed a new library with KEXP. ShoutKit opens Discover on Radio Paradise.
 
 ```text
-http://live-mp3-128.kexp.org/kexp128.mp3
+https://kexp.streamguys1.com/kexp160.aac
 ```
 
 ## Editor support
