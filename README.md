@@ -138,6 +138,8 @@ an unsigned build, use the source build instead.
   previous and next visible stations, Ctrl+F for search, Escape to leave
   the field and Ctrl+Q to quit (use Command instead of Ctrl on macOS). Use
   the system mixer for volume.
+- With mpv, a stream whose playback position stops advancing for 30 seconds
+  rejoins using the same reconnect budget as a dropped stream.
 - On Linux, desktop and tray share the same MPRIS name. Run one at a time for media
   keys. Closing the desktop stops playback.
 

@@ -12,6 +12,8 @@ use crate::infrastructure::playlist::{
 };
 use crate::infrastructure::{AudioPlayback, OutputSink, PlayerExit};
 
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How often a station is reconnected after its stream fails, per play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconnectPolicy {
@@ -345,11 +347,21 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             Phase::Running => {
                 if !self.player.is_active() {
                     let exit = self.player.last_exit();
-                    self.on_exit(exit, now);
+                    self.on_exit(exit, now, self.player.last_playback_progress());
                 } else {
                     let started = self.player.playback_started();
                     if started == Some(true) {
                         session.playing_since.get_or_insert(now);
+                        if let Some(progress) = self.player.last_playback_progress()
+                            && now.saturating_duration_since(progress) >= STALL_TIMEOUT
+                        {
+                            match self.player.stop_playback() {
+                                Ok(()) => {
+                                    self.on_exit(Some(PlayerExit::Played), now, Some(progress))
+                                }
+                                Err(error) => self.finish(Some(error)),
+                            }
+                        }
                     } else if started == Some(false)
                         && session.handed_off.is_some_and(|at| {
                             now.duration_since(at) >= self.reconnect.start_timeout
@@ -357,7 +369,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                     {
                         // Give up as on a stream the player could not open.
                         match self.player.stop_playback() {
-                            Ok(()) => self.on_exit(Some(PlayerExit::Failed), now),
+                            Ok(()) => self.on_exit(Some(PlayerExit::Failed), now, None),
                             Err(error) => self.finish(Some(error)),
                         }
                     }
@@ -393,8 +405,8 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.start_or_stop();
     }
 
-    /// The player exited on its own.
-    fn on_exit(&mut self, exit: Option<PlayerExit>, now: Instant) {
+    /// Handle a player exit or an attempt that reached a timeout.
+    fn on_exit(&mut self, exit: Option<PlayerExit>, now: Instant, last_progress: Option<Instant>) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -404,13 +416,16 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                 session.candidates.mark_played();
                 // Connection time is not playback time. If a start-capable
                 // player exited before we saw it play, do not refill the budget.
-                let since = if self.player.playback_started().is_none() {
-                    session.handed_off
-                } else {
+                let since = if last_progress.is_some() || self.player.playback_started().is_some() {
                     session.playing_since
+                } else {
+                    session.handed_off
                 };
-                let stable =
-                    since.is_some_and(|at| now.duration_since(at) >= self.reconnect.stable_after);
+                // Position reports keep time spent stalled out of the retry budget.
+                let played_until = last_progress.unwrap_or(now);
+                let stable = since.is_some_and(|at| {
+                    played_until.saturating_duration_since(at) >= self.reconnect.stable_after
+                });
                 if stable {
                     session.reconnects_used = 0;
                 }
@@ -523,7 +538,7 @@ mod tests {
     use crate::infrastructure::{AudioPlayback, BufferedSink, PlayerExit};
     use std::cell::Cell;
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[derive(Default)]
     struct StubRepo {
@@ -733,17 +748,23 @@ mod tests {
         reports_start: bool,
         started: Cell<bool>,
         exited: Cell<bool>,
+        stopped: Cell<bool>,
+        progress: Cell<Option<Instant>>,
     }
 
     impl AudioPlayback for ObservedPlayer {
         fn play_station(&self, _: &Station) -> Result<(), PlaybackError> {
             self.started.set(false);
             self.exited.set(false);
+            self.stopped.set(false);
+            self.progress.set(None);
             Ok(())
         }
 
         fn stop_playback(&self) -> Result<(), PlaybackError> {
             self.exited.set(true);
+            self.stopped.set(true);
+            self.progress.set(None);
             Ok(())
         }
 
@@ -752,11 +773,63 @@ mod tests {
         }
 
         fn playback_started(&self) -> Option<bool> {
-            self.reports_start.then(|| self.started.get())
+            (self.reports_start && !self.stopped.get()).then(|| self.started.get())
+        }
+
+        fn last_playback_progress(&self) -> Option<Instant> {
+            self.progress.get()
         }
 
         fn last_exit(&self) -> Option<PlayerExit> {
             Some(PlayerExit::Played)
+        }
+    }
+
+    #[test]
+    fn stalled_stream_rejoins_and_short_attempts_exhaust_the_budget() {
+        let station = Station::new("Echo", "https://example.test/stream.mp3", "news").unwrap();
+        let repo = StubRepo {
+            stations: vec![station.clone()],
+        };
+        let player = ObservedPlayer {
+            reports_start: true,
+            ..ObservedPlayer::default()
+        };
+        let mut service =
+            PlaybackService::new(repo, player).with_reconnect_policy(ReconnectPolicy {
+                max_reconnects: 1,
+                base_delay: Duration::ZERO,
+                ..ReconnectPolicy::default()
+            });
+        let selection = service.select_station(&station.id).unwrap();
+        let playing = PlaybackState::Playing(selection.clone());
+        service.play_selected().unwrap();
+
+        for retry in [true, false] {
+            let handed_off = service.session.as_ref().unwrap().handed_off.unwrap();
+            let start = handed_off + Duration::from_secs(29);
+            service.player.started.set(true);
+            service.player.progress.set(Some(start));
+            assert_eq!(service.reconcile_playback_at(start), playing);
+            let progress = start + Duration::from_secs(4);
+            service.player.progress.set(Some(progress));
+            let stalled = progress + super::STALL_TIMEOUT;
+            assert_eq!(
+                service.reconcile_playback_at(stalled - Duration::from_secs(1)),
+                playing
+            );
+            let state = service.reconcile_playback_at(stalled);
+            assert!(service.player.exited.get());
+            if retry {
+                assert_eq!(state, PlaybackState::Buffering(selection.clone()));
+                assert_eq!(service.reconcile_playback_at(stalled), playing);
+            } else {
+                assert_eq!(state, PlaybackState::Stopped);
+                assert!(matches!(
+                    service.take_playback_error(),
+                    Some(PlaybackError::StreamFailed(_))
+                ));
+            }
         }
     }
 
