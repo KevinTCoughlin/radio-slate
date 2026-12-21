@@ -11,7 +11,7 @@ use super::station_entries::{SkippedEntry, json_entry_label, skipped_lines, stat
 use crate::domain::{Station, StationId, StationRepository};
 
 const DEFAULT_STATION_NAME: &str = "KEXP";
-const DEFAULT_STATION_URL: &str = "http://live-mp3-128.kexp.org/kexp128.mp3";
+const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
 const DEFAULT_STATION_GENRE: &str = "eclectic";
 const STORE_VERSION: u32 = 1;
 
