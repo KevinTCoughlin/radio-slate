@@ -154,7 +154,16 @@ struct PlaybackObservation {
 
 impl PlaybackObservation {
     fn observe(&mut self, line: &[u8], now: Instant) {
-        let line = line.trim_ascii_end();
+        let mut line = line.trim_ascii_end();
+        // Older mpv versions clear or move the terminal cursor even when
+        // their status output is piped.
+        while let Some(rest) = line
+            .strip_prefix(b"\r")
+            .or_else(|| line.strip_prefix(b"\x1b[K"))
+            .or_else(|| line.strip_prefix(b"\x1b[A"))
+        {
+            line = rest;
+        }
         if line == STARTED_MARKER.as_bytes() {
             self.started = true;
         } else if let Some(position) = line
@@ -647,7 +656,10 @@ mod tests {
             observation.observe(format!("{POSITION_PREFIX}{value}\n").as_bytes(), later);
             assert_eq!(observation.last_progress, Some(first), "{value}");
         }
-        observation.observe(format!("{POSITION_PREFIX}1.25\n").as_bytes(), later);
+        observation.observe(
+            format!("\r\x1b[K\x1b[A\r\x1b[K{POSITION_PREFIX}1.25\n").as_bytes(),
+            later,
+        );
         assert_eq!(observation.last_progress, Some(later));
     }
 
