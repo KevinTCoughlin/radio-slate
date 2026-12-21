@@ -1,6 +1,11 @@
 //! Opt-in native test harness; not part of the shipped executable.
 //! Open and draw the real GPUI window, tune a fake mpv, then close the window.
 #[cfg(any(target_os = "macos", windows))]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "harness = false compiles #[cfg(test)] modules without a test runner"
+)]
 #[path = "main.rs"]
 mod app;
 
