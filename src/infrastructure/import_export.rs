@@ -102,8 +102,8 @@ fn read_pls(content: &str) -> ImportReport {
 
 /// Parse an M3U / M3U8 playlist and return the contained stations.
 ///
-/// Extended M3U (`#EXTINF`) metadata is used for the station name when
-/// present.  Plain M3U files (no `#EXTINF` lines) are also supported; the
+/// Extended M3U (`#EXTINF`, matched case-insensitively) metadata is used for
+/// the station name when present. Plain M3U files are also supported; the
 /// station name is derived from the stream URL in that case.
 /// Entries that fail validation are skipped; [`import_from_path`] reports
 /// them.
@@ -117,14 +117,18 @@ fn read_m3u(content: &str) -> ImportReport {
 
     for (index, (start, end)) in playlist_line_ranges(content).enumerate() {
         let line = content[start..end].trim();
-        if line.is_empty() || line == "#EXTM3U" {
+        if line.is_empty() {
             continue;
         }
-        if let Some(info) = line.strip_prefix("#EXTINF:") {
-            // Each #EXTINF describes the next URL only, so an empty title
-            // must not leave the previous entry's title pending.
-            pending_name = extinf_title(info).map(str::to_string);
-        } else if !line.starts_with('#') {
+        if let Some(comment) = line.strip_prefix('#') {
+            if let Some((tag, info)) = comment.split_once(':')
+                && tag.eq_ignore_ascii_case("EXTINF")
+            {
+                // Each #EXTINF describes the next URL only, so an empty title
+                // must not leave the previous entry's title pending.
+                pending_name = extinf_title(info).map(str::to_string);
+            }
+        } else {
             let url = line.to_string();
             let name = pending_name
                 .take()
@@ -561,6 +565,15 @@ Version=2
         let m3u = "#EXTINF:-1,First\n#EXTINF:-1,\nhttp://a.test/x\n";
         let stations = parse_m3u(m3u).unwrap();
         assert_eq!(stations[0].name, "x");
+    }
+
+    #[test]
+    fn parse_m3u_accepts_mixed_case_extinf_tags() {
+        let m3u = "#extm3u\n#ExtInf:-1,First Station\nhttp://a.test/one\n\
+                   #EXTINF:-1,Stale Title\n#extinf:-1,\nhttp://b.test/two\n";
+        let stations = parse_m3u(m3u).unwrap();
+        let names: Vec<_> = stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["First Station", "two"]);
     }
 
     #[test]
