@@ -1,7 +1,6 @@
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, pipe},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -86,6 +85,12 @@ pub trait AudioPlayback {
         None
     }
 
+    /// When the player last reported a change in its playback position.
+    /// `None` until a position was reported, or when the player cannot report it.
+    fn last_playback_progress(&self) -> Option<Instant> {
+        None
+    }
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -98,9 +103,7 @@ pub trait AudioPlayback {
 
 pub struct HttpAudioPlayer {
     active_child: Mutex<Option<Child>>,
-    /// Set once the running player says playback started; `None` for a
-    /// player that cannot say (ffplay).
-    started_flag: Mutex<Option<Arc<AtomicBool>>>,
+    observation: Mutex<Option<SharedObservation>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
 }
@@ -115,7 +118,7 @@ impl Default for HttpAudioPlayer {
     fn default() -> Self {
         Self {
             active_child: Mutex::new(None),
-            started_flag: Mutex::new(None),
+            observation: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
         }
@@ -140,11 +143,39 @@ fn finish_child(mut child: Child) {
 /// `${…}` and backslash escapes, so it has neither.
 const STARTED_MARKER: &str = "radio-slate:playback-started";
 
-/// Longest line of mpv output kept while looking for the marker.
+const POSITION_PREFIX: &str = "radio-slate:position=";
+
+#[derive(Default)]
+struct PlaybackObservation {
+    started: bool,
+    last_position: Option<u64>,
+    last_progress: Option<Instant>,
+}
+
+impl PlaybackObservation {
+    fn observe(&mut self, line: &[u8], now: Instant) {
+        let line = line.trim_ascii_end();
+        if line == STARTED_MARKER.as_bytes() {
+            self.started = true;
+        } else if let Some(position) = line
+            .strip_prefix(POSITION_PREFIX.as_bytes())
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|position| position.is_finite())
+            .map(f64::to_bits)
+            && self.last_position != Some(position)
+        {
+            self.last_position = Some(position);
+            self.last_progress = Some(now);
+        }
+    }
+}
+
+/// Longest line of mpv output kept while looking for playback observations.
 const MAX_OUTPUT_LINE: u64 = 4096;
 
-/// mpv's arguments: quiet, except for [`STARTED_MARKER`] on stdout once
-/// playback starts. `--no-terminal` would silence the marker too, so the
+/// Keep the start marker and position updates in piped output.
+/// `--no-terminal` would silence those too, so the
 /// terminal is kept from input with `--no-input-terminal` instead.
 ///
 /// [`NO_BACK_BUFFER`] keeps mpv from holding on to what it already played.
@@ -153,7 +184,8 @@ fn mpv_args(url: &str) -> Vec<String> {
         "--no-video",
         "--really-quiet",
         "--no-input-terminal",
-        "--msg-level=term-msg=info",
+        "--msg-level=term-msg=info,statusline=status",
+        &format!("--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n"),
         &format!("--term-playing-msg={STARTED_MARKER}"),
         NO_BACK_BUFFER,
         "--volume=70",
@@ -171,9 +203,9 @@ fn mpv_args(url: &str) -> Vec<String> {
 /// forward buffer, which rides out network hiccups, is unchanged.
 const NO_BACK_BUFFER: &str = "--demuxer-max-back-bytes=0";
 
-/// Reads mpv's output until it ends, setting `started` at the marker line.
+/// Reads mpv's output until it ends, recording playback observations.
 /// Reading to the end keeps mpv from blocking on a full pipe.
-fn watch_for_start(output: impl Read, started: &AtomicBool) {
+fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
     loop {
@@ -186,9 +218,7 @@ fn watch_for_start(output: impl Read, started: &AtomicBool) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
-        if line.trim_ascii_end() == STARTED_MARKER.as_bytes() {
-            started.store(true, Ordering::SeqCst);
-        }
+        recover_lock(observation).observe(&line, Instant::now());
     }
 }
 
@@ -228,30 +258,33 @@ fn player_command(name: &str) -> std::io::Result<Command> {
     Ok(background_command(name))
 }
 
-/// Starts mpv, or ffplay without it. Returns the child and, for mpv, the
-/// flag its output sets once playback starts.
-fn spawn_player(url: &str) -> Result<(Child, Option<Arc<AtomicBool>>), PlaybackError> {
+type SharedObservation = Arc<Mutex<PlaybackObservation>>;
+
+/// Starts mpv and observes its playback. Falls back to ffplay on spawn failure.
+fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
     let mpv = player_command("mpv").and_then(|mut command| {
-        command
+        // Older mpv releases put status lines on stderr and the start marker
+        // on stdout. A shared pipe keeps both in order for the reader.
+        let (output, writer) = pipe()?;
+        let child = command
             .args(mpv_args(url))
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stdout(writer.try_clone()?)
+            .stderr(writer)
+            .spawn()?;
+        Ok((child, output))
     });
 
     match mpv {
-        Ok(mut child) => {
-            let started = Arc::new(AtomicBool::new(false));
-            let watched = child.stdout.take().and_then(|stdout| {
-                let flag = Arc::clone(&started);
-                std::thread::Builder::new()
-                    .name("mpv-output".to_string())
-                    .spawn(move || watch_for_start(stdout, &flag))
-                    .ok()
-            });
+        Ok((child, output)) => {
+            let observation = SharedObservation::default();
+            let observed = Arc::clone(&observation);
+            let watched = std::thread::Builder::new()
+                .name("mpv-output".to_string())
+                .spawn(move || watch_playback(output, &observed))
+                .ok();
             // Without its output there is no telling, and so no ceiling.
-            Ok((child, watched.map(|_| started)))
+            Ok((child, watched.map(|_| observation)))
         }
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
@@ -273,16 +306,16 @@ impl AudioPlayback for HttpAudioPlayer {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
         self.stop_playback()?;
 
-        let (child, started) = spawn_player(&station.url)?;
+        let (child, observation) = spawn_player(&station.url)?;
         recover_lock(&self.active_child).replace(child);
-        *recover_lock(&self.started_flag) = started;
+        *recover_lock(&self.observation) = observation;
         recover_lock(&self.started).replace(Instant::now());
         recover_lock(&self.last_exit).take();
         Ok(())
     }
 
     fn stop_playback(&self) -> Result<(), PlaybackError> {
-        recover_lock(&self.started_flag).take();
+        recover_lock(&self.observation).take();
         let child = recover_lock(&self.active_child).take();
         if let Some(child) = child {
             finish_child(child);
@@ -324,9 +357,15 @@ impl AudioPlayback for HttpAudioPlayer {
     }
 
     fn playback_started(&self) -> Option<bool> {
-        recover_lock(&self.started_flag)
+        recover_lock(&self.observation)
             .as_ref()
-            .map(|started| started.load(Ordering::SeqCst))
+            .map(|observation| recover_lock(observation).started)
+    }
+
+    fn last_playback_progress(&self) -> Option<Instant> {
+        recover_lock(&self.observation)
+            .as_ref()
+            .and_then(|observation| recover_lock(observation).last_progress)
     }
 }
 
@@ -341,13 +380,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
-        PLAYED_AFTER, PlayerExit, STARTED_MARKER, classify_exit, mpv_args, watch_for_start,
+        PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit, STARTED_MARKER,
+        classify_exit, mpv_args, recover_lock, watch_playback,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
     #[cfg(target_os = "linux")]
+    use std::{fs, process::Command};
     use std::{
-        fs,
-        process::Command,
+        sync::Mutex,
         time::{Duration, Instant},
     };
 
@@ -555,14 +594,15 @@ mod tests {
     }
 
     #[test]
-    fn mpv_prints_the_start_marker_and_nothing_else() {
+    fn mpv_prints_start_and_position_to_its_pipe() {
         let args = mpv_args("https://radio.example/live.mp3");
         // `--no-terminal` would silence the marker too.
         assert!(!args.iter().any(|arg| arg == "--no-terminal"), "{args:?}");
         for expected in [
             "--really-quiet",
             "--no-input-terminal",
-            "--msg-level=term-msg=info",
+            "--msg-level=term-msg=info,statusline=status",
+            &format!("--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n"),
             &format!("--term-playing-msg={STARTED_MARKER}"),
         ] {
             assert!(
@@ -585,16 +625,30 @@ mod tests {
 
     #[test]
     fn the_marker_line_and_only_it_means_started() {
-        let started = AtomicBool::new(false);
-        watch_for_start(
+        let observation = Mutex::new(PlaybackObservation::default());
+        watch_playback(
             &b"[ffmpeg] noise\nradio-slate:playback-started-not\n"[..],
-            &started,
+            &observation,
         );
-        assert!(!started.load(Ordering::SeqCst));
+        assert!(!recover_lock(&observation).started);
 
         let output = format!("noise\r\n{STARTED_MARKER}\nmore\n");
-        watch_for_start(output.as_bytes(), &started);
-        assert!(started.load(Ordering::SeqCst));
+        watch_playback(output.as_bytes(), &observation);
+        assert!(recover_lock(&observation).started);
+    }
+
+    #[test]
+    fn only_a_finite_changed_position_updates_progress() {
+        let mut observation = PlaybackObservation::default();
+        let first = Instant::now();
+        let later = first + Duration::from_secs(10);
+        observation.observe(format!("{POSITION_PREFIX}0.5\r\n").as_bytes(), first);
+        for value in ["0.500", "(unavailable)", "NaN", "inf", ""] {
+            observation.observe(format!("{POSITION_PREFIX}{value}\n").as_bytes(), later);
+            assert_eq!(observation.last_progress, Some(first), "{value}");
+        }
+        observation.observe(format!("{POSITION_PREFIX}1.25\n").as_bytes(), later);
+        assert_eq!(observation.last_progress, Some(later));
     }
 
     #[test]
