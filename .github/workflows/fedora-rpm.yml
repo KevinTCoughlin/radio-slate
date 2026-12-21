@@ -1,6 +1,7 @@
 name: Fedora RPM validation
 
 on:
+  workflow_call:
   workflow_dispatch:
   pull_request:
     paths:
@@ -30,6 +31,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the RPM from source
+        shell: bash
         run: |
           dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
           dnf clean all
@@ -37,13 +39,19 @@ jobs:
           # The container user differs from the owner of the mounted checkout.
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
             bash packaging/fedora/build-rpm.sh dist
-          rpm -qpl dist/*.rpm
-          rpm -qpR dist/*.rpm
+          cd dist
+          shopt -s nullglob
+          rpms=(*.rpm)
+          test "${#rpms[@]}" -eq 1
+          rpm=${rpms[0]}
+          rpm -qpl "$rpm"
+          rpm -qpR "$rpm"
+          sha256sum -- "$rpm" > "$rpm.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shoutkit-fedora-44-x86_64-rpm
-          path: dist/*.rpm
+          path: dist/
           if-no-files-found: error
           retention-days: 7
 
@@ -66,9 +74,20 @@ jobs:
           path: dist
 
       - name: Install and smoke-test the RPM in a clean Fedora container
+        shell: bash
         run: |
-          dnf -y install ./dist/*.rpm desktop-file-utils dbus-daemon xorg-x11-server-Xvfb \
+          cd dist
+          shopt -s nullglob
+          rpms=(*.rpm)
+          test "${#rpms[@]}" -eq 1
+          rpm=${rpms[0]}
+          test "$(sha256sum -- "$rpm")" = "$(<"$rpm.sha256")"
+          test "$(rpm -qp --qf '%{NAME} %{ARCH}' "$rpm")" = 'shoutkit x86_64'
+          test "$rpm" = "$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$rpm")"
+          [[ $rpm == *.fc44.x86_64.rpm ]]
+          dnf -y install "./$rpm" desktop-file-utils dbus-daemon xorg-x11-server-Xvfb \
             xorg-x11-xauth xdotool dejavu-sans-fonts shadow-utils
+          cd ..
           rpm -V shoutkit
           useradd --create-home smoke
           runuser -u smoke -- bash scripts/smoke-desktop.sh --installed

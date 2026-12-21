@@ -88,6 +88,22 @@ tar -xzf shoutkit-linux-x86_64.tar.gz
 bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ```
 
+### Install the Fedora RPM
+
+For a [release](https://github.com/KevinTCoughlin/radio-slate/releases) with a
+Fedora 44 x86-64 RPM, download the `.rpm` and its matching `.rpm.sha256` file.
+From that directory, verify both filenames match the release version before
+installing. For example, for `v0.1.0` with RPM revision `1`:
+
+```sh
+sha256sum --check shoutkit-0.1.0-1.fc44.x86_64.rpm.sha256
+```
+
+After verification, install the local RPM with `dnf install ./<filename>.rpm`
+as an administrator. DNF resolves the runtime dependencies. The upstream RPM
+is unsigned and installs only ShoutKit, not the Radio Slate CLI or tray.
+If local policy rejects an unsigned RPM, use the source build instead.
+
 ### Install a native ARM64 release bundle
 
 When a [release](https://github.com/KevinTCoughlin/radio-slate/releases) includes

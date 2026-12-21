@@ -75,9 +75,9 @@ The fixture uses a temporary directory and does not edit your library.
 
 The resulting workflow artifacts contain the versioned ZIPs and individual
 `.sha256` files; they are not published releases. Release publication requires
-both native jobs and the Linux build to pass for a tag on `main` history. Use a
-`v<version>` tag matching `Cargo.toml` only after review and merge. Manual
-workflow dispatch only rehearses the release.
+both native jobs, the Linux build, and the Fedora RPM build and smoke test to
+pass for a tag on `main` history. Use a `v<version>` tag matching `Cargo.toml`
+only after review and merge.
 
 ## Troubleshooting and removal
 
@@ -98,19 +98,21 @@ workflow dispatch only rehearses the release.
 
 Pull requests run CI. Changes under `docs/` deploy to GitHub Pages after merge.
 Use the Release workflow's manual dispatch on a branch to rehearse packaging
-without publishing a tag. Inspect the uploaded artifacts and verify
-`sha256sum --check SHA256SUMS` in the extracted artifact directory. The
-CLI archive, desktop archive and Cargo source package are separate files.
-A push of a `v*` tag publishes those files and their checksums to GitHub Releases.
+and verify checksums without creating a release. Download the
+`radio-slate-verified-release-assets-<attempt>` artifact. In that directory,
+run `sha256sum --check SHA256SUMS` for the Linux CLI and desktop archives and
+Cargo source package, and `sha256sum --check -- *.sha256` for the two ARM64 ZIPs
+and the Fedora RPM. A push of a matching `v*` tag publishes the same verified
+set of files to GitHub Releases.
 
-### Fedora RPM validation (not a release asset)
+### Fedora RPM validation
 
-The separate [Fedora RPM validation workflow](.github/workflows/fedora-rpm.yml)
-builds ShoutKit from source on Fedora 44 x86-64 and installs it with DNF in a
-fresh container. It verifies the installed files and runs the offline Xvfb
-smoke test as a regular user, using fake `mpv` and `curl` processes. This
-covers the window, playback child lifecycle, and search cancellation; it
-is not a real audio, hardware graphics, or Wayland test.
+The [Fedora RPM workflow](.github/workflows/fedora-rpm.yml), also called by the
+Release workflow, builds ShoutKit from source on Fedora 44 x86-64 and installs
+it with DNF in a fresh container. It verifies the installed files and runs the
+offline Xvfb smoke test as a regular user, using fake `mpv` and `curl`
+processes. This covers the window, playback child lifecycle, and search
+cancellation; it is not a real audio, hardware graphics, or Wayland test.
 
 To reproduce the build in a disposable Fedora 44 x86-64 container with a Git
 checkout, install the tools and the spec's build dependencies as in the
@@ -122,6 +124,4 @@ Fedora repositories.
 The RPM owns `/usr/bin/shoutkit`, the system launcher and icon, and the
 license notices. It leaves the CLI, tray, and shared user library alone.
 A previous per-user tarball installation may still shadow the system launcher
-or executable, so use a fresh container for validation. GitHub Actions stores
-the RPM as a short-lived workflow artifact; the tag release workflow and its
-existing tarballs are unchanged.
+or executable, so use a fresh container for validation.

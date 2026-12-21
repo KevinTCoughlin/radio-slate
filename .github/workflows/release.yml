@@ -73,9 +73,55 @@ jobs:
   native-arm64:
     uses: ./.github/workflows/native-arm64.yml
 
+  fedora-rpm:
+    uses: ./.github/workflows/fedora-rpm.yml
+
+  verify:
+    needs: [build, native-arm64, fedora-rpm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.stage.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download Linux release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: radio-slate-release-artifacts
+          path: incoming/linux
+      - name: Download macOS ARM64 assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shoutkit-macos-arm64
+          path: incoming/macos
+      - name: Download Windows ARM64 assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shoutkit-windows-arm64
+          path: incoming/windows
+      - name: Download the smoke-tested Fedora RPM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shoutkit-fedora-44-x86_64-rpm
+          path: incoming/fedora
+      - name: Verify checksums and stage the release assets
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          bash scripts/stage-release-assets.sh "$version" incoming dist
+      - name: Upload verified release assets
+        id: stage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: radio-slate-verified-release-assets-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, native-arm64]
+    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -86,28 +132,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require a commit already merged into main
-        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
-      - name: Download Linux release assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: radio-slate-release-artifacts
-          path: dist
-      - name: Download native ARM64 assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: shoutkit-*-arm64
-          path: dist
-          merge-multiple: true
-      - name: Verify release checksums
-        working-directory: dist
+      - name: Require a verified artifact and a commit already merged into main
+        env:
+          VERIFIED_ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
         run: |
-          sha256sum --check SHA256SUMS
-          for platform in macos windows; do
-            file="shoutkit-$GITHUB_REF_NAME-$platform-arm64.zip"
-            test -f "$file"
-            sha256sum --check "$file.sha256"
-          done
+          test -n "$VERIFIED_ARTIFACT_ID"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - name: Download verified release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: dist
       - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,5 +151,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
-              --notes "Automated release for $GITHUB_REF_NAME. The macOS ARM64 app is not Developer ID signed or notarized; the Windows ARM64 executable is not Authenticode signed. Install mpv or ffplay separately."
+              --notes "Automated release for $GITHUB_REF_NAME. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. The macOS ARM64 app is not Developer ID signed or notarized; the Windows ARM64 executable is not Authenticode signed. For the portable bundles, install mpv or ffplay separately."
           fi
