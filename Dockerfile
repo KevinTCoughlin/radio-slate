@@ -32,7 +32,8 @@ RUN apt-get update \
         libayatana-appindicator3-1 \
         libgtk-3-0 \
         mpv \
-    && useradd --create-home --shell /usr/sbin/nologin radio-slate \
+    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin radio-slate \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/target/release/radio-slate /usr/local/bin/radio-slate

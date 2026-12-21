@@ -37,7 +37,7 @@ sudo apt-get install -y \
   pkg-config
 
 if ! command -v cargo >/dev/null 2>&1; then
-  curl https://sh.rustup.rs -sSf | sh -s -- -y
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
   # shellcheck disable=SC1090,SC1091
   source "${CARGO_HOME:-$HOME/.cargo}/env"
 fi
