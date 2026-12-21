@@ -155,6 +155,7 @@ const TITLE_PREFIX: &str = "radio-slate:title=";
 
 #[derive(Default)]
 struct PlaybackObservation {
+    reports_start: bool,
     started: bool,
     last_position: Option<u64>,
     last_progress: Option<Instant>,
@@ -163,10 +164,28 @@ struct PlaybackObservation {
 }
 
 impl PlaybackObservation {
-    fn for_url(url: &str) -> Self {
+    fn for_mpv(url: &str) -> Self {
         Self {
+            reports_start: true,
             stream_url: url.to_owned(),
             ..Self::default()
+        }
+    }
+
+    fn for_ffplay(url: &str) -> Self {
+        Self {
+            reports_start: false,
+            stream_url: url.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    fn set_title(&mut self, raw_title: &str) {
+        let raw_title = raw_title.trim();
+        if raw_title.is_empty() || raw_title == self.stream_url {
+            self.current_title = None;
+        } else if self.current_title.as_deref() != Some(raw_title) {
+            self.current_title = Some(raw_title.to_owned());
         }
     }
 
@@ -196,12 +215,15 @@ impl PlaybackObservation {
         } else if let Some(raw_title) = line
             .strip_prefix(TITLE_PREFIX.as_bytes())
             .and_then(|value| std::str::from_utf8(value).ok())
-            .map(str::trim)
         {
-            if raw_title.is_empty() || raw_title == self.stream_url {
-                self.current_title = None;
-            } else if self.current_title.as_deref() != Some(raw_title) {
-                self.current_title = Some(raw_title.to_owned());
+            self.set_title(raw_title);
+        } else if !self.reports_start
+            && let Ok(text) = std::str::from_utf8(line)
+            && let Some((key, value)) = text.split_once(':')
+        {
+            let key = key.trim();
+            if key.eq_ignore_ascii_case("StreamTitle") || key.eq_ignore_ascii_case("icy-title") {
+                self.set_title(value);
             }
         }
     }
@@ -315,7 +337,7 @@ fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), Playbac
 
     match mpv {
         Ok((child, output)) => {
-            let observation = Arc::new(Mutex::new(PlaybackObservation::for_url(url)));
+            let observation = Arc::new(Mutex::new(PlaybackObservation::for_mpv(url)));
             let observed = Arc::clone(&observation);
             let watched = std::thread::Builder::new()
                 .name("mpv-output".to_string())
@@ -326,12 +348,32 @@ fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), Playbac
         }
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
-                command
-                    .args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", url])
+                let (output, writer) = pipe()?;
+                let child = command
+                    .args([
+                        "-nodisp",
+                        "-autoexit",
+                        "-vn",
+                        "-nostats",
+                        "-loglevel",
+                        "info",
+                        url,
+                    ])
                     .stdin(Stdio::null())
-                    .spawn()
+                    .stdout(Stdio::null())
+                    .stderr(writer)
+                    .spawn()?;
+                Ok((child, output))
             })
-            .map(|child| (child, None))
+            .map(|(child, output)| {
+                let observation = Arc::new(Mutex::new(PlaybackObservation::for_ffplay(url)));
+                let observed = Arc::clone(&observation);
+                let watched = std::thread::Builder::new()
+                    .name("ffplay-output".to_string())
+                    .spawn(move || watch_playback(output, &observed))
+                    .ok();
+                (child, watched.map(|_| observation))
+            })
             .map_err(|error| {
                 PlaybackError::PlayerUnavailable(format!(
                     "Install mpv (recommended) or ffplay and make it available on PATH. mpv: {mpv_error}; ffplay: {error}"
@@ -397,7 +439,10 @@ impl AudioPlayback for HttpAudioPlayer {
     fn playback_started(&self) -> Option<bool> {
         recover_lock(&self.observation)
             .as_ref()
-            .map(|observation| recover_lock(observation).started)
+            .and_then(|observation| {
+                let obs = recover_lock(observation);
+                obs.reports_start.then_some(obs.started)
+            })
     }
 
     fn last_playback_progress(&self) -> Option<Instant> {
@@ -671,7 +716,7 @@ mod tests {
 
     #[test]
     fn observe_captures_live_title_and_ignores_stream_url_echo() {
-        let mut obs = PlaybackObservation::for_url("https://radio.example/live.mp3");
+        let mut obs = PlaybackObservation::for_mpv("https://radio.example/live.mp3");
         let now = Instant::now();
         obs.observe(
             format!("{TITLE_PREFIX}https://radio.example/live.mp3\n").as_bytes(),
@@ -690,6 +735,21 @@ mod tests {
 
         obs.observe(format!("{TITLE_PREFIX}   \n").as_bytes(), now);
         assert_eq!(obs.current_title, None);
+    }
+
+    #[test]
+    fn observe_captures_ffplay_icy_stream_title_without_reporting_start() {
+        let mut obs = PlaybackObservation::for_ffplay("https://radio.example/live.mp3");
+        let now = Instant::now();
+        obs.observe(
+            b"    StreamTitle     : Khruangbin - Time (You and I)\n",
+            now,
+        );
+        assert!(!obs.reports_start);
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Khruangbin - Time (You and I)")
+        );
     }
 
     #[test]

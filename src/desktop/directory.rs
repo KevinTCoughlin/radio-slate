@@ -16,37 +16,57 @@ pub fn featured() -> Result<Vec<Station>> {
             "Radio Paradise",
             "Eclectic",
             "https://stream.radioparadise.com/mp3-192",
+            "https://radioparadise.com/apple-touch-icon.png",
         ),
         (
             "NTS Radio 1",
             "Experimental",
             "https://stream-relay-geo.ntslive.net/stream",
+            "https://www.nts.live/apple-touch-icon.png",
         ),
         (
             "Radio Swiss Jazz",
             "Jazz",
             "https://stream.srg-ssr.ch/m/rsj/mp3_128",
+            "https://www.radioswissjazz.ch/apple-touch-icon.png",
         ),
-        ("WQXR", "Classical", "https://stream.wqxr.org/wqxr"),
+        (
+            "WQXR",
+            "Classical",
+            "https://stream.wqxr.org/wqxr",
+            "https://www.wqxr.org/apple-touch-icon.png",
+        ),
         (
             "WBEZ Chicago",
             "News & talk",
             "https://stream.wbez.org/wbez128.mp3",
+            "https://www.wbez.org/apple-touch-icon.png",
         ),
         (
             "Paradise Mellow",
             "Downtempo",
             "https://stream.radioparadise.com/mellow-192",
+            "https://radioparadise.com/apple-touch-icon.png",
         ),
-        ("New Sounds", "Contemporary", "https://stream.wqxr.org/q2"),
+        (
+            "New Sounds",
+            "Contemporary",
+            "https://stream.wqxr.org/q2",
+            "https://www.wqxr.org/apple-touch-icon.png",
+        ),
         (
             "NTS Radio 2",
             "Underground",
             "https://stream-relay-geo.ntslive.net/stream2",
+            "https://www.nts.live/apple-touch-icon.png",
         ),
     ]
     .into_iter()
-    .map(|(name, genre, url)| Station::new(name, url, genre).map_err(anyhow::Error::msg))
+    .map(|(name, genre, url, favicon)| {
+        Station::new(name, url, genre)
+            .map(|station| station.with_favicon(Some(favicon)))
+            .map_err(anyhow::Error::msg)
+    })
     .collect()
 }
 
