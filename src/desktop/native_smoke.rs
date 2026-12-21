@@ -56,8 +56,11 @@ fn main() -> anyhow::Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     let exercised = Rc::new(Cell::new(false));
+    let has_fonts = Rc::new(Cell::new(false));
     let reached_playing = exercised.clone();
-    app::run(path, vec![], vec![station], move |desktop, window, _| {
+    let fonts_loaded = has_fonts.clone();
+    app::run(path, vec![], vec![station], move |desktop, window, cx| {
+        fonts_loaded.set(!cx.text_system().all_font_names().is_empty());
         let desktop = desktop.downgrade();
         window.on_next_frame(move |window, cx| {
             let handle = window.window_handle();
@@ -85,6 +88,10 @@ fn main() -> anyhow::Result<()> {
             .detach();
         });
     });
+    ensure!(
+        has_fonts.get(),
+        "the native text system reported no fonts (missing font-kit feature?)"
+    );
     ensure!(exercised.get(), "the native window never reached playback");
     // The fake held this OS lock while playing. Reacquiring it without blocking
     // proves that it is no longer running, on both macOS and Windows.
