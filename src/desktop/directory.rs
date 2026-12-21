@@ -70,7 +70,8 @@ pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
                 .as_str()
                 .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
                 .unwrap_or("Radio");
-            let station = Station::new(name, url, genre).ok()?;
+            let favicon = item["favicon"].as_str();
+            let station = Station::new(name, url, genre).ok()?.with_favicon(favicon);
             seen.insert(parsed).then_some(station)
         })
         .take(50)

@@ -6,6 +6,8 @@ pub struct Station {
     pub name: String,
     pub url: String,
     pub genre: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,9 +119,17 @@ impl Station {
             name,
             url,
             genre,
+            favicon: None,
         };
         station.validate()?;
         Ok(station)
+    }
+
+    /// Attach a validated HTTP/HTTPS station artwork URL (`favicon`), ignoring
+    /// blank or invalid values so station construction never fails on bad art.
+    pub fn with_favicon(mut self, favicon: Option<&str>) -> Self {
+        self.favicon = favicon.and_then(sanitize_favicon_url);
+        self
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -154,8 +164,9 @@ impl Station {
         Ok(())
     }
 
-    /// Trim surrounding whitespace from the name, URL, and genre, as
-    /// [`Station::new`] does. Use it on stations deserialized from disk.
+    /// Trim surrounding whitespace from the name, URL, genre, and optional
+    /// favicon, as [`Station::new`] does. Use it on stations deserialized from
+    /// disk; an invalid favicon is cleared rather than rejecting the station.
     pub fn normalize(&mut self) {
         for field in [&mut self.name, &mut self.url, &mut self.genre] {
             let trimmed = field.trim();
@@ -163,7 +174,26 @@ impl Station {
                 *field = trimmed.to_string();
             }
         }
+        self.favicon = self.favicon.as_deref().and_then(sanitize_favicon_url);
     }
+}
+
+/// Validate a station favicon URL: HTTP or HTTPS with a host, no whitespace in
+/// the host, no control characters, and no embedded credentials.
+pub fn sanitize_favicon_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let rest = strip_http_scheme(trimmed)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.contains('@') || authority.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if url_host(rest).is_empty() {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 /// Derive a station name from a stream URL: the last non-empty path segment
@@ -386,7 +416,13 @@ mod tests {
                 url in prop_oneof![any::<String>(), messy_url()],
                 genre in any::<String>(),
             ) {
-                let station = Station { id: StationId::new(id), name, url, genre };
+                let station = Station {
+                    id: StationId::new(id),
+                    name,
+                    url,
+                    genre,
+                    favicon: None,
+                };
                 let _ = station.validate();
                 let _ = station_name_from_url(&station.url);
             }

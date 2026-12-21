@@ -28,6 +28,10 @@ impl<P: AudioPlayback + Default> Player<P> {
         self.state() != PlaybackState::Stopped
     }
 
+    pub fn current_track(&self) -> Option<radio_slate::core::metadata::AudioTrackInfo> {
+        self.service.current_track()
+    }
+
     pub fn poll(&mut self) -> Option<PlaybackError> {
         self.service.reconcile_playback();
         self.service.take_playback_error()

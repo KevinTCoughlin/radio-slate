@@ -125,6 +125,22 @@ impl Desktop {
             PlaybackState::Playing(_) => ("Live", MINT),
         };
         let station = &self.player.current;
+        let deck_artwork = self
+            .artwork_manager
+            .deck_image(station.favicon.as_deref())
+            .unwrap_or_else(|| self.default_artwork.clone());
+        let (heading, subtitle) = if self.player.active()
+            && let Some(track) = &self.now_playing
+            && let Some(title) = &track.title
+        {
+            let sub = match &track.artist {
+                Some(artist) => format!("{artist}  ·  {}", station.name),
+                None => station.name.clone(),
+            };
+            (title.clone(), sub)
+        } else {
+            (station.name.clone(), station.genre.clone())
+        };
         column()
             .w(px(width))
             .flex_shrink_0()
@@ -160,12 +176,7 @@ impl Desktop {
                             .child(label),
                     ),
             )
-            .child(
-                img(self.artwork.clone())
-                    .size(px(side))
-                    .rounded_xl()
-                    .shadow_lg(),
-            )
+            .child(img(deck_artwork).size(px(side)).rounded_xl().shadow_lg())
             .child(
                 column()
                     .w_full()
@@ -176,14 +187,9 @@ impl Desktop {
                             .truncate()
                             .text_size(px(26.))
                             .font_weight(FontWeight::BOLD)
-                            .child(station.name.clone()),
+                            .child(heading),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(MUTED))
-                            .child(station.genre.clone()),
-                    ),
+                    .child(div().truncate().text_color(rgb(MUTED)).child(subtitle)),
             )
             .child(self.transport(cx))
             .child(
@@ -251,6 +257,29 @@ impl Desktop {
         let colors = [0xffb383, 0x9dbdff, 0xd0a6ff, 0x88dbcd, 0xf3da8d, 0xf29bae];
         let accent = colors[i % colors.len()];
         let copy = station.clone();
+        let badge = if let Some(favicon) = station
+            .favicon
+            .as_deref()
+            .and_then(|url| self.artwork_manager.station_image(url))
+        {
+            div()
+                .size(px(42.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(rgb(PANEL))
+                .child(img(favicon).size_full())
+        } else {
+            row()
+                .justify_center()
+                .size(px(42.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .bg(rgb(accent))
+                .text_color(rgb(BACK))
+                .font_weight(FontWeight::BOLD)
+                .child(mark)
+        };
         div().h(px(68.)).py(px(2.)).child(
             row()
                 .h_full()
@@ -277,17 +306,7 @@ impl Desktop {
                                 this.tune(i, cx);
                             }
                         }))
-                        .child(
-                            row()
-                                .justify_center()
-                                .size(px(42.))
-                                .flex_shrink_0()
-                                .rounded_lg()
-                                .bg(rgb(accent))
-                                .text_color(rgb(BACK))
-                                .font_weight(FontWeight::BOLD)
-                                .child(mark),
-                        )
+                        .child(badge)
                         .child(
                             column()
                                 .flex_1()

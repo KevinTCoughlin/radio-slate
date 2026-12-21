@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod artwork;
 mod directory;
 mod player;
 mod view;
@@ -16,6 +17,8 @@ use gpui_component::{
     input::{InputEvent, InputState},
 };
 use radio_slate::{
+    config::FileStore,
+    core::metadata::AudioTrackInfo,
     domain::{PlaybackState, Station, StationRepository},
     infrastructure::{HttpAudioPlayer, JsonStationRepository},
 };
@@ -54,7 +57,10 @@ pub(crate) struct Desktop {
     search: Option<DirectorySearch>,
     showing_results: bool,
     message: Option<String>,
-    artwork: Arc<Image>,
+    default_artwork: Arc<Image>,
+    artwork_manager: artwork::ArtworkManager,
+    now_playing: Option<AudioTrackInfo>,
+    fetch_album_artwork: bool,
 }
 
 impl Desktop {
@@ -97,6 +103,9 @@ impl Desktop {
                             std::process::exit(exit_status(signal));
                         }
                         this.poll_search(cx);
+                        if this.artwork_manager.poll() {
+                            cx.notify();
+                        }
                         if let Some(error) = this.player.poll() {
                             this.message = Some(error.to_string());
                             cx.notify();
@@ -104,6 +113,8 @@ impl Desktop {
                         if this.state != this.player.state() {
                             this.sync(cx);
                         }
+                        this.sync_track(cx);
+                        this.prefetch_visible_favicons();
                         #[cfg(target_os = "linux")]
                         for command in rx.try_iter() {
                             this.command(command, cx);
@@ -123,6 +134,10 @@ impl Desktop {
         })
         .detach();
 
+        let fetch_album_artwork = FileStore::from_env()
+            .load_config_or_default()
+            .fetch_album_artwork;
+
         Self {
             player: Player::new(featured[0].clone()),
             state: PlaybackState::Stopped,
@@ -139,16 +154,51 @@ impl Desktop {
             search: None,
             showing_results: false,
             message: None,
-            artwork: Arc::new(Image::from_bytes(
+            default_artwork: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 include_bytes!("../../assets/dial.svg").to_vec(),
             )),
+            artwork_manager: artwork::ArtworkManager::default(),
+            now_playing: None,
+            fetch_album_artwork,
         }
     }
 
     fn shutdown(&mut self) {
         self.search = None;
+        self.artwork_manager.cancel_all();
         let _ = self.player.stop();
+    }
+
+    fn sync_track(&mut self, cx: &mut Context<Self>) {
+        let track = if self.player.active() {
+            self.player.current_track()
+        } else {
+            None
+        };
+        if track == self.now_playing {
+            return;
+        }
+        self.now_playing = track;
+        if self.fetch_album_artwork
+            && let Some(track) = &self.now_playing
+        {
+            self.artwork_manager.request_album_art(track);
+        } else {
+            self.artwork_manager.clear_album_art();
+        }
+        cx.notify();
+    }
+
+    fn prefetch_visible_favicons(&mut self) {
+        if let Some(favicon) = self.player.current.favicon.clone() {
+            self.artwork_manager.request_station_favicon(&favicon);
+        }
+        for station in self.rows.iter().take(16) {
+            if let Some(favicon) = &station.favicon {
+                self.artwork_manager.request_station_favicon(favicon);
+            }
+        }
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -185,6 +235,8 @@ impl Desktop {
         let result = if playing {
             self.player.play(self.player.current.clone())
         } else {
+            self.now_playing = None;
+            self.artwork_manager.clear_album_art();
             self.player.stop()
         };
         self.message = result.err().map(|e| e.to_string());
@@ -195,6 +247,11 @@ impl Desktop {
         let Some(station) = self.rows.get(index) else {
             return;
         };
+        self.now_playing = None;
+        self.artwork_manager.clear_album_art();
+        if let Some(favicon) = &station.favicon {
+            self.artwork_manager.request_station_favicon(favicon);
+        }
         self.message = self
             .player
             .play(station.clone())

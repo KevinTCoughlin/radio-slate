@@ -9,12 +9,18 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
 const APP_DIR: &str = "radio-slate";
 
+fn default_fetch_album_artwork() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub volume_percent: u8,
     pub default_station_url: String,
     pub tray_autoplay: bool,
     pub tray_icon: String,
+    #[serde(default = "default_fetch_album_artwork")]
+    pub fetch_album_artwork: bool,
 }
 
 impl Default for AppConfig {
@@ -24,6 +30,7 @@ impl Default for AppConfig {
             default_station_url: DEFAULT_STATION_URL.to_string(),
             tray_autoplay: false,
             tray_icon: "audio-x-generic".to_string(),
+            fetch_album_artwork: default_fetch_album_artwork(),
         }
     }
 }
@@ -159,6 +166,7 @@ mod tests {
             default_station_url: "https://example.test/live".to_string(),
             tray_autoplay: true,
             tray_icon: "media-playback-start".to_string(),
+            fetch_album_artwork: false,
         };
         let state = AppState {
             last_station_url: Some("https://example.test/last".to_string()),

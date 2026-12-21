@@ -91,6 +91,12 @@ pub trait AudioPlayback {
         None
     }
 
+    /// The latest raw track title reported by the player (e.g. mpv `media-title`
+    /// from ICY metadata). `None` when not available or unsupported.
+    fn current_track_raw(&self) -> Option<String> {
+        None
+    }
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -145,14 +151,25 @@ const STARTED_MARKER: &str = "radio-slate:playback-started";
 
 const POSITION_PREFIX: &str = "radio-slate:position=";
 
+const TITLE_PREFIX: &str = "radio-slate:title=";
+
 #[derive(Default)]
 struct PlaybackObservation {
     started: bool,
     last_position: Option<u64>,
     last_progress: Option<Instant>,
+    stream_url: String,
+    current_title: Option<String>,
 }
 
 impl PlaybackObservation {
+    fn for_url(url: &str) -> Self {
+        Self {
+            stream_url: url.to_owned(),
+            ..Self::default()
+        }
+    }
+
     fn observe(&mut self, line: &[u8], now: Instant) {
         let mut line = line.trim_ascii_end();
         // Older mpv versions clear or move the terminal cursor even when
@@ -176,6 +193,16 @@ impl PlaybackObservation {
         {
             self.last_position = Some(position);
             self.last_progress = Some(now);
+        } else if let Some(raw_title) = line
+            .strip_prefix(TITLE_PREFIX.as_bytes())
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .map(str::trim)
+        {
+            if raw_title.is_empty() || raw_title == self.stream_url {
+                self.current_title = None;
+            } else if self.current_title.as_deref() != Some(raw_title) {
+                self.current_title = Some(raw_title.to_owned());
+            }
         }
     }
 }
@@ -183,7 +210,7 @@ impl PlaybackObservation {
 /// Longest line of mpv output kept while looking for playback observations.
 const MAX_OUTPUT_LINE: u64 = 4096;
 
-/// Keep the start marker and position updates in piped output.
+/// Keep the start marker, position updates, and live ICY title in piped output.
 /// `--no-terminal` would silence those too, so the
 /// terminal is kept from input with `--no-input-terminal` instead.
 ///
@@ -194,7 +221,9 @@ fn mpv_args(url: &str) -> Vec<String> {
         "--really-quiet",
         "--no-input-terminal",
         "--msg-level=term-msg=info,statusline=status",
-        &format!("--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n"),
+        &format!(
+            "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
+        ),
         &format!("--term-playing-msg={STARTED_MARKER}"),
         NO_BACK_BUFFER,
         "--volume=70",
@@ -286,7 +315,7 @@ fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), Playbac
 
     match mpv {
         Ok((child, output)) => {
-            let observation = SharedObservation::default();
+            let observation = Arc::new(Mutex::new(PlaybackObservation::for_url(url)));
             let observed = Arc::clone(&observation);
             let watched = std::thread::Builder::new()
                 .name("mpv-output".to_string())
@@ -376,6 +405,12 @@ impl AudioPlayback for HttpAudioPlayer {
             .as_ref()
             .and_then(|observation| recover_lock(observation).last_progress)
     }
+
+    fn current_track_raw(&self) -> Option<String> {
+        recover_lock(&self.observation)
+            .as_ref()
+            .and_then(|observation| recover_lock(observation).current_title.clone())
+    }
 }
 
 impl Drop for HttpAudioPlayer {
@@ -390,7 +425,7 @@ mod tests {
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
         PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit, STARTED_MARKER,
-        classify_exit, mpv_args, recover_lock, watch_playback,
+        TITLE_PREFIX, classify_exit, mpv_args, recover_lock, watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -611,7 +646,9 @@ mod tests {
             "--really-quiet",
             "--no-input-terminal",
             "--msg-level=term-msg=info,statusline=status",
-            &format!("--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n"),
+            &format!(
+                "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
+            ),
             &format!("--term-playing-msg={STARTED_MARKER}"),
         ] {
             assert!(
@@ -630,6 +667,29 @@ mod tests {
             args.last().map(String::as_str),
             Some("https://radio.example/live.mp3")
         );
+    }
+
+    #[test]
+    fn observe_captures_live_title_and_ignores_stream_url_echo() {
+        let mut obs = PlaybackObservation::for_url("https://radio.example/live.mp3");
+        let now = Instant::now();
+        obs.observe(
+            format!("{TITLE_PREFIX}https://radio.example/live.mp3\n").as_bytes(),
+            now,
+        );
+        assert_eq!(obs.current_title, None);
+
+        obs.observe(
+            format!("{TITLE_PREFIX}Radiohead - Weird Fishes\n").as_bytes(),
+            now,
+        );
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Radiohead - Weird Fishes")
+        );
+
+        obs.observe(format!("{TITLE_PREFIX}   \n").as_bytes(), now);
+        assert_eq!(obs.current_title, None);
     }
 
     #[test]
