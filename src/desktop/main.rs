@@ -55,6 +55,7 @@ pub(crate) struct Desktop {
     focus: FocusHandle,
     input: Entity<InputState>,
     search: Option<DirectorySearch>,
+    popular_fetch: Option<DirectorySearch>,
     showing_results: bool,
     message: Option<String>,
     default_artwork: Arc<Image>,
@@ -103,6 +104,7 @@ impl Desktop {
                             std::process::exit(exit_status(signal));
                         }
                         this.poll_search(cx);
+                        this.poll_popular(cx);
                         if this.artwork_manager.poll() {
                             cx.notify();
                         }
@@ -137,6 +139,13 @@ impl Desktop {
         let fetch_album_artwork = FileStore::from_env()
             .load_config_or_default()
             .fetch_album_artwork;
+        let popular_fetch = (featured.len() > 1)
+            .then(|| {
+                directory::Search::top_stations()
+                    .ok()
+                    .map(DirectorySearch::Reading)
+            })
+            .flatten();
 
         Self {
             player: Player::new(featured[0].clone()),
@@ -152,6 +161,7 @@ impl Desktop {
             focus,
             input,
             search: None,
+            popular_fetch,
             showing_results: false,
             message: None,
             default_artwork: Arc::new(Image::from_bytes(
@@ -166,6 +176,7 @@ impl Desktop {
 
     fn shutdown(&mut self) {
         self.search = None;
+        self.popular_fetch = None;
         self.artwork_manager.cancel_all();
         let _ = self.player.stop();
     }
@@ -359,6 +370,56 @@ impl Desktop {
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    fn poll_popular(&mut self, cx: &mut Context<Self>) {
+        let Some(DirectorySearch::Reading(search)) = &mut self.popular_fetch else {
+            return;
+        };
+        match search.poll() {
+            Ok(None) => {}
+            Ok(Some(bytes)) => {
+                let task = cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { directory::parse_stations(&bytes) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.finish_popular(result, cx));
+                });
+                self.popular_fetch = Some(DirectorySearch::Parsing { _task: task });
+            }
+            Err(_) => {
+                // Offline or Radio Browser unavailable: keep the bundled starter dial silently.
+                self.popular_fetch = None;
+            }
+        }
+    }
+
+    fn finish_popular(&mut self, result: Result<Vec<Station>>, cx: &mut Context<Self>) {
+        self.popular_fetch = None;
+        let Ok(popular) = result else {
+            return;
+        };
+        if popular.is_empty() {
+            return;
+        }
+        // Keep the bundled starter picks at the top, followed by live popular stations
+        // (with Radio Browser favicons) deduplicated by URL.
+        let mut combined = self.featured.clone();
+        for station in popular {
+            if !combined.iter().any(|s| s.url == station.url) {
+                combined.push(station);
+            }
+        }
+        self.featured = combined;
+        if self.tab == Tab::Discover
+            && !self.showing_results
+            && self.search.is_none()
+            && self.input.read(cx).value().trim().is_empty()
+        {
+            self.rows = self.featured.clone();
+            cx.notify();
+        }
     }
 
     fn save(&mut self, station: Station, cx: &mut Context<Self>) {

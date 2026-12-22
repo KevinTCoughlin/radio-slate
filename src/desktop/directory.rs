@@ -117,6 +117,16 @@ impl Search {
             ("reverse", "true"),
             ("limit", "50"),
         ]);
+        Self::fetch_url(endpoint.as_str())
+    }
+
+    pub fn top_stations() -> Result<Self> {
+        Self::fetch_url(
+            "https://all.api.radio-browser.info/json/stations/topclick/50?hidebroken=true",
+        )
+    }
+
+    fn fetch_url(endpoint: &str) -> Result<Self> {
         let mut command = curl_command()?;
         command
             .args([
@@ -135,7 +145,7 @@ impl Search {
                 "--user-agent",
                 concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
             ])
-            .arg(endpoint.as_str());
+            .arg(endpoint);
         Self::spawn(command)
     }
 
