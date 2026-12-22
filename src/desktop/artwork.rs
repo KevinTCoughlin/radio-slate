@@ -327,4 +327,56 @@ mod tests {
         assert_eq!(decoded_ico.format(), ImageFormat::Png);
         assert_eq!(decoded_ico.bytes(), png_payload);
     }
+
+    #[test]
+    fn request_album_art_refreshes_and_clears_across_tracks() {
+        use shoutkit_core::artwork::AlbumArt;
+
+        let mut mgr = ArtworkManager::default();
+        let favicon = "https://station.example/icon.png";
+        let fav_img = decode_image(b"\x89PNG\r\n\x1a\nfav".to_vec()).unwrap();
+        let img1 = decode_image(b"\x89PNG\r\n\x1a\ntrack1".to_vec()).unwrap();
+        let img2 = decode_image(b"\x89PNG\r\n\x1a\ntrack2".to_vec()).unwrap();
+        let url1 = "https://is1-ssl.mzstatic.com/art1.jpg".to_owned();
+        let url2 = "https://is1-ssl.mzstatic.com/art2.jpg".to_owned();
+
+        mgr.insert_image(favicon.to_owned(), Arc::clone(&fav_img));
+        mgr.insert_image(url1.clone(), Arc::clone(&img1));
+        mgr.insert_image(url2.clone(), Arc::clone(&img2));
+
+        let t1 = AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()));
+        let t2 = AudioTrackInfo::new(Some("Time (You and I)".into()), Some("Khruangbin".into()));
+        let t3 = AudioTrackInfo::new(Some("Unknown Track".into()), Some("Station".into()));
+
+        mgr.album_cache.insert(
+            TrackKey::of(t1.artist.as_deref(), t1.title.as_deref()).unwrap(),
+            Some(AlbumArt {
+                artwork_url: url1.clone(),
+                track_view_url: None,
+            }),
+        );
+        mgr.album_cache.insert(
+            TrackKey::of(t2.artist.as_deref(), t2.title.as_deref()).unwrap(),
+            Some(AlbumArt {
+                artwork_url: url2,
+                track_view_url: None,
+            }),
+        );
+        mgr.album_cache.insert(
+            TrackKey::of(t3.artist.as_deref(), t3.title.as_deref()).unwrap(),
+            None,
+        );
+
+        mgr.request_album_art(&t1);
+        assert_eq!(mgr.deck_image(Some(favicon)).unwrap().bytes(), img1.bytes());
+
+        mgr.request_album_art(&t2);
+        assert_eq!(mgr.deck_image(Some(favicon)).unwrap().bytes(), img2.bytes());
+
+        mgr.request_album_art(&t3);
+        assert_eq!(
+            mgr.deck_image(Some(favicon)).unwrap().bytes(),
+            fav_img.bytes()
+        );
+    }
 }
