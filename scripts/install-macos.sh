@@ -83,7 +83,7 @@ resolve_codesign_identity() {
 
 sign_id=$(resolve_codesign_identity)
 if [[ $sign_id != "-" ]]; then
-    if ! codesign --force --deep --options runtime --timestamp=none --sign "$sign_id" "$dest"; then
+    if ! codesign --force --deep --options runtime --timestamp=none --entitlements "$repo_root/packaging/native/macos.entitlements" --sign "$sign_id" "$dest"; then
         echo "Warning: failed signing with $sign_id, falling back to ad-hoc signature" >&2
         sign_id="-"
         codesign --force --deep --sign - "$dest"

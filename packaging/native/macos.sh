@@ -21,14 +21,20 @@ if [[ $(lipo -archs "$binary") != arm64 ]]; then
     exit 1
 fi
 
+script_dir=$(cd "$(dirname "$0")" && pwd)
+entitlements="$script_dir/macos.entitlements"
+test -f "$entitlements"
+
 mkdir -p "$dest"
 dest=$(cd "$dest" && pwd)
 archive="shoutkit-v${version}-macos-arm64.zip"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-bundle="$stage/ShoutKit/ShoutKit.app/Contents"
+app="$stage/ShoutKit/ShoutKit.app"
+bundle="$app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources"
 install -m755 "$binary" "$bundle/MacOS/shoutkit"
+cmp "$binary" "$bundle/MacOS/shoutkit"
 install -m644 assets/ShoutKit.icns "$bundle/Resources/ShoutKit.icns"
 install -m644 LICENSE assets/LICENSE-{LUCIDE,APACHE} "$stage/ShoutKit/"
 install -m644 packaging/native/macos.txt "$stage/ShoutKit/START-HERE.txt"
@@ -37,6 +43,7 @@ cat > "$bundle/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleName</key><string>ShoutKit</string>
   <key>CFBundleDisplayName</key><string>ShoutKit</string>
   <key>CFBundleExecutable</key><string>shoutkit</string>
@@ -45,21 +52,33 @@ cat > "$bundle/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$core</string>
   <key>CFBundleVersion</key><string>$core</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Kevin Coughlin. MIT License.</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSSupportsSuddenTermination</key><false/>
 </dict>
 </plist>
 EOF
 
-# ditto preserves the app layout and executable mode. Read back the delivered archive.
+plutil -lint "$bundle/Info.plist"
+if [[ -n ${SHOUTKIT_CODESIGN_IDENTITY:-} && $SHOUTKIT_CODESIGN_IDENTITY != "-" ]]; then
+    codesign --force --deep --options runtime --entitlements "$entitlements" --sign "$SHOUTKIT_CODESIGN_IDENTITY" "$app"
+else
+    codesign --force --deep --sign - "$app"
+fi
+codesign --verify --deep --strict "$app"
+
+# ditto preserves the app layout, signature, and executable mode. Read back the delivered archive.
 ditto -c -k --keepParent "$stage/ShoutKit" "$dest/$archive"
 ditto -x -k "$dest/$archive" "$stage/check"
 extracted="$stage/check/ShoutKit"
 plutil -lint "$extracted/ShoutKit.app/Contents/Info.plist"
 test -x "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
 test -s "$extracted/ShoutKit.app/Contents/Resources/ShoutKit.icns"
-cmp "$binary" "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
+cmp "$bundle/MacOS/shoutkit" "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
+codesign --verify --deep --strict "$extracted/ShoutKit.app"
 for notice in LICENSE LICENSE-LUCIDE LICENSE-APACHE START-HERE.txt; do
     test -s "$extracted/$notice"
 done
