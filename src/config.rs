@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -157,6 +158,52 @@ impl AppState {
         self.heard_tracks.truncate(MAX_HEARD_TRACKS);
         true
     }
+
+    fn sanitized(mut self) -> Self {
+        self.last_station_url = self.last_station_url.and_then(|url| {
+            let trimmed = url.trim();
+            Station::new("_", trimmed, "_")
+                .is_ok()
+                .then(|| trimmed.to_owned())
+        });
+
+        let mut seen_urls = HashSet::new();
+        let mut recent = Vec::with_capacity(self.recent_stations.len().min(MAX_RECENT_STATIONS));
+        for mut station in self.recent_stations {
+            station.normalize();
+            if station.validate().is_ok() && seen_urls.insert(station.url.clone()) {
+                recent.push(station);
+                if recent.len() >= MAX_RECENT_STATIONS {
+                    break;
+                }
+            }
+        }
+        self.recent_stations = recent;
+
+        let mut heard = Vec::with_capacity(self.heard_tracks.len().min(MAX_HEARD_TRACKS));
+        for entry in self.heard_tracks {
+            let title = entry.title.trim();
+            if title.is_empty() {
+                continue;
+            }
+            heard.push(HeardTrack {
+                title: title.to_owned(),
+                artist: entry
+                    .artist
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                station_name: entry.station_name.trim().to_owned(),
+            });
+            if heard.len() >= MAX_HEARD_TRACKS {
+                break;
+            }
+        }
+        self.heard_tracks = heard;
+
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,8 +300,9 @@ impl FileStore {
 
         let raw = fs::read_to_string(&self.state_path)
             .with_context(|| format!("failed reading {}", self.state_path.display()))?;
-        serde_json::from_str::<AppState>(&raw)
-            .with_context(|| format!("failed parsing {}", self.state_path.display()))
+        let parsed = serde_json::from_str::<AppState>(&raw)
+            .with_context(|| format!("failed parsing {}", self.state_path.display()))?;
+        Ok(parsed.sanitized())
     }
 
     fn write_json<T: Serialize>(&self, path: &Path, payload: &T) -> anyhow::Result<()> {
@@ -367,5 +415,107 @@ mod tests {
             let decoded: AppearanceMode = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, mode);
         }
+    }
+
+    #[test]
+    fn load_state_sanitizes_recent_stations_and_caps_history() {
+        let root = unique_path("sanitize-state");
+        fs::create_dir_all(&root).unwrap();
+        let state_path = root.join("state.json");
+        let store = FileStore::with_paths(root.join("config.json"), state_path.clone());
+
+        let mut recent = vec![
+            serde_json::json!({
+                "id": "station-valid",
+                "name": " KEXP ",
+                "url": " https://kexp.streamguys1.com/kexp160.aac ",
+                "genre": " eclectic ",
+                "favicon": "https://user:secret@kexp.org/logo.png"
+            }),
+            serde_json::json!({
+                "id": "station-valid-dup",
+                "name": "KEXP Duplicate",
+                "url": "https://kexp.streamguys1.com/kexp160.aac",
+                "genre": "eclectic"
+            }),
+            serde_json::json!({
+                "id": "station-file",
+                "name": "Local File",
+                "url": "file:///etc/passwd",
+                "genre": "bad"
+            }),
+            serde_json::json!({
+                "id": "station-flag",
+                "name": "Flag Injection",
+                "url": "--script=/tmp/evil.lua",
+                "genre": "bad"
+            }),
+            serde_json::json!({
+                "id": "station-ctrl",
+                "name": "Bad\nName",
+                "url": "https://example.test/ctrl",
+                "genre": "bad"
+            }),
+        ];
+        for i in 0..30 {
+            recent.push(serde_json::json!({
+                "id": format!("station-extra-{i}"),
+                "name": format!("Extra {i}"),
+                "url": format!("https://extra{i}.example.test/live"),
+                "genre": "jazz",
+                "favicon": format!("https://extra{i}.example.test/icon.png")
+            }));
+        }
+
+        let mut heard = vec![
+            serde_json::json!({
+                "title": "   ",
+                "artist": "Nobody",
+                "station_name": "KEXP"
+            }),
+            serde_json::json!({
+                "title": " Weird Fishes ",
+                "artist": " Radiohead ",
+                "station_name": " KEXP "
+            }),
+        ];
+        for i in 0..105 {
+            heard.push(serde_json::json!({
+                "title": format!("Song {i}"),
+                "artist": null,
+                "station_name": "KEXP"
+            }));
+        }
+
+        let payload = serde_json::json!({
+            "last_station_url": "file:///etc/passwd",
+            "recent_stations": recent,
+            "heard_tracks": heard
+        });
+        fs::write(&state_path, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+
+        let loaded = store.load_state().unwrap();
+        assert_eq!(loaded.last_station_url, None);
+        assert_eq!(loaded.recent_stations.len(), super::MAX_RECENT_STATIONS);
+        assert_eq!(loaded.recent_stations[0].name, "KEXP");
+        assert_eq!(
+            loaded.recent_stations[0].url,
+            "https://kexp.streamguys1.com/kexp160.aac"
+        );
+        assert_eq!(loaded.recent_stations[0].genre, "eclectic");
+        assert_eq!(loaded.recent_stations[0].favicon, None);
+        assert!(loaded.recent_stations.iter().all(|s| s.validate().is_ok()));
+        assert!(
+            loaded
+                .recent_stations
+                .iter()
+                .all(|s| s.name != "KEXP Duplicate")
+        );
+        assert_eq!(loaded.heard_tracks.len(), super::MAX_HEARD_TRACKS);
+        assert_eq!(loaded.heard_tracks[0].title, "Weird Fishes");
+        assert_eq!(loaded.heard_tracks[0].artist.as_deref(), Some("Radiohead"));
+        assert_eq!(loaded.heard_tracks[0].station_name, "KEXP");
+
+        let _ = fs::remove_dir_all(root);
     }
 }
