@@ -28,6 +28,7 @@ use radio_slate::{
 const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ITUNES_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
+const MAX_ATTEMPTED_URLS: usize = 512;
 const MAX_CONCURRENT_ROW_FETCHES: usize = 4;
 
 struct Fetch {
@@ -310,14 +311,19 @@ impl ArtworkManager {
         {
             return;
         }
+        if self.attempted_urls.len() >= MAX_ATTEMPTED_URLS {
+            self.attempted_urls.clear();
+        }
         self.attempted_urls.insert(url.to_owned());
         if let Ok(fetch) = Fetch::image(url) {
             self.pending_row_images.push((url.to_owned(), fetch));
         }
     }
 
-    pub(crate) fn poll(&mut self) -> bool {
+    pub(crate) fn poll(&mut self) -> (bool, bool, Vec<Arc<Image>>) {
         let mut changed = false;
+        let mut slot_freed = false;
+        let mut evicted = Vec::new();
 
         if let Some((key, mut fetch)) = self.pending_itunes.take() {
             match fetch.poll() {
@@ -346,7 +352,9 @@ impl ArtworkManager {
                 Ok(None) => self.pending_deck_image = Some((url, fetch)),
                 Ok(Some(bytes)) => {
                     if let Some(image) = decode_image(bytes) {
-                        self.insert_image(url, image);
+                        if let Some(old) = self.insert_image(url, image) {
+                            evicted.push(old);
+                        }
                         changed = true;
                     }
                 }
@@ -359,17 +367,22 @@ impl ArtworkManager {
             match fetch.poll() {
                 Ok(None) => remaining.push((url, fetch)),
                 Ok(Some(bytes)) => {
+                    slot_freed = true;
                     if let Some(image) = decode_image(bytes) {
-                        self.insert_image(url, image);
+                        if let Some(old) = self.insert_image(url, image) {
+                            evicted.push(old);
+                        }
                         changed = true;
                     }
                 }
-                Err(_) => {}
+                Err(_) => {
+                    slot_freed = true;
+                }
             }
         }
         self.pending_row_images = remaining;
 
-        changed
+        (changed, slot_freed, evicted)
     }
 
     fn set_active_album_url(&mut self, url: String) {
@@ -388,16 +401,18 @@ impl ArtworkManager {
         self.pending_deck_image = Fetch::image(&url).ok().map(|fetch| (url, fetch));
     }
 
-    fn insert_image(&mut self, url: String, image: Arc<Image>) {
+    fn insert_image(&mut self, url: String, image: Arc<Image>) -> Option<Arc<Image>> {
+        let mut evicted_image = None;
         if !self.images.contains_key(&url) {
             if self.image_order.len() >= MAX_IMAGE_CACHE_ENTRIES
-                && let Some(evicted) = self.image_order.pop_front()
+                && let Some(evicted_key) = self.image_order.pop_front()
             {
-                self.images.remove(&evicted);
+                evicted_image = self.images.remove(&evicted_key);
             }
             self.image_order.push_back(url.clone());
         }
         self.images.insert(url, image);
+        evicted_image
     }
 }
 

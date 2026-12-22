@@ -100,6 +100,23 @@ pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
+pub const MIRROR_COUNT: usize = RADIO_BROWSER_MIRRORS.len();
+
+const RADIO_BROWSER_MIRRORS: &[&str] = &[
+    "all.api.radio-browser.info",
+    "de1.api.radio-browser.info",
+    "fi1.api.radio-browser.info",
+];
+
+pub const GENRES: &[(&str, &str)] = &[
+    ("Jazz", "jazz"),
+    ("Classical", "classical"),
+    ("Electronic", "electronic"),
+    ("Rock", "rock"),
+    ("News", "news"),
+    ("Ambient", "ambient"),
+];
+
 /// Own the process, not just the task waiting for its result.
 pub struct Search {
     child: Child,
@@ -108,8 +125,12 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn start(name: &str) -> Result<Self> {
-        let mut endpoint = Url::parse("https://all.api.radio-browser.info/json/stations/search")?;
+    pub fn start(name: &str, mirror_index: usize) -> Result<Self> {
+        let host = RADIO_BROWSER_MIRRORS
+            .get(mirror_index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
+        let mut endpoint = Url::parse(&format!("https://{host}/json/stations/search"))?;
         endpoint.query_pairs_mut().extend_pairs([
             ("name", name),
             ("hidebroken", "true"),
@@ -120,10 +141,29 @@ impl Search {
         Self::fetch_url(endpoint.as_str())
     }
 
-    pub fn top_stations() -> Result<Self> {
-        Self::fetch_url(
-            "https://all.api.radio-browser.info/json/stations/topclick/50?hidebroken=true",
-        )
+    pub fn by_genre(tag: &str, mirror_index: usize) -> Result<Self> {
+        let host = RADIO_BROWSER_MIRRORS
+            .get(mirror_index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
+        let mut endpoint = Url::parse(&format!("https://{host}/json/stations/bytagexact/{tag}"))?;
+        endpoint.query_pairs_mut().extend_pairs([
+            ("hidebroken", "true"),
+            ("order", "clickcount"),
+            ("reverse", "true"),
+            ("limit", "50"),
+        ]);
+        Self::fetch_url(endpoint.as_str())
+    }
+
+    pub fn top_stations(mirror_index: usize) -> Result<Self> {
+        let host = RADIO_BROWSER_MIRRORS
+            .get(mirror_index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
+        Self::fetch_url(&format!(
+            "https://{host}/json/stations/topclick/50?hidebroken=true"
+        ))
     }
 
     fn fetch_url(endpoint: &str) -> Result<Self> {

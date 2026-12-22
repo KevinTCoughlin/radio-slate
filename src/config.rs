@@ -15,6 +15,7 @@ pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac"
 const APP_DIR: &str = "radio-slate";
 const MAX_RECENT_STATIONS: usize = 25;
 const MAX_HEARD_TRACKS: usize = 100;
+const POPULAR_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
 
 fn default_fetch_album_artwork() -> bool {
     true
@@ -115,10 +116,23 @@ impl AppState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopularCache {
+    pub fetched_unix_secs: u64,
+    pub stations: Vec<Station>,
+}
+
+impl PopularCache {
+    pub fn is_fresh(&self, now_unix_secs: u64) -> bool {
+        now_unix_secs.saturating_sub(self.fetched_unix_secs) < POPULAR_CACHE_TTL_SECS
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FileStore {
     config_path: PathBuf,
     state_path: PathBuf,
+    popular_cache_path: PathBuf,
 }
 
 impl FileStore {
@@ -141,15 +155,32 @@ impl FileStore {
         Self {
             config_path: config_home.join(APP_DIR).join("config.json"),
             state_path: state_home.join(APP_DIR).join("state.json"),
+            popular_cache_path: state_home.join(APP_DIR).join("popular-cache.json"),
         }
     }
 
     #[cfg(test)]
     fn with_paths(config_path: PathBuf, state_path: PathBuf) -> Self {
+        let popular_cache_path = state_path.with_file_name("popular-cache.json");
         Self {
             config_path,
             state_path,
+            popular_cache_path,
         }
+    }
+
+    pub fn load_popular_cache(&self) -> Option<PopularCache> {
+        let raw = fs::read_to_string(&self.popular_cache_path).ok()?;
+        let mut cache: PopularCache = serde_json::from_str(&raw).ok()?;
+        for station in &mut cache.stations {
+            station.normalize();
+        }
+        cache.stations.retain(|s| s.validate().is_ok());
+        (!cache.stations.is_empty()).then_some(cache)
+    }
+
+    pub fn save_popular_cache(&self, cache: &PopularCache) -> anyhow::Result<()> {
+        self.write_json(&self.popular_cache_path, cache)
     }
 
     pub fn load_config_or_default(&self) -> AppConfig {

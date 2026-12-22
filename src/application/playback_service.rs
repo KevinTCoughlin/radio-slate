@@ -218,6 +218,12 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.playback_state.status_label()
     }
 
+    /// Raw live track string reported by the active player, before parsing.
+    pub fn current_track_raw(&self) -> Option<String> {
+        self.session.as_ref()?;
+        self.player.current_track_raw()
+    }
+
     /// Parsed and filtered live track metadata for the currently playing
     /// station, when the active player reports ICY/stream titles.
     pub fn current_track(&self) -> Option<crate::core::metadata::AudioTrackInfo> {

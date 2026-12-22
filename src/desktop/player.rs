@@ -48,6 +48,10 @@ impl<P: AudioPlayback + Default> Player<P> {
         self.state() != PlaybackState::Stopped
     }
 
+    pub fn current_track_raw(&self) -> Option<String> {
+        self.service.current_track_raw()
+    }
+
     pub fn current_track(&self) -> Option<radio_slate::core::metadata::AudioTrackInfo> {
         self.service.current_track()
     }
