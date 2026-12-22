@@ -1,0 +1,288 @@
+//! Parses ICY (SHOUTcast/Icecast) and broadcaster-HLS stream metadata into
+//! structured track info.
+//!
+//! Ported from ShoutKit iOS's `ICYMetadataParser.swift`: handles classic
+//! `StreamTitle='Artist - Song';`, comma-separated HLS (`title="...",artist=...`),
+//! Triton Digital cue blocks (`text="Spot Block End" amgTrackId="..."`), and
+//! nested dialects, while suppressing ad-break cues and raw `key="value"` soup.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Parsed artist and title from a live radio stream's metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AudioTrackInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+}
+
+impl AudioTrackInfo {
+    pub fn new(title: Option<String>, artist: Option<String>) -> Self {
+        Self { title, artist }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none() && self.artist.is_none()
+    }
+}
+
+/// Keys recognized on their own even as the only field in a block.
+const RECOGNIZED_SINGLE_FIELD_KEYS: &[&str] = &[
+    "streamtitle",
+    "streamurl",
+    "title",
+    "artist",
+    "album",
+    "text",
+];
+
+/// Keys whose value bundles `"Artist - Title"` together, checked in priority order.
+const COMBINED_TITLE_KEYS: &[&str] = &["streamtitle", "text"];
+
+/// Triton Digital ad-break cue markers delivered in the `text` field.
+const AD_CUE_MARKERS: &[&str] = &["spot block start", "spot block end"];
+
+/// Backstop against pathological self-referencing metadata blocks.
+const MAX_NESTING_DEPTH: usize = 4;
+
+/// Parse raw ICY or broadcaster-HLS metadata into structured [`AudioTrackInfo`].
+pub fn parse_track(raw_metadata: &str) -> AudioTrackInfo {
+    parse(raw_metadata, 0)
+}
+
+fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
+    let suppressed = AudioTrackInfo::default();
+    if depth >= MAX_NESTING_DEPTH {
+        return suppressed;
+    }
+
+    if let Some(parsed_fields) = fields(raw_metadata) {
+        for key in COMBINED_TITLE_KEYS {
+            if let Some(combined) = parsed_fields.get(*key) {
+                return parse(combined, depth + 1);
+            }
+        }
+
+        if parsed_fields.contains_key("title") || parsed_fields.contains_key("artist") {
+            let title = parsed_fields
+                .get("title")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let artist = parsed_fields
+                .get("artist")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            return AudioTrackInfo::new(title, artist);
+        }
+
+        // Recognized wire format (e.g. cue metadata with only TrackId/length),
+        // but no title-bearing key — suppress rather than leak raw key soup.
+        return suppressed;
+    }
+
+    let info = split_artist_title(raw_metadata);
+    let Some(title) = info.title.as_deref() else {
+        return info;
+    };
+
+    // A leading " - " can hide a nested block from the tokenizer
+    // (e.g. `StreamTitle=' - text="Spot Block End" ...'`).
+    if fields(title).is_some() {
+        return parse(title, depth + 1);
+    }
+
+    if info.artist.is_none() && AD_CUE_MARKERS.contains(&title.to_lowercase().as_str()) {
+        return suppressed;
+    }
+
+    // Last-resort guard for dialects the tokenizer cannot decompose:
+    // `key="value"` / `key='value'` soup must never be displayed, while a bare
+    // `=` stays allowed for legitimate titles like `"E=MC²"`.
+    if contains_soup_marker(title) || info.artist.as_deref().is_some_and(contains_soup_marker) {
+        return suppressed;
+    }
+
+    info
+}
+
+fn contains_soup_marker(text: &str) -> bool {
+    text.contains("=\"") || text.contains("='")
+}
+
+/// Tokenize a wire-format metadata block into lowercased-key fields.
+///
+/// Returns `None` when the string does not fully decompose into `key=value`
+/// pairs, or decomposes into a single pair whose key is not independently
+/// recognizable (keeping legitimate titles like `"E=MC² - Song"` intact).
+pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
+    let mut parsed = HashMap::new();
+    let mut rest = raw_metadata;
+
+    loop {
+        rest = rest.trim_start_matches(|c: char| c == ';' || c == ',' || c.is_whitespace());
+        if rest.is_empty() {
+            break;
+        }
+        let eq = rest.find('=')?;
+        let key = rest[..eq].trim().to_lowercase();
+        if key.is_empty() || !key.chars().all(is_key_char) {
+            return None;
+        }
+        rest = &rest[eq + 1..];
+
+        let value = if let Some(quote) = rest.chars().next().filter(|&c| c == '\'' || c == '"') {
+            rest = &rest[quote.len_utf8()..];
+            if let Some((start, end)) = closing_quote(rest, quote) {
+                let val = rest[..start].to_owned();
+                rest = &rest[end..];
+                val
+            } else {
+                let val = rest.to_owned();
+                rest = "";
+                val
+            }
+        } else if let Some(sep) = unquoted_separator(rest) {
+            let val = rest[..sep].to_owned();
+            rest = &rest[sep..];
+            val
+        } else {
+            let val = rest.to_owned();
+            rest = "";
+            val
+        };
+
+        parsed.insert(key, value);
+    }
+
+    if parsed.len() >= 2
+        || parsed
+            .keys()
+            .any(|k| RECOGNIZED_SINGLE_FIELD_KEYS.contains(&k.as_str()))
+    {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn unquoted_separator(text: &str) -> Option<usize> {
+    for (idx, ch) in text.char_indices() {
+        if (ch == ';' || ch == ',') && looks_like_field_boundary(&text[idx + ch.len_utf8()..]) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn closing_quote(text: &str, quote: char) -> Option<(usize, usize)> {
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(quote) {
+        let start = offset + rel;
+        let end = start + quote.len_utf8();
+        if looks_like_field_boundary(&text[end..]) {
+            return Some((start, end));
+        }
+        offset = end;
+    }
+    None
+}
+
+fn looks_like_field_boundary(after: &str) -> bool {
+    let trimmed = after.trim_start_matches(|c: char| c == ';' || c == ',' || c.is_whitespace());
+    if trimmed.is_empty() {
+        return true;
+    }
+    let key_len = trimmed
+        .char_indices()
+        .take_while(|(_, c)| is_key_char(*c))
+        .last()
+        .map_or(0, |(idx, c)| idx + c.len_utf8());
+    key_len > 0 && trimmed[key_len..].starts_with('=')
+}
+
+fn is_key_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Split `"Artist - Title"` on the first `" - "` separator without trimming
+/// before searching, so leading empty-artist separators like `" - Orphan"`
+/// are preserved and stripped cleanly.
+fn split_artist_title(stream_title: &str) -> AudioTrackInfo {
+    let Some((artist_raw, title_raw)) = stream_title.split_once(" - ") else {
+        let trimmed = stream_title.trim();
+        return AudioTrackInfo::new((!trimmed.is_empty()).then(|| trimmed.to_owned()), None);
+    };
+
+    let artist = artist_raw.trim();
+    let title = title_raw.trim();
+    AudioTrackInfo::new(
+        (!title.is_empty()).then(|| title.to_owned()),
+        (!artist.is_empty()).then(|| artist.to_owned()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_artist_and_title() {
+        assert_eq!(
+            parse_track("Radiohead - Weird Fishes"),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+    }
+
+    #[test]
+    fn parses_classic_icy_with_apostrophe_in_title() {
+        assert_eq!(
+            parse_track("StreamTitle='Fleetwood Mac - Don't Stop';StreamUrl='';"),
+            AudioTrackInfo::new(Some("Don't Stop".into()), Some("Fleetwood Mac".into()))
+        );
+    }
+
+    #[test]
+    fn parses_hls_separate_title_and_artist_with_comma_in_artist() {
+        assert_eq!(
+            parse_track(r#"title="EARFQUAKE",artist=Tyler, The Creator"#),
+            AudioTrackInfo::new(Some("EARFQUAKE".into()), Some("Tyler, The Creator".into()))
+        );
+    }
+
+    #[test]
+    fn suppresses_triton_ad_cue_and_nested_iheart_blocks() {
+        assert_eq!(
+            parse_track(
+                r#"StreamTitle=' - text="Spot Block End" amgTrackId="9876543" length="00:00:00"';"#
+            ),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"TrackId="123" length="00:03:00""#),
+            AudioTrackInfo::default()
+        );
+    }
+
+    #[test]
+    fn preserves_bare_equals_but_suppresses_quoted_key_soup() {
+        assert_eq!(
+            parse_track("Mariah Carey - E=MC²"),
+            AudioTrackInfo::new(Some("E=MC²".into()), Some("Mariah Carey".into()))
+        );
+        assert_eq!(
+            parse_track(r#"bad-key="value" - Song"#),
+            AudioTrackInfo::default()
+        );
+    }
+
+    #[test]
+    fn handles_leading_empty_artist_separator() {
+        assert_eq!(
+            parse_track(" - Orphan Title"),
+            AudioTrackInfo::new(Some("Orphan Title".into()), None)
+        );
+    }
+}

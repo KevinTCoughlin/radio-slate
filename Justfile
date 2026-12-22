@@ -30,6 +30,9 @@ desktop:
 install-desktop:
     bash scripts/install-shoutkit.sh
 
+install-macos:
+    bash scripts/install-macos.sh
+
 list:
     cargo run -- --list --format json
 

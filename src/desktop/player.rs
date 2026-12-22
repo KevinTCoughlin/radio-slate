@@ -8,16 +8,36 @@ use radio_slate::{
 /// runs a new search or removes it from the library.
 pub struct Player<P: AudioPlayback> {
     pub current: Station,
+    equalizer: radio_slate::core::playback::EqualizerPreset,
     service: PlaybackService<InMemoryStationRepository, P>,
 }
 
 impl<P: AudioPlayback + Default> Player<P> {
+    #[cfg(test)]
     pub fn new(station: Station) -> Self {
+        Self::with_equalizer(
+            station,
+            radio_slate::core::playback::EqualizerPreset::default(),
+        )
+    }
+
+    pub fn with_equalizer(
+        station: Station,
+        equalizer: radio_slate::core::playback::EqualizerPreset,
+    ) -> Self {
         let store = InMemoryStationRepository::with_seed_stations(vec![station.clone()]);
+        let service = PlaybackService::new(store, P::default());
+        service.set_equalizer_preset(equalizer);
         Self {
             current: station,
-            service: PlaybackService::new(store, P::default()),
+            equalizer,
+            service,
         }
+    }
+
+    pub fn set_equalizer(&mut self, preset: radio_slate::core::playback::EqualizerPreset) {
+        self.equalizer = preset;
+        self.service.set_equalizer_preset(preset);
     }
 
     pub fn state(&self) -> PlaybackState {
@@ -26,6 +46,14 @@ impl<P: AudioPlayback + Default> Player<P> {
 
     pub fn active(&self) -> bool {
         self.state() != PlaybackState::Stopped
+    }
+
+    pub fn current_track_raw(&self) -> Option<String> {
+        self.service.current_track_raw()
+    }
+
+    pub fn current_track(&self) -> Option<radio_slate::core::metadata::AudioTrackInfo> {
+        self.service.current_track()
     }
 
     pub fn poll(&mut self) -> Option<PlaybackError> {
@@ -40,7 +68,7 @@ impl<P: AudioPlayback + Default> Player<P> {
     pub fn play(&mut self, station: Station) -> Result<(), PlaybackError> {
         if self.current != station {
             self.stop()?;
-            *self = Self::new(station);
+            *self = Self::with_equalizer(station, self.equalizer);
         }
         self.service.select_default_station()?;
         self.service.play_selected().map(|_| ())

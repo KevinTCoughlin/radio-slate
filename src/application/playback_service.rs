@@ -218,6 +218,25 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.playback_state.status_label()
     }
 
+    /// Raw live track string reported by the active player, before parsing.
+    pub fn current_track_raw(&self) -> Option<String> {
+        self.session.as_ref()?;
+        self.player.current_track_raw()
+    }
+
+    /// Parsed and filtered live track metadata for the currently playing
+    /// station, when the active player reports ICY/stream titles.
+    pub fn current_track(&self) -> Option<crate::core::metadata::AudioTrackInfo> {
+        let station = self.session.as_ref().map(|s| &s.station)?;
+        let raw = self.player.current_track_raw()?;
+        let info = crate::core::metadata::parse_track(&raw);
+        crate::core::metadata::is_likely_song_title(&info, &station.name).then_some(info)
+    }
+
+    pub fn set_equalizer_preset(&self, preset: crate::core::playback::EqualizerPreset) {
+        self.player.set_equalizer_preset(preset);
+    }
+
     /// Play the selected station.
     ///
     /// A station whose URL names a playlist (`.pls`, `.m3u`, `.xspf`,

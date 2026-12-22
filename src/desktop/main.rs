@@ -1,10 +1,15 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod artwork;
 mod directory;
 mod player;
 mod view;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use gpui::{
@@ -16,6 +21,11 @@ use gpui_component::{
     input::{InputEvent, InputState},
 };
 use radio_slate::{
+    config::{AppConfig, AppState, FileStore, PopularCache},
+    core::{
+        metadata::AudioTrackInfo,
+        playback::{EqualizerPreset, SleepTimer},
+    },
     domain::{PlaybackState, Station, StationRepository},
     infrastructure::{HttpAudioPlayer, JsonStationRepository},
 };
@@ -30,7 +40,34 @@ use player::Player;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Discover,
+    Recent,
     Library,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecentView {
+    Stations,
+    Tracks,
+}
+
+#[derive(Clone)]
+enum SearchQuery {
+    Name(String),
+    Genre(&'static str),
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn merge_stations(base: &mut Vec<Station>, incoming: Vec<Station>) {
+    for station in incoming {
+        if !base.iter().any(|s| s.url == station.url) {
+            base.push(station);
+        }
+    }
 }
 
 enum DirectorySearch {
@@ -52,9 +89,24 @@ pub(crate) struct Desktop {
     focus: FocusHandle,
     input: Entity<InputState>,
     search: Option<DirectorySearch>,
+    search_query: Option<SearchQuery>,
+    search_mirror: usize,
+    popular_fetch: Option<DirectorySearch>,
+    popular_mirror: usize,
+    active_genre: Option<&'static str>,
+    recent_view: RecentView,
     showing_results: bool,
     message: Option<String>,
-    artwork: Arc<Image>,
+    default_artwork: Arc<Image>,
+    artwork_manager: artwork::ArtworkManager,
+    last_raw_track: Option<String>,
+    now_playing: Option<AudioTrackInfo>,
+    store: FileStore,
+    config: AppConfig,
+    app_state: AppState,
+    sleep_timer: SleepTimer,
+    sleep_minutes: u64,
+    sleep_remaining_secs: Option<u64>,
 }
 
 impl Desktop {
@@ -97,6 +149,17 @@ impl Desktop {
                             std::process::exit(exit_status(signal));
                         }
                         this.poll_search(cx);
+                        this.poll_popular(cx);
+                        let (art_changed, slot_freed, evicted) = this.artwork_manager.poll();
+                        for image in evicted {
+                            image.remove_asset(cx);
+                        }
+                        if slot_freed {
+                            this.prefetch_visible_favicons();
+                        }
+                        if art_changed {
+                            cx.notify();
+                        }
                         if let Some(error) = this.player.poll() {
                             this.message = Some(error.to_string());
                             cx.notify();
@@ -104,6 +167,8 @@ impl Desktop {
                         if this.state != this.player.state() {
                             this.sync(cx);
                         }
+                        this.sync_track(cx);
+                        this.poll_sleep_timer(cx);
                         #[cfg(target_os = "linux")]
                         for command in rx.try_iter() {
                             this.command(command, cx);
@@ -123,8 +188,31 @@ impl Desktop {
         })
         .detach();
 
-        Self {
-            player: Player::new(featured[0].clone()),
+        let store = FileStore::from_env();
+        let config = store.load_config_or_default();
+        let app_state = store.load_state_or_default();
+        let mut featured = featured;
+        let cached_popular = if featured.len() > 1 {
+            store.load_popular_cache()
+        } else {
+            None
+        };
+        let needs_popular_refresh = cached_popular
+            .as_ref()
+            .is_none_or(|cache| !cache.is_fresh(now_unix_secs()));
+        if let Some(cache) = cached_popular {
+            merge_stations(&mut featured, cache.stations);
+        }
+        let popular_fetch = (featured.len() > 1 && needs_popular_refresh)
+            .then(|| {
+                directory::Search::top_stations(0)
+                    .ok()
+                    .map(DirectorySearch::Reading)
+            })
+            .flatten();
+
+        let mut desktop = Self {
+            player: Player::with_equalizer(featured[0].clone(), config.equalizer_preset),
             state: PlaybackState::Stopped,
             #[cfg(target_os = "linux")]
             mpris,
@@ -137,18 +225,156 @@ impl Desktop {
             focus,
             input,
             search: None,
+            search_query: None,
+            search_mirror: 0,
+            popular_fetch,
+            popular_mirror: 0,
+            active_genre: None,
+            recent_view: RecentView::Stations,
             showing_results: false,
             message: None,
-            artwork: Arc::new(Image::from_bytes(
+            default_artwork: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 include_bytes!("../../assets/dial.svg").to_vec(),
             )),
-        }
+            artwork_manager: artwork::ArtworkManager::default(),
+            last_raw_track: None,
+            now_playing: None,
+            store,
+            config,
+            app_state,
+            sleep_timer: SleepTimer::new(),
+            sleep_minutes: 0,
+            sleep_remaining_secs: None,
+        };
+        desktop.prefetch_visible_favicons();
+        desktop
     }
 
     fn shutdown(&mut self) {
         self.search = None;
+        self.popular_fetch = None;
+        self.artwork_manager.cancel_all();
         let _ = self.player.stop();
+    }
+
+    fn sync_track(&mut self, cx: &mut Context<Self>) {
+        let raw = if self.player.active() {
+            self.player.current_track_raw()
+        } else {
+            None
+        };
+        if raw == self.last_raw_track {
+            return;
+        }
+        self.last_raw_track = raw;
+        let track = if self.player.active() {
+            self.player.current_track()
+        } else {
+            None
+        };
+        if track == self.now_playing {
+            return;
+        }
+        self.now_playing = track;
+        if let Some(track) = &self.now_playing {
+            if self
+                .app_state
+                .record_heard_track(track, &self.player.current.name)
+            {
+                let _ = self.store.save_state(&self.app_state);
+            }
+            if self.config.fetch_album_artwork {
+                self.artwork_manager.request_album_art(track);
+            } else {
+                self.artwork_manager.clear_album_art();
+            }
+        } else {
+            self.artwork_manager.clear_album_art();
+        }
+        cx.notify();
+    }
+
+    fn poll_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        if !self.sleep_timer.is_armed() {
+            return;
+        }
+        let now = Instant::now();
+        if self.sleep_timer.poll_expired(now) {
+            self.sleep_minutes = 0;
+            self.sleep_remaining_secs = None;
+            self.set_playing(false, cx);
+            return;
+        }
+        let remaining = self.sleep_timer.remaining(now).map(|d| d.as_secs());
+        if remaining != self.sleep_remaining_secs {
+            self.sleep_remaining_secs = remaining;
+            cx.notify();
+        }
+    }
+
+    fn cycle_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        let next = match self.sleep_minutes {
+            0 => 15,
+            15 => 30,
+            30 => 60,
+            60 => 90,
+            _ => 0,
+        };
+        self.sleep_minutes = next;
+        if next == 0 {
+            self.sleep_timer.cancel();
+            self.sleep_remaining_secs = None;
+        } else {
+            let duration = Duration::from_secs(next * 60);
+            self.sleep_timer.arm(duration, Instant::now());
+            self.sleep_remaining_secs = Some(duration.as_secs());
+        }
+        cx.notify();
+    }
+
+    fn cycle_equalizer(&mut self, cx: &mut Context<Self>) {
+        let next: EqualizerPreset = self.config.equalizer_preset.next();
+        self.config.equalizer_preset = next;
+        let _ = self.store.save_config(&self.config);
+        self.player.set_equalizer(next);
+        if self.player.active() {
+            let station = self.player.current.clone();
+            self.message = self.player.play(station).err().map(|e| e.to_string());
+        }
+        self.sync(cx);
+    }
+
+    fn toggle_album_artwork(&mut self, cx: &mut Context<Self>) {
+        self.config.fetch_album_artwork = !self.config.fetch_album_artwork;
+        let _ = self.store.save_config(&self.config);
+        if self.config.fetch_album_artwork
+            && let Some(track) = &self.now_playing
+        {
+            self.artwork_manager.request_album_art(track);
+        } else {
+            self.artwork_manager.clear_album_art();
+        }
+        cx.notify();
+    }
+
+    fn record_recent(&mut self, station: &Station, cx: &mut Context<Self>) {
+        self.app_state.record_recent_station(station.clone());
+        let _ = self.store.save_state(&self.app_state);
+        if self.tab == Tab::Recent {
+            self.filter(cx);
+        }
+    }
+
+    fn prefetch_visible_favicons(&mut self) {
+        if let Some(favicon) = self.player.current.favicon.clone() {
+            self.artwork_manager.request_station_favicon(&favicon);
+        }
+        for station in self.rows.iter().take(16) {
+            if let Some(favicon) = &station.favicon {
+                self.artwork_manager.request_station_favicon(favicon);
+            }
+        }
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -183,8 +409,16 @@ impl Desktop {
 
     fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
         let result = if playing {
-            self.player.play(self.player.current.clone())
+            let station = self.player.current.clone();
+            let res = self.player.play(station.clone());
+            if res.is_ok() {
+                self.record_recent(&station, cx);
+            }
+            res
         } else {
+            self.last_raw_track = None;
+            self.now_playing = None;
+            self.artwork_manager.clear_album_art();
             self.player.stop()
         };
         self.message = result.err().map(|e| e.to_string());
@@ -192,14 +426,20 @@ impl Desktop {
     }
 
     pub(crate) fn tune(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(station) = self.rows.get(index) else {
+        let Some(station) = self.rows.get(index).cloned() else {
             return;
         };
-        self.message = self
-            .player
-            .play(station.clone())
-            .err()
-            .map(|e| e.to_string());
+        self.last_raw_track = None;
+        self.now_playing = None;
+        self.artwork_manager.clear_album_art();
+        if let Some(favicon) = &station.favicon {
+            self.artwork_manager.request_station_favicon(favicon);
+        }
+        let result = self.player.play(station.clone());
+        if result.is_ok() {
+            self.record_recent(&station, cx);
+        }
+        self.message = result.err().map(|e| e.to_string());
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         self.sync(cx);
     }
@@ -230,11 +470,14 @@ impl Desktop {
     fn filter(&mut self, cx: &mut Context<Self>) {
         // Cancel the old request before updating the rows for the new filter.
         self.search = None;
+        self.search_query = None;
+        self.active_genre = None;
         self.showing_results = false;
         self.message = None;
         let text = self.input.read(cx).value().trim().to_lowercase();
         let source = match self.tab {
             Tab::Discover => &self.featured,
+            Tab::Recent => &self.app_state.recent_stations,
             Tab::Library => &self.library,
         };
         self.rows = source
@@ -244,6 +487,36 @@ impl Desktop {
             })
             .cloned()
             .collect();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.prefetch_visible_favicons();
+        cx.notify();
+    }
+
+    fn select_genre(
+        &mut self,
+        genre: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        if self.active_genre == genre && (genre.is_none() || self.showing_results) {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some(tag) = genre else {
+            self.filter(cx);
+            return;
+        };
+        self.active_genre = Some(tag);
+        self.start_directory_query(SearchQuery::Genre(tag), 0, cx);
+    }
+
+    fn set_recent_view(&mut self, view: RecentView, cx: &mut Context<Self>) {
+        if self.recent_view == view {
+            return;
+        }
+        self.recent_view = view;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -255,13 +528,29 @@ impl Desktop {
             return;
         }
         self.focus.focus(window, cx);
-        if self.tab == Tab::Library || self.search.is_some() {
+        if self.tab != Tab::Discover || self.search.is_some() {
             return;
         }
+        self.active_genre = None;
+        self.start_directory_query(SearchQuery::Name(query), 0, cx);
+    }
+
+    fn start_directory_query(
+        &mut self,
+        query: SearchQuery,
+        mirror_index: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.showing_results = true;
         self.rows.clear();
         self.message = None;
-        match directory::Search::start(&query) {
+        self.search_query = Some(query.clone());
+        self.search_mirror = mirror_index;
+        let started = match &query {
+            SearchQuery::Name(name) => directory::Search::start(name, mirror_index),
+            SearchQuery::Genre(tag) => directory::Search::by_genre(tag, mirror_index),
+        };
+        match started {
             Ok(search) => {
                 self.search = Some(DirectorySearch::Reading(search));
                 cx.notify();
@@ -294,14 +583,85 @@ impl Desktop {
     fn finish_search(&mut self, result: Result<Vec<Station>>, cx: &mut Context<Self>) {
         self.search = None;
         match result {
-            Ok(rows) => self.rows = rows,
+            Ok(rows) => {
+                self.search_query = None;
+                self.rows = rows;
+                self.prefetch_visible_favicons();
+            }
             Err(_) => {
+                let next_mirror = self.search_mirror + 1;
+                if next_mirror < directory::MIRROR_COUNT
+                    && let Some(query) = self.search_query.clone()
+                {
+                    self.start_directory_query(query, next_mirror, cx);
+                    return;
+                }
+                self.search_query = None;
                 self.message =
                     Some("Radio Browser unavailable. Check your connection and try again.".into());
             }
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    fn poll_popular(&mut self, cx: &mut Context<Self>) {
+        let Some(DirectorySearch::Reading(search)) = &mut self.popular_fetch else {
+            return;
+        };
+        match search.poll() {
+            Ok(None) => {}
+            Ok(Some(bytes)) => {
+                let task = cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { directory::parse_stations(&bytes) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.finish_popular(result, cx));
+                });
+                self.popular_fetch = Some(DirectorySearch::Parsing { _task: task });
+            }
+            Err(_) => {
+                self.retry_or_drop_popular();
+            }
+        }
+    }
+
+    fn retry_or_drop_popular(&mut self) {
+        let next = self.popular_mirror + 1;
+        if next < directory::MIRROR_COUNT
+            && let Ok(search) = directory::Search::top_stations(next)
+        {
+            self.popular_mirror = next;
+            self.popular_fetch = Some(DirectorySearch::Reading(search));
+        } else {
+            self.popular_fetch = None;
+        }
+    }
+
+    fn finish_popular(&mut self, result: Result<Vec<Station>>, cx: &mut Context<Self>) {
+        self.popular_fetch = None;
+        let Ok(popular) = result else {
+            self.retry_or_drop_popular();
+            return;
+        };
+        if popular.is_empty() {
+            return;
+        }
+        let _ = self.store.save_popular_cache(&PopularCache {
+            fetched_unix_secs: now_unix_secs(),
+            stations: popular.clone(),
+        });
+        merge_stations(&mut self.featured, popular);
+        if self.tab == Tab::Discover
+            && !self.showing_results
+            && self.search.is_none()
+            && self.input.read(cx).value().trim().is_empty()
+        {
+            self.rows = self.featured.clone();
+            self.prefetch_visible_favicons();
+            cx.notify();
+        }
     }
 
     fn save(&mut self, station: Station, cx: &mut Context<Self>) {

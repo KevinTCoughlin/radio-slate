@@ -1,8 +1,8 @@
-use super::{Desktop, Tab};
+use super::{Desktop, RecentView, Tab, directory};
 use gpui::Focusable;
 use gpui::{
-    AnimationExt, Context, Div, ElementId, FontWeight, KeyDownEvent, Role, SpringAnimation,
-    SpringConfig, Stateful, Window, div, img, prelude::*, px, rgb, uniform_list,
+    AnimationExt, Context, Div, ElementId, FontWeight, KeyDownEvent, ObjectFit, Role,
+    SpringAnimation, SpringConfig, Stateful, Window, div, img, prelude::*, px, rgb, uniform_list,
 };
 use gpui_component::{Sizable, input::Input};
 use gpui_kit_assets::{IconName as Icon, icon_assets};
@@ -117,14 +117,30 @@ impl Desktop {
             0.
         };
         let side = (width - 74.)
-            .min(f32::from(viewport.height) - title_height - 310.)
-            .max(140.);
+            .min(f32::from(viewport.height) - title_height - 344.)
+            .max(132.);
         let (label, color) = match self.state {
             PlaybackState::Stopped => ("Stopped", MUTED),
             PlaybackState::Buffering(_) => ("Connecting", 0xffb07d),
             PlaybackState::Playing(_) => ("Live", MINT),
         };
         let station = &self.player.current;
+        let deck_artwork = self
+            .artwork_manager
+            .deck_image(station.favicon.as_deref())
+            .unwrap_or_else(|| self.default_artwork.clone());
+        let (heading, subtitle) = if self.player.active()
+            && let Some(track) = &self.now_playing
+            && let Some(title) = &track.title
+        {
+            let sub = match &track.artist {
+                Some(artist) => format!("{artist}  ·  {}", station.name),
+                None => station.name.clone(),
+            };
+            (title.clone(), sub)
+        } else {
+            (station.name.clone(), station.genre.clone())
+        };
         column()
             .w(px(width))
             .flex_shrink_0()
@@ -161,8 +177,9 @@ impl Desktop {
                     ),
             )
             .child(
-                img(self.artwork.clone())
+                img(deck_artwork)
                     .size(px(side))
+                    .object_fit(ObjectFit::Cover)
                     .rounded_xl()
                     .shadow_lg(),
             )
@@ -176,16 +193,12 @@ impl Desktop {
                             .truncate()
                             .text_size(px(26.))
                             .font_weight(FontWeight::BOLD)
-                            .child(station.name.clone()),
+                            .child(heading),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(MUTED))
-                            .child(station.genre.clone()),
-                    ),
+                    .child(div().truncate().text_color(rgb(MUTED)).child(subtitle)),
             )
             .child(self.transport(cx))
+            .child(self.deck_pills(cx))
             .child(
                 div()
                     .text_xs()
@@ -198,11 +211,70 @@ impl Desktop {
             )
     }
 
+    fn deck_pills(&self, cx: &Context<Self>) -> Div {
+        let sleep_label = match self.sleep_remaining_secs {
+            Some(secs) => format!("Sleep {:02}:{:02}", secs / 60, secs % 60),
+            None => "Sleep".to_owned(),
+        };
+        let eq = self.config.equalizer_preset;
+        let eq_active = eq != radio_slate::core::playback::EqualizerPreset::Normal;
+        let art_on = self.config.fetch_album_artwork;
+        let pill = |id: &'static str, aria: &'static str, text: String, active: bool| {
+            button(id, aria)
+                .h(px(28.))
+                .px_3()
+                .bg(rgb(if active { 0x1d3537 } else { BACK }))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .text_xs()
+                .text_color(rgb(if active { MINT } else { MUTED }))
+                .child(text)
+        };
+        row()
+            .gap_2()
+            .justify_center()
+            .child(
+                pill(
+                    "sleep-timer",
+                    "Cycle sleep timer",
+                    sleep_label,
+                    self.sleep_remaining_secs.is_some(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.cycle_sleep_timer(cx);
+                })),
+            )
+            .child(
+                pill(
+                    "equalizer",
+                    "Cycle equalizer preset",
+                    format!("EQ {}", eq.label()),
+                    eq_active,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.cycle_equalizer(cx);
+                })),
+            )
+            .child(
+                pill(
+                    "album-art",
+                    "Toggle album artwork lookup",
+                    if art_on { "Art On" } else { "Art Off" }.to_owned(),
+                    art_on,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.toggle_album_artwork(cx);
+                })),
+            )
+    }
+
     fn tabs(&self, cx: &Context<Self>) -> Div {
         let tab = |kind, label: &'static str| {
             button(label, label)
                 .hover(|s| s.bg(rgb(HOVER)))
-                .w(px(108.))
+                .w(px(96.))
                 .h(px(40.))
                 .text_size(px(18.))
                 .text_color(rgb(if self.tab == kind { TEXT } else { MUTED }))
@@ -210,11 +282,17 @@ impl Desktop {
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.switch(kind, window, cx)))
         };
+        let marker_x = match self.tab {
+            Tab::Discover => 9.,
+            Tab::Recent => 105.,
+            Tab::Library => 201.,
+        };
         column()
             .gap_1()
             .child(
                 row()
                     .child(tab(Tab::Discover, "Discover"))
+                    .child(tab(Tab::Recent, "Recent"))
                     .child(tab(Tab::Library, "Library")),
             )
             .child(
@@ -225,8 +303,7 @@ impl Desktop {
                     .rounded_full()
                     .with_spring(
                         "tab-marker",
-                        SpringAnimation::new(SpringConfig::new(340., 29., 1.))
-                            .to(px(if self.tab == Tab::Library { 123. } else { 15. })),
+                        SpringAnimation::new(SpringConfig::new(340., 29., 1.)).to(px(marker_x)),
                         |marker, x| marker.ml(x),
                     ),
             )
@@ -251,6 +328,29 @@ impl Desktop {
         let colors = [0xffb383, 0x9dbdff, 0xd0a6ff, 0x88dbcd, 0xf3da8d, 0xf29bae];
         let accent = colors[i % colors.len()];
         let copy = station.clone();
+        let badge = if let Some(favicon) = station
+            .favicon
+            .as_deref()
+            .and_then(|url| self.artwork_manager.station_image(url))
+        {
+            div()
+                .size(px(42.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(rgb(PANEL))
+                .child(img(favicon).size_full().object_fit(ObjectFit::Cover))
+        } else {
+            row()
+                .justify_center()
+                .size(px(42.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .bg(rgb(accent))
+                .text_color(rgb(BACK))
+                .font_weight(FontWeight::BOLD)
+                .child(mark)
+        };
         div().h(px(68.)).py(px(2.)).child(
             row()
                 .h_full()
@@ -277,17 +377,7 @@ impl Desktop {
                                 this.tune(i, cx);
                             }
                         }))
-                        .child(
-                            row()
-                                .justify_center()
-                                .size(px(42.))
-                                .flex_shrink_0()
-                                .rounded_lg()
-                                .bg(rgb(accent))
-                                .text_color(rgb(BACK))
-                                .font_weight(FontWeight::BOLD)
-                                .child(mark),
-                        )
+                        .child(badge)
                         .child(
                             column()
                                 .flex_1()
@@ -343,19 +433,134 @@ impl Desktop {
         )
     }
 
+    fn heard_track_row(&self, i: usize) -> Div {
+        let track = &self.app_state.heard_tracks[i];
+        let subtitle = match &track.artist {
+            Some(artist) => format!("{artist}  ·  {}", track.station_name),
+            None => track.station_name.clone(),
+        };
+        div().h(px(60.)).py(px(2.)).child(
+            row()
+                .h_full()
+                .w_full()
+                .px_3()
+                .rounded_lg()
+                .bg(rgb(PANEL))
+                .gap_3()
+                .child(
+                    row()
+                        .justify_center()
+                        .size(px(34.))
+                        .flex_shrink_0()
+                        .rounded_lg()
+                        .bg(rgb(BACK))
+                        .text_color(rgb(MINT))
+                        .child(icon(Icon::AudioLines, 16.)),
+                )
+                .child(
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(track.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(subtitle),
+                        ),
+                ),
+        )
+    }
+
+    fn genre_pills(&self, cx: &Context<Self>) -> Div {
+        let pill = |label: &'static str, tag: Option<&'static str>| {
+            let active = self.active_genre == tag && (!self.showing_results || tag.is_some());
+            button(label, label)
+                .h(px(28.))
+                .px_3()
+                .bg(rgb(if active { 0x1d3537 } else { PANEL }))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .text_xs()
+                .text_color(rgb(if active { MINT } else { MUTED }))
+                .child(label)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.select_genre(tag, window, cx)),
+                )
+        };
+        let mut bar = row().gap_2().px_2().flex_wrap().child(pill("All", None));
+        for &(label, tag) in directory::GENRES {
+            bar = bar.child(pill(label, Some(tag)));
+        }
+        bar
+    }
+
+    fn recent_toggle(&self, cx: &Context<Self>) -> Div {
+        let chip = |view: RecentView, label: String| {
+            let active = self.recent_view == view;
+            button(
+                match view {
+                    RecentView::Stations => "recent-stations",
+                    RecentView::Tracks => "recent-tracks",
+                },
+                &label,
+            )
+            .h(px(28.))
+            .px_3()
+            .bg(rgb(if active { 0x1d3537 } else { PANEL }))
+            .hover(|s| s.bg(rgb(HOVER)))
+            .text_xs()
+            .text_color(rgb(if active { MINT } else { MUTED }))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_recent_view(view, cx)))
+        };
+        row()
+            .gap_2()
+            .px_2()
+            .child(chip(
+                RecentView::Stations,
+                format!("Stations  ·  {}", self.app_state.recent_stations.len()),
+            ))
+            .child(chip(
+                RecentView::Tracks,
+                format!("Tracks  ·  {}", self.app_state.heard_tracks.len()),
+            ))
+    }
+
     fn browser(&self, cx: &Context<Self>) -> Div {
         let discover = self.tab == Tab::Discover;
+        let showing_tracks = self.tab == Tab::Recent && self.recent_view == RecentView::Tracks;
         let caption = match self.tab {
             Tab::Library => "Saved stations",
-            Tab::Discover if self.showing_results => "Search results",
-            Tab::Discover => "Featured stations",
+            Tab::Recent if showing_tracks => "Heard tracks",
+            Tab::Recent => "Recently played",
+            Tab::Discover if self.showing_results => self.active_genre.unwrap_or("Search results"),
+            Tab::Discover => "Featured & popular",
         };
-        let hint = if self.search.is_some() {
+        let count = if showing_tracks {
+            self.app_state.heard_tracks.len()
+        } else {
+            self.rows.len()
+        };
+        let hint = if showing_tracks {
+            "Tracks announced by live stations will appear here."
+        } else if self.search.is_some() {
             "Searching Radio Browser…"
         } else if self.showing_results {
             "No matches. Try another station name."
         } else if discover {
             "Press Enter to search Radio Browser for this station."
+        } else if self.tab == Tab::Recent {
+            if self.app_state.recent_stations.is_empty() {
+                "Stations you play will appear here."
+            } else {
+                "No matching recent stations."
+            }
         } else if self.library.is_empty() {
             "Bookmark a station in Discover to save it here."
         } else {
@@ -366,42 +571,46 @@ impl Desktop {
             .min_w_0()
             .h_full()
             .p_6()
-            .gap_4()
+            .gap_3()
             .child(self.tabs(cx))
-            .child(
-                row()
-                    .gap_2()
-                    .px_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.input)
-                                .cleanable(true)
-                                .prefix(icon(Icon::Search, 16.)),
-                        ),
-                    )
-                    .when(discover, |s| {
-                        s.child(
-                            button("search", "Search Radio Browser")
-                                .h(px(34.))
-                                .px_4()
-                                .bg(rgb(HOVER))
-                                .text_sm()
-                                .text_color(rgb(MINT))
-                                .hover(|s| s.bg(rgb(0x34444e)))
-                                .child("Search")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                ),
+            .when(!showing_tracks, |s| {
+                s.child(
+                    row()
+                        .gap_2()
+                        .px_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.input)
+                                    .cleanable(true)
+                                    .prefix(icon(Icon::Search, 16.)),
+                            ),
                         )
-                    }),
-            )
+                        .when(discover, |s| {
+                            s.child(
+                                button("search", "Search Radio Browser")
+                                    .h(px(34.))
+                                    .px_4()
+                                    .bg(rgb(HOVER))
+                                    .text_sm()
+                                    .text_color(rgb(MINT))
+                                    .hover(|s| s.bg(rgb(0x34444e)))
+                                    .child("Search")
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .when(discover, |s| s.child(self.genre_pills(cx)))
+            .when(self.tab == Tab::Recent, |s| s.child(self.recent_toggle(cx)))
             .child(
                 row()
                     .px_3()
                     .justify_between()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child(format!("{caption}  ·  {}", self.rows.len()))
+                    .child(format!("{caption}  ·  {count}"))
                     .when(discover, |s| {
                         s.child(if self.showing_results {
                             "Radio Browser"
@@ -419,10 +628,20 @@ impl Desktop {
                         .child(message),
                 )
             })
-            .when(self.rows.is_empty() && self.message.is_none(), |s| {
+            .when(count == 0 && self.message.is_none(), |s| {
                 s.child(div().p_4().text_color(rgb(MUTED)).child(hint))
             })
-            .child(
+            .child(if showing_tracks {
+                uniform_list(
+                    "heard-tracks",
+                    self.app_state.heard_tracks.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                        range.map(|i| this.heard_track_row(i)).collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+            } else {
                 uniform_list(
                     "stations",
                     self.rows.len(),
@@ -432,8 +651,8 @@ impl Desktop {
                 )
                 .track_scroll(&self.scroll)
                 .flex_1()
-                .min_h_0(),
-            )
+                .min_h_0()
+            })
     }
 }
 

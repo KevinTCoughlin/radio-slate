@@ -16,37 +16,57 @@ pub fn featured() -> Result<Vec<Station>> {
             "Radio Paradise",
             "Eclectic",
             "https://stream.radioparadise.com/mp3-192",
+            "https://radioparadise.com/apple-touch-icon.png",
         ),
         (
             "NTS Radio 1",
             "Experimental",
             "https://stream-relay-geo.ntslive.net/stream",
+            "https://www.nts.live/apple-touch-icon.png",
         ),
         (
             "Radio Swiss Jazz",
             "Jazz",
             "https://stream.srg-ssr.ch/m/rsj/mp3_128",
+            "https://www.radioswissjazz.ch/apple-touch-icon.png",
         ),
-        ("WQXR", "Classical", "https://stream.wqxr.org/wqxr"),
+        (
+            "WQXR",
+            "Classical",
+            "https://stream.wqxr.org/wqxr",
+            "https://www.wqxr.org/apple-touch-icon.png",
+        ),
         (
             "WBEZ Chicago",
             "News & talk",
             "https://stream.wbez.org/wbez128.mp3",
+            "https://www.wbez.org/apple-touch-icon.png",
         ),
         (
             "Paradise Mellow",
             "Downtempo",
             "https://stream.radioparadise.com/mellow-192",
+            "https://radioparadise.com/apple-touch-icon.png",
         ),
-        ("New Sounds", "Contemporary", "https://stream.wqxr.org/q2"),
+        (
+            "New Sounds",
+            "Contemporary",
+            "https://stream.wqxr.org/q2",
+            "https://www.wqxr.org/apple-touch-icon.png",
+        ),
         (
             "NTS Radio 2",
             "Underground",
             "https://stream-relay-geo.ntslive.net/stream2",
+            "https://www.nts.live/apple-touch-icon.png",
         ),
     ]
     .into_iter()
-    .map(|(name, genre, url)| Station::new(name, url, genre).map_err(anyhow::Error::msg))
+    .map(|(name, genre, url, favicon)| {
+        Station::new(name, url, genre)
+            .map(|station| station.with_favicon(Some(favicon)))
+            .map_err(anyhow::Error::msg)
+    })
     .collect()
 }
 
@@ -70,7 +90,8 @@ pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
                 .as_str()
                 .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
                 .unwrap_or("Radio");
-            let station = Station::new(name, url, genre).ok()?;
+            let favicon = item["favicon"].as_str();
+            let station = Station::new(name, url, genre).ok()?.with_favicon(favicon);
             seen.insert(parsed).then_some(station)
         })
         .take(50)
@@ -78,6 +99,23 @@ pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
 }
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+pub const MIRROR_COUNT: usize = RADIO_BROWSER_MIRRORS.len();
+
+const RADIO_BROWSER_MIRRORS: &[&str] = &[
+    "all.api.radio-browser.info",
+    "de1.api.radio-browser.info",
+    "fi1.api.radio-browser.info",
+];
+
+pub const GENRES: &[(&str, &str)] = &[
+    ("Jazz", "jazz"),
+    ("Classical", "classical"),
+    ("Electronic", "electronic"),
+    ("Rock", "rock"),
+    ("News", "news"),
+    ("Ambient", "ambient"),
+];
 
 /// Own the process, not just the task waiting for its result.
 pub struct Search {
@@ -87,8 +125,12 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn start(name: &str) -> Result<Self> {
-        let mut endpoint = Url::parse("https://all.api.radio-browser.info/json/stations/search")?;
+    pub fn start(name: &str, mirror_index: usize) -> Result<Self> {
+        let host = RADIO_BROWSER_MIRRORS
+            .get(mirror_index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
+        let mut endpoint = Url::parse(&format!("https://{host}/json/stations/search"))?;
         endpoint.query_pairs_mut().extend_pairs([
             ("name", name),
             ("hidebroken", "true"),
@@ -96,6 +138,35 @@ impl Search {
             ("reverse", "true"),
             ("limit", "50"),
         ]);
+        Self::fetch_url(endpoint.as_str())
+    }
+
+    pub fn by_genre(tag: &str, mirror_index: usize) -> Result<Self> {
+        let host = RADIO_BROWSER_MIRRORS
+            .get(mirror_index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
+        let mut endpoint = Url::parse(&format!("https://{host}/json/stations/bytagexact/{tag}"))?;
+        endpoint.query_pairs_mut().extend_pairs([
+            ("hidebroken", "true"),
+            ("order", "clickcount"),
+            ("reverse", "true"),
+            ("limit", "50"),
+        ]);
+        Self::fetch_url(endpoint.as_str())
+    }
+
+    pub fn top_stations(mirror_index: usize) -> Result<Self> {
+        let host = RADIO_BROWSER_MIRRORS
+            .get(mirror_index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
+        Self::fetch_url(&format!(
+            "https://{host}/json/stations/topclick/50?hidebroken=true"
+        ))
+    }
+
+    fn fetch_url(endpoint: &str) -> Result<Self> {
         let mut command = curl_command()?;
         command
             .args([
@@ -114,7 +185,7 @@ impl Search {
                 "--user-agent",
                 concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
             ])
-            .arg(endpoint.as_str());
+            .arg(endpoint);
         Self::spawn(command)
     }
 

@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::domain::{PlaybackError, Station};
+use crate::{
+    core::playback::{EqualizerPreset, mpv_audio_filter},
+    domain::{PlaybackError, Station},
+};
 
 use super::process::background_command;
 
@@ -91,6 +94,15 @@ pub trait AudioPlayback {
         None
     }
 
+    /// The latest raw track title reported by the player (e.g. mpv `media-title`
+    /// from ICY metadata). `None` when not available or unsupported.
+    fn current_track_raw(&self) -> Option<String> {
+        None
+    }
+
+    /// Configure the active equalizer preset for subsequent stream launches.
+    fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -106,6 +118,7 @@ pub struct HttpAudioPlayer {
     observation: Mutex<Option<SharedObservation>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
+    equalizer: Mutex<EqualizerPreset>,
 }
 
 impl HttpAudioPlayer {
@@ -121,6 +134,7 @@ impl Default for HttpAudioPlayer {
             observation: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
+            equalizer: Mutex::new(EqualizerPreset::default()),
         }
     }
 }
@@ -145,14 +159,44 @@ const STARTED_MARKER: &str = "radio-slate:playback-started";
 
 const POSITION_PREFIX: &str = "radio-slate:position=";
 
+const TITLE_PREFIX: &str = "radio-slate:title=";
+
 #[derive(Default)]
 struct PlaybackObservation {
+    reports_start: bool,
     started: bool,
     last_position: Option<u64>,
     last_progress: Option<Instant>,
+    stream_url: String,
+    current_title: Option<String>,
 }
 
 impl PlaybackObservation {
+    fn for_mpv(url: &str) -> Self {
+        Self {
+            reports_start: true,
+            stream_url: url.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    fn for_ffplay(url: &str) -> Self {
+        Self {
+            reports_start: false,
+            stream_url: url.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    fn set_title(&mut self, raw_title: &str) {
+        let raw_title = raw_title.trim();
+        if raw_title.is_empty() || raw_title == self.stream_url {
+            self.current_title = None;
+        } else if self.current_title.as_deref() != Some(raw_title) {
+            self.current_title = Some(raw_title.to_owned());
+        }
+    }
+
     fn observe(&mut self, line: &[u8], now: Instant) {
         let mut line = line.trim_ascii_end();
         // Older mpv versions clear or move the terminal cursor even when
@@ -176,6 +220,19 @@ impl PlaybackObservation {
         {
             self.last_position = Some(position);
             self.last_progress = Some(now);
+        } else if let Some(raw_title) = line
+            .strip_prefix(TITLE_PREFIX.as_bytes())
+            .and_then(|value| std::str::from_utf8(value).ok())
+        {
+            self.set_title(raw_title);
+        } else if !self.reports_start
+            && let Ok(text) = std::str::from_utf8(line)
+            && let Some((key, value)) = text.split_once(':')
+        {
+            let key = key.trim();
+            if key.eq_ignore_ascii_case("StreamTitle") || key.eq_ignore_ascii_case("icy-title") {
+                self.set_title(value);
+            }
         }
     }
 }
@@ -183,25 +240,29 @@ impl PlaybackObservation {
 /// Longest line of mpv output kept while looking for playback observations.
 const MAX_OUTPUT_LINE: u64 = 4096;
 
-/// Keep the start marker and position updates in piped output.
+/// Keep the start marker, position updates, and live ICY title in piped output.
 /// `--no-terminal` would silence those too, so the
 /// terminal is kept from input with `--no-input-terminal` instead.
 ///
 /// [`NO_BACK_BUFFER`] keeps mpv from holding on to what it already played.
-fn mpv_args(url: &str) -> Vec<String> {
-    [
-        "--no-video",
-        "--really-quiet",
-        "--no-input-terminal",
-        "--msg-level=term-msg=info,statusline=status",
-        &format!("--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n"),
-        &format!("--term-playing-msg={STARTED_MARKER}"),
-        NO_BACK_BUFFER,
-        "--volume=70",
-        url,
-    ]
-    .map(String::from)
-    .to_vec()
+fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
+    let mut args = vec![
+        "--no-video".to_owned(),
+        "--really-quiet".to_owned(),
+        "--no-input-terminal".to_owned(),
+        "--msg-level=term-msg=info,statusline=status".to_owned(),
+        format!(
+            "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
+        ),
+        format!("--term-playing-msg={STARTED_MARKER}"),
+        NO_BACK_BUFFER.to_owned(),
+        "--volume=70".to_owned(),
+    ];
+    if let Some(af) = mpv_audio_filter(equalizer) {
+        args.push(format!("--af={af}"));
+    }
+    args.push(url.to_owned());
+    args
 }
 
 /// mpv keeps the stream it already played, to seek back in: up to 50 MiB,
@@ -270,13 +331,16 @@ fn player_command(name: &str) -> std::io::Result<Command> {
 type SharedObservation = Arc<Mutex<PlaybackObservation>>;
 
 /// Starts mpv and observes its playback. Falls back to ffplay on spawn failure.
-fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
+fn spawn_player(
+    url: &str,
+    equalizer: EqualizerPreset,
+) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
     let mpv = player_command("mpv").and_then(|mut command| {
         // Older mpv releases put status lines on stderr and the start marker
         // on stdout. A shared pipe keeps both in order for the reader.
         let (output, writer) = pipe()?;
         let child = command
-            .args(mpv_args(url))
+            .args(mpv_args(url, equalizer))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -286,7 +350,7 @@ fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), Playbac
 
     match mpv {
         Ok((child, output)) => {
-            let observation = SharedObservation::default();
+            let observation = Arc::new(Mutex::new(PlaybackObservation::for_mpv(url)));
             let observed = Arc::clone(&observation);
             let watched = std::thread::Builder::new()
                 .name("mpv-output".to_string())
@@ -297,12 +361,32 @@ fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), Playbac
         }
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
-                command
-                    .args(["-nodisp", "-autoexit", "-vn", "-loglevel", "quiet", url])
+                let (output, writer) = pipe()?;
+                let child = command
+                    .args([
+                        "-nodisp",
+                        "-autoexit",
+                        "-vn",
+                        "-nostats",
+                        "-loglevel",
+                        "info",
+                        url,
+                    ])
                     .stdin(Stdio::null())
-                    .spawn()
+                    .stdout(Stdio::null())
+                    .stderr(writer)
+                    .spawn()?;
+                Ok((child, output))
             })
-            .map(|child| (child, None))
+            .map(|(child, output)| {
+                let observation = Arc::new(Mutex::new(PlaybackObservation::for_ffplay(url)));
+                let observed = Arc::clone(&observation);
+                let watched = std::thread::Builder::new()
+                    .name("ffplay-output".to_string())
+                    .spawn(move || watch_playback(output, &observed))
+                    .ok();
+                (child, watched.map(|_| observation))
+            })
             .map_err(|error| {
                 PlaybackError::PlayerUnavailable(format!(
                     "Install mpv (recommended) or ffplay and make it available on PATH. mpv: {mpv_error}; ffplay: {error}"
@@ -315,7 +399,8 @@ impl AudioPlayback for HttpAudioPlayer {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
         self.stop_playback()?;
 
-        let (child, observation) = spawn_player(&station.url)?;
+        let equalizer = *recover_lock(&self.equalizer);
+        let (child, observation) = spawn_player(&station.url, equalizer)?;
         recover_lock(&self.active_child).replace(child);
         *recover_lock(&self.observation) = observation;
         recover_lock(&self.started).replace(Instant::now());
@@ -368,13 +453,26 @@ impl AudioPlayback for HttpAudioPlayer {
     fn playback_started(&self) -> Option<bool> {
         recover_lock(&self.observation)
             .as_ref()
-            .map(|observation| recover_lock(observation).started)
+            .and_then(|observation| {
+                let obs = recover_lock(observation);
+                obs.reports_start.then_some(obs.started)
+            })
     }
 
     fn last_playback_progress(&self) -> Option<Instant> {
         recover_lock(&self.observation)
             .as_ref()
             .and_then(|observation| recover_lock(observation).last_progress)
+    }
+
+    fn current_track_raw(&self) -> Option<String> {
+        recover_lock(&self.observation)
+            .as_ref()
+            .and_then(|observation| recover_lock(observation).current_title.clone())
+    }
+
+    fn set_equalizer_preset(&self, preset: EqualizerPreset) {
+        *recover_lock(&self.equalizer) = preset;
     }
 }
 
@@ -389,8 +487,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
-        PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit, STARTED_MARKER,
-        classify_exit, mpv_args, recover_lock, watch_playback,
+        EqualizerPreset, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
+        STARTED_MARKER, TITLE_PREFIX, classify_exit, mpv_args, recover_lock, watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -604,14 +702,16 @@ mod tests {
 
     #[test]
     fn mpv_prints_start_and_position_to_its_pipe() {
-        let args = mpv_args("https://radio.example/live.mp3");
+        let args = mpv_args("https://radio.example/live.mp3", EqualizerPreset::Normal);
         // `--no-terminal` would silence the marker too.
         assert!(!args.iter().any(|arg| arg == "--no-terminal"), "{args:?}");
         for expected in [
             "--really-quiet",
             "--no-input-terminal",
             "--msg-level=term-msg=info,statusline=status",
-            &format!("--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n"),
+            &format!(
+                "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
+            ),
             &format!("--term-playing-msg={STARTED_MARKER}"),
         ] {
             assert!(
@@ -629,6 +729,44 @@ mod tests {
         assert_eq!(
             args.last().map(String::as_str),
             Some("https://radio.example/live.mp3")
+        );
+    }
+
+    #[test]
+    fn observe_captures_live_title_and_ignores_stream_url_echo() {
+        let mut obs = PlaybackObservation::for_mpv("https://radio.example/live.mp3");
+        let now = Instant::now();
+        obs.observe(
+            format!("{TITLE_PREFIX}https://radio.example/live.mp3\n").as_bytes(),
+            now,
+        );
+        assert_eq!(obs.current_title, None);
+
+        obs.observe(
+            format!("{TITLE_PREFIX}Radiohead - Weird Fishes\n").as_bytes(),
+            now,
+        );
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Radiohead - Weird Fishes")
+        );
+
+        obs.observe(format!("{TITLE_PREFIX}   \n").as_bytes(), now);
+        assert_eq!(obs.current_title, None);
+    }
+
+    #[test]
+    fn observe_captures_ffplay_icy_stream_title_without_reporting_start() {
+        let mut obs = PlaybackObservation::for_ffplay("https://radio.example/live.mp3");
+        let now = Instant::now();
+        obs.observe(
+            b"    StreamTitle     : Khruangbin - Time (You and I)\n",
+            now,
+        );
+        assert!(!obs.reports_start);
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Khruangbin - Time (You and I)")
         );
     }
 
