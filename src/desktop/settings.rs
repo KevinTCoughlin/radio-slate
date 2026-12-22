@@ -99,6 +99,30 @@ pub(crate) const THIRD_PARTY_CREDITS: &[CreditEntry] = &[
         purpose: "Stream URL validation, query encoding, and directory mirror construction.",
     },
     CreditEntry {
+        name: "auto-launch & smappservice-rs",
+        version: "0.6 / 0.1",
+        license: "MIT",
+        purpose: "Launch-on-login integration via macOS SMAppService, XDG Autostart, and Windows Run.",
+    },
+    CreditEntry {
+        name: "souvlaki",
+        version: "0.9",
+        license: "MIT",
+        purpose: "macOS Now Playing / Control Center and Windows SMTC media controls.",
+    },
+    CreditEntry {
+        name: "rfd",
+        version: "0.18",
+        license: "MIT",
+        purpose: "Native OS file Open and Save dialogs for library import and backup.",
+    },
+    CreditEntry {
+        name: "thiserror & tracing",
+        version: "2.0 / 0.1",
+        license: "MIT OR Apache-2.0",
+        purpose: "Structured error derives and diagnostic logging.",
+    },
+    CreditEntry {
         name: "mpv / ffplay (external subprocesses)",
         version: "System",
         license: "GPL-2.0+ / LGPL-2.1+",
@@ -271,6 +295,7 @@ impl Desktop {
         let art_on = self.config.fetch_album_artwork;
         let glass_on = self.config.window_glass;
         let bar_hidden = self.config.hide_titlebar;
+        let login_on = self.launch_at_login;
         let data_dir = self.store.config_dir().map_or_else(
             || "Local config folder".to_owned(),
             |p| p.display().to_string(),
@@ -348,6 +373,47 @@ impl Desktop {
         let body = column()
             .gap_4()
             .pb_4()
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading("General"))
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Launch on Login"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child("Start ShoutKit automatically when signing in (macOS Login Items, XDG Autostart, Windows Run)."),
+                                    ),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "settings-login-toggle",
+                                    if login_on { "On" } else { "Off" }.to_owned(),
+                                    login_on,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.toggle_launch_at_login(cx);
+                                })),
+                            ),
+                    ),
+            ))
             .child(card(
                 palette,
                 column()

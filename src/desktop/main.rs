@@ -3,6 +3,7 @@
 mod artwork;
 mod directory;
 mod http;
+mod login_item;
 #[cfg(any(target_os = "macos", windows))]
 mod media_controls;
 mod player;
@@ -156,6 +157,7 @@ pub(crate) struct Desktop {
     sleep_timer: SleepTimer,
     sleep_minutes: u64,
     sleep_remaining_secs: Option<u64>,
+    launch_at_login: bool,
 }
 
 impl Desktop {
@@ -311,6 +313,7 @@ impl Desktop {
             sleep_timer: SleepTimer::new(),
             sleep_minutes: 0,
             sleep_remaining_secs: None,
+            launch_at_login: login_item::is_enabled(),
         };
         desktop.apply_window_appearance(window);
         desktop.prefetch_visible_favicons();
@@ -513,6 +516,29 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
+        let next = !self.launch_at_login;
+        match login_item::set_enabled(next) {
+            Ok(enabled) => {
+                self.launch_at_login = enabled;
+                self.message = Some(
+                    if enabled {
+                        "ShoutKit will open at login."
+                    } else {
+                        "Launch on login disabled."
+                    }
+                    .to_owned(),
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "launch-at-login update failed");
+                self.launch_at_login = login_item::is_enabled();
+                self.message = Some(format!("Launch on login failed. {error}"));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_settings(
         &mut self,
         view: SettingsView,
@@ -521,6 +547,7 @@ impl Desktop {
     ) {
         self.tab = Tab::Settings;
         self.settings_view = view;
+        self.launch_at_login = login_item::is_enabled();
         self.message = None;
         self.focus.focus(window, cx);
         cx.notify();
