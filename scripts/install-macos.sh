@@ -61,7 +61,36 @@ ditto "$stage/out/ShoutKit/ShoutKit.app" "$dest"
 plutil -replace CFBundleName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -lint "$dest/Contents/Info.plist" >/dev/null
-codesign --force --deep --sign - "$dest" >/dev/null 2>&1 || true
+xattr -cr "$dest" 2>/dev/null || true
+
+resolve_codesign_identity() {
+    if [[ -n ${SHOUTKIT_CODESIGN_IDENTITY:-} ]]; then
+        printf '%s\n' "$SHOUTKIT_CODESIGN_IDENTITY"
+        return 0
+    fi
+    local identities hash
+    identities=$(security find-identity -v -p codesigning 2>/dev/null || true)
+    for pattern in '"Developer ID Application:' '"Apple Development:'; do
+        hash=$(awk -v pat="$pattern" 'index($0, pat) && $2 ~ /^[0-9A-F]{40}$/ { print $2; exit }' <<< "$identities")
+        if [[ -n $hash ]]; then
+            printf '%s\n' "$hash"
+            return 0
+        fi
+    done
+    printf '%s\n' "-"
+}
+
+sign_id=$(resolve_codesign_identity)
+if [[ $sign_id != "-" ]]; then
+    if ! codesign --force --deep --options runtime --timestamp=none --sign "$sign_id" "$dest"; then
+        echo "Warning: failed signing with $sign_id, falling back to ad-hoc signature" >&2
+        sign_id="-"
+        codesign --force --deep --sign - "$dest"
+    fi
+else
+    codesign --force --deep --sign - "$dest"
+fi
+codesign --verify --deep --strict "$dest"
 
 open -n "$dest"
-echo "Installed and launched $dest"
+echo "Installed and launched $dest (signed with $sign_id)"
