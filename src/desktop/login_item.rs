@@ -15,6 +15,10 @@ use auto_launch::WindowsEnableMode;
 
 const APP_NAME: &str = "ShoutKit";
 
+#[cfg(target_os = "macos")]
+pub(crate) const LOGIN_ITEMS_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
+
 /// Resolve the launcher target path from the running executable.
 ///
 /// On macOS, when running inside a `.app` bundle, return the bundle directory
@@ -32,6 +36,24 @@ pub(crate) fn app_launch_path(exe: &Path) -> PathBuf {
 
 fn is_macos_app_bundle(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("app")
+}
+
+/// Whether the running executable lives inside a macOS `.app` bundle.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_running_from_app_bundle() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_macos_app_bundle(&app_launch_path(&exe)))
+}
+
+/// Inline status caption explaining OS approval requirements for launch on login.
+#[cfg(target_os = "macos")]
+pub(crate) fn approval_hint(enabled: bool) -> &'static str {
+    if !is_running_from_app_bundle() {
+        "SMAppService requires running from an installed ShoutKit.app bundle."
+    } else if enabled {
+        "If ShoutKit does not open at login, allow it in System Settings → General → Login Items."
+    } else {
+        "Uses macOS SMAppService. You may need to approve ShoutKit in System Settings → General → Login Items."
+    }
 }
 
 fn build_auto_launch() -> Result<(AutoLaunch, PathBuf)> {

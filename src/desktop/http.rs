@@ -19,6 +19,7 @@ pub(crate) struct FetchPolicy {
     pub timeout_secs: u64,
     pub allow_http: bool,
     pub follow_redirects: bool,
+    pub accept: Option<&'static str>,
 }
 
 impl FetchPolicy {
@@ -27,6 +28,7 @@ impl FetchPolicy {
         timeout_secs: 8,
         allow_http: false,
         follow_redirects: false,
+        accept: None,
     };
 
     pub(crate) const ITUNES_HTTPS: Self = Self {
@@ -34,6 +36,7 @@ impl FetchPolicy {
         timeout_secs: 8,
         allow_http: false,
         follow_redirects: false,
+        accept: None,
     };
 
     pub(crate) const IMAGE: Self = Self {
@@ -41,6 +44,15 @@ impl FetchPolicy {
         timeout_secs: 8,
         allow_http: true,
         follow_redirects: true,
+        accept: None,
+    };
+
+    pub(crate) const GITHUB_RELEASES_API: Self = Self {
+        max_bytes: 512 * 1024,
+        timeout_secs: 10,
+        allow_http: false,
+        follow_redirects: false,
+        accept: Some("application/vnd.github+json"),
     };
 }
 
@@ -70,6 +82,9 @@ impl BoundedFetch {
         command.arg(policy.timeout_secs.to_string());
         command.arg("--max-filesize");
         command.arg(policy.max_bytes.to_string());
+        if let Some(accept) = policy.accept {
+            command.args(["--header", &format!("Accept: {accept}")]);
+        }
         command.args([
             "--user-agent",
             concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
@@ -154,6 +169,16 @@ mod tests {
     use std::io::Read;
 
     use super::*;
+
+    #[test]
+    fn github_releases_policy_is_https_bounded_with_accept_header() {
+        let policy = FetchPolicy::GITHUB_RELEASES_API;
+        assert!(!policy.allow_http);
+        assert!(!policy.follow_redirects);
+        assert!(policy.max_bytes <= 1024 * 1024);
+        assert!(policy.timeout_secs <= 15);
+        assert_eq!(policy.accept, Some("application/vnd.github+json"));
+    }
 
     #[test]
     fn reader_rejects_oversized_output() -> Result<()> {

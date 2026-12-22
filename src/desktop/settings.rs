@@ -1,12 +1,21 @@
-use gpui::{Context, Div, FontWeight, Menu, MenuItem, SystemMenuType, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Menu, MenuItem, SystemMenuType, div, prelude::*, px};
+use gpui_component::{Sizable, spinner::Spinner};
 use gpui_kit_assets::IconName as Icon;
-use radio_slate::core::playback::{EqualizerPreset, SleepTimer};
+use radio_slate::{
+    config::AppearanceMode,
+    core::playback::{EqualizerPreset, SleepTimer},
+    infrastructure::{UpdateCheckState, log_file_path},
+};
 
+#[cfg(target_os = "macos")]
+use super::login_item;
 use super::{
-    Desktop, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings, OpenSourceCode,
-    PreviousStation, QuitApp, ReportIssue, ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit,
-    ToggleGlass, TogglePlayback, ToggleTitlebar,
-    view::{ACTIVE_BG, HOVER, MINT, MUTED, Palette, TEXT, button, column, icon, row},
+    CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
+    MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
+    OpenSourceCode, PreviousStation, QuitApp, ReportIssue, RevealLogFile, ShowAllApps,
+    ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit, ToggleGlass, TogglePlayback,
+    ToggleTitlebar, ZoomWindow,
+    view::{Palette, button, column, icon, row, tab_button},
 };
 
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/KevinTCoughlin/radio-slate";
@@ -16,8 +25,22 @@ pub(crate) const RADIO_BROWSER_URL: &str = "https://www.radio-browser.info";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsView {
-    Main,
+    General,
+    Audio,
+    Appearance,
+    Diagnostics,
+    About,
     Licenses,
+}
+
+impl SettingsView {
+    const TABS: &[(Self, &'static str, Icon)] = &[
+        (Self::General, "General", Icon::SlidersHorizontal),
+        (Self::Audio, "Audio", Icon::AudioLines),
+        (Self::Appearance, "Appearance", Icon::Palette),
+        (Self::Diagnostics, "Diagnostics", Icon::Activity),
+        (Self::About, "About", Icon::Info),
+    ];
 }
 
 pub(crate) struct BundledLicense {
@@ -64,13 +87,13 @@ pub(crate) const THIRD_PARTY_CREDITS: &[CreditEntry] = &[
     },
     CreditEntry {
         name: "gpui-component",
-        version: "1.0",
+        version: "1.1",
         license: "Apache-2.0",
-        purpose: "Input controls, icons, theme management, and root window wrapper.",
+        purpose: "Input controls, icons, spinner, theme management, and root window wrapper.",
     },
     CreditEntry {
         name: "gpui-kit-assets",
-        version: "1.0",
+        version: "1.1",
         license: "MIT / ISC",
         purpose: "Bundled SVG icon set powered by Lucide.",
     },
@@ -114,7 +137,7 @@ pub(crate) const THIRD_PARTY_CREDITS: &[CreditEntry] = &[
         name: "rfd",
         version: "0.18",
         license: "MIT",
-        purpose: "Native OS file Open and Save dialogs for library import and backup.",
+        purpose: "Native OS file Open and Save dialogs for library import, backup, and diagnostics.",
     },
     CreditEntry {
         name: "thiserror & tracing",
@@ -134,14 +157,24 @@ const VOLUME_PRESETS: &[u8] = &[25, 50, 70, 85, 100];
 
 /// Application menu bar shared with macOS native menus and desktop shortcuts.
 pub(crate) fn app_menus() -> Vec<Menu> {
+    let reveal_logs_label = if cfg!(target_os = "macos") {
+        "Reveal Logs in Finder"
+    } else {
+        "Reveal Log File"
+    };
     vec![
         Menu::new("ShoutKit").items([
             MenuItem::action("About ShoutKit", OpenAbout),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::action("Open Source Licenses…", OpenLicenses),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide ShoutKit", HideApp),
+            MenuItem::action("Hide Others", HideOtherApps),
+            MenuItem::action("Show All", ShowAllApps),
             MenuItem::separator(),
             MenuItem::action("Quit ShoutKit", QuitApp),
         ]),
@@ -160,22 +193,32 @@ pub(crate) fn app_menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Settings", OpenSettings),
         ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", MinimizeWindow),
+            MenuItem::action("Zoom", ZoomWindow),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
         Menu::new("Help").items([
             MenuItem::action("Source Code", OpenSourceCode),
             MenuItem::action("Report an Issue", ReportIssue),
             MenuItem::action("Radio-Browser", OpenRadioBrowser),
             MenuItem::action("Support ShoutKit", SupportShoutKit),
             MenuItem::separator(),
+            MenuItem::action(reveal_logs_label, RevealLogFile),
+            MenuItem::action("Export Diagnostics…", ExportDiagnostics),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Open Source Licenses…", OpenLicenses),
         ]),
     ]
 }
 
-fn section_heading(title: &str) -> Div {
+fn section_heading(palette: Palette, title: &str) -> Div {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MINT))
+        .text_color(palette.accent)
         .child(title.to_uppercase())
 }
 
@@ -192,27 +235,56 @@ fn card(palette: Palette, content: Div) -> Div {
         .gap_3()
 }
 
-fn chip_button(
+fn chip_button_base(
     palette: Palette,
     id: impl Into<gpui::ElementId>,
-    label: String,
+    aria_label: &str,
     active: bool,
 ) -> gpui::Stateful<Div> {
-    button(id, &label)
+    button(id, aria_label)
         .h(px(30.))
         .px_3()
-        .bg(if active { rgb(ACTIVE_BG) } else { palette.chip })
+        .bg(if active {
+            palette.active_bg
+        } else {
+            palette.chip
+        })
         .border_1()
         .border_color(palette.border)
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(move |s| s.bg(palette.hover))
         .text_xs()
         .font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::NORMAL
         })
-        .text_color(rgb(if active { MINT } else { TEXT }))
+        .text_color(if active { palette.accent } else { palette.text })
+}
+
+fn chip_button(
+    palette: Palette,
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    active: bool,
+) -> gpui::Stateful<Div> {
+    chip_button_base(palette, id, &label, active).child(label)
+}
+
+fn icon_chip_button(
+    palette: Palette,
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    glyph: Icon,
+    active: bool,
+) -> gpui::Stateful<Div> {
+    chip_button_base(palette, id, &label, active)
+        .gap_1p5()
+        .child(icon(glyph, 13.))
         .child(label)
+}
+
+fn is_safe_release_url(url: &str) -> bool {
+    url.starts_with("https://")
 }
 
 fn link_row(
@@ -234,7 +306,7 @@ fn link_row(
         .bg(palette.chip)
         .border_1()
         .border_color(palette.border)
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(move |s| s.bg(palette.hover))
         .justify_between()
         .cursor_pointer()
         .gap_3()
@@ -243,7 +315,7 @@ fn link_row(
                 .flex_1()
                 .min_w_0()
                 .gap_3()
-                .child(div().text_color(rgb(MINT)).child(icon(leading, 16.)))
+                .child(div().text_color(palette.accent).child(icon(leading, 16.)))
                 .child(
                     column()
                         .flex_1()
@@ -252,19 +324,34 @@ fn link_row(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT))
+                                .text_color(palette.text)
                                 .child(title),
                         )
                         .child(
                             div()
                                 .truncate()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(palette.muted)
                                 .child(subtitle),
                         ),
                 ),
         )
-        .child(div().text_color(rgb(MUTED)).child(icon(trailing, 15.)))
+        .child(div().text_color(palette.muted).child(icon(trailing, 15.)))
+}
+
+fn key_value_row(palette: Palette, key: &'static str, value: String) -> Div {
+    row()
+        .justify_between()
+        .gap_3()
+        .child(div().text_xs().text_color(palette.muted).child(key))
+        .child(
+            div()
+                .truncate()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text)
+                .child(value),
+        )
 }
 
 pub(crate) fn version_label() -> String {
@@ -278,13 +365,345 @@ pub(crate) fn version_label() -> String {
 
 impl Desktop {
     pub(super) fn settings_panel(&self, cx: &Context<Self>) -> Div {
-        match self.settings_view {
-            SettingsView::Main => self.settings_main(cx),
-            SettingsView::Licenses => self.licenses_panel(cx),
+        if self.settings_view == SettingsView::Licenses {
+            return self.licenses_panel(cx);
         }
+        let palette = self.palette();
+        let body = match self.settings_view {
+            SettingsView::General => self.settings_general_pane(cx),
+            SettingsView::Audio => self.settings_audio_pane(cx),
+            SettingsView::Appearance => self.settings_appearance_pane(cx),
+            SettingsView::Diagnostics => self.settings_diagnostics_pane(cx),
+            SettingsView::About => self.settings_about_pane(cx),
+            SettingsView::Licenses => unreachable!("handled above"),
+        };
+
+        let mut tab_bar = row()
+            .id("settings-tablist")
+            .gap_1p5()
+            .flex_wrap()
+            .role(gpui::Role::TabList);
+        for (idx, &(view, label, glyph)) in SettingsView::TABS.iter().enumerate() {
+            let active = self.settings_view == view;
+            tab_bar = tab_bar.child(
+                tab_button(("settings-tab", idx), label)
+                    .h(px(30.))
+                    .px_3()
+                    .gap_1p5()
+                    .bg(if active {
+                        palette.active_bg
+                    } else {
+                        palette.surface
+                    })
+                    .border_1()
+                    .border_color(palette.border)
+                    .hover(move |s| s.bg(palette.hover))
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .child(icon(glyph, 13.))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_settings(view, window, cx);
+                    })),
+            );
+        }
+
+        column()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(
+                row()
+                    .px_1()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.text)
+                            .child("Settings"),
+                    )
+                    .child(div().text_xs().text_color(palette.muted).child(
+                        if cfg!(target_os = "macos") {
+                            "Shortcut: ⌘,"
+                        } else {
+                            "Shortcut: Ctrl+,"
+                        },
+                    )),
+            )
+            .child(tab_bar)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
+                    .pr_1()
+                    .child(body),
+            )
     }
 
-    fn settings_main(&self, cx: &Context<Self>) -> Div {
+    fn settings_general_pane(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let art_on = self.config.fetch_album_artwork;
+        let login_on = self.launch_at_login;
+        let data_dir = self.store.config_dir().map_or_else(
+            || "Local config folder".to_owned(),
+            |p| p.display().to_string(),
+        );
+        #[cfg(target_os = "macos")]
+        let login_hint = Some(login_item::approval_hint(login_on));
+        #[cfg(not(target_os = "macos"))]
+        let login_hint: Option<&'static str> = None;
+
+        column()
+            .gap_4()
+            .pb_4()
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading(palette, "Startup"))
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Launch on Login"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child("Start ShoutKit automatically when signing in (macOS Login Items, XDG Autostart, Windows Run)."),
+                                    ),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "settings-login-toggle",
+                                    if login_on { "On" } else { "Off" }.to_owned(),
+                                    login_on,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.toggle_launch_at_login(cx);
+                                })),
+                            ),
+                    )
+                    .when_some(login_hint, |c, hint| {
+                        c.child(
+                            row()
+                                .gap_1p5()
+                                .text_color(palette.muted)
+                                .child(icon(Icon::Info, 13.))
+                                .child(div().text_xs().text_color(palette.muted).child(hint)),
+                        )
+                    }),
+            ))
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading(palette, "Privacy"))
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Fetch Album Artwork"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child("Queries Apple iTunes Search with artist and song title; disable to show station artwork only."),
+                                    ),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "settings-art-toggle",
+                                    if art_on { "On" } else { "Off" }.to_owned(),
+                                    art_on,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.toggle_album_artwork(cx);
+                                })),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Local History"),
+                                    )
+                                    .child(div().text_xs().text_color(palette.muted).child(format!(
+                                        "{} recent stations · {} heard tracks stored locally only",
+                                        self.app_state.recent_stations.len(),
+                                        self.app_state.heard_tracks.len()
+                                    ))),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "settings-clear-history",
+                                    "Clear All".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.request_clear_all_history(cx);
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child("ShoutKit has no analytics, no ads, and no accounts."),
+                    ),
+            ))
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading(palette, "Library & Backup"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(format!(
+                                "{} bookmarked stations · Data folder: {}",
+                                self.library.len(),
+                                data_dir
+                            )),
+                    )
+                    .child(
+                        row()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "import-file",
+                                    "Import File…".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.import_library_dialog(window, cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "save-backup",
+                                    "Save Backup…".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.export_library_dialog(window, cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "export-m3u",
+                                    "Copy M3U Playlist".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_library_m3u(cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "export-json",
+                                    "Copy JSON Backup".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_library_json(cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "reveal-data-dir",
+                                    if cfg!(target_os = "macos") {
+                                        "Reveal in Finder"
+                                    } else {
+                                        "Reveal Data Folder"
+                                    }
+                                    .to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.reveal_data_folder(cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "copy-data-dir",
+                                    "Copy Data Path".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_data_folder(cx);
+                                })),
+                            ),
+                    ),
+            ))
+    }
+
+    fn settings_audio_pane(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette();
         let sleep_status = match self.sleep_remaining_secs {
             Some(secs) => format!("Active · {:02}:{:02} remaining", secs / 60, secs % 60),
@@ -292,14 +711,6 @@ impl Desktop {
         };
         let eq = self.config.equalizer_preset;
         let volume = self.config.volume_percent;
-        let art_on = self.config.fetch_album_artwork;
-        let glass_on = self.config.window_glass;
-        let bar_hidden = self.config.hide_titlebar;
-        let login_on = self.launch_at_login;
-        let data_dir = self.store.config_dir().map_or_else(
-            || "Local config folder".to_owned(),
-            |p| p.display().to_string(),
-        );
 
         let mut sleep_row = row().gap_2().flex_wrap();
         for &(minutes, label) in SleepTimer::PRESETS_MINUTES {
@@ -370,55 +781,121 @@ impl Desktop {
             )),
         );
 
-        let body = column()
+        column()
             .gap_4()
             .pb_4()
             .child(card(
                 palette,
                 column()
                     .gap_3()
-                    .child(section_heading("General"))
                     .child(
                         row()
                             .justify_between()
-                            .gap_3()
+                            .child(section_heading(palette, "Sleep Timer"))
                             .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Launch on Login"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
-                                            .child("Start ShoutKit automatically when signing in (macOS Login Items, XDG Autostart, Windows Run)."),
-                                    ),
-                            )
-                            .child(
-                                chip_button(
-                                    palette,
-                                    "settings-login-toggle",
-                                    if login_on { "On" } else { "Off" }.to_owned(),
-                                    login_on,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.toggle_launch_at_login(cx);
-                                })),
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(sleep_status),
                             ),
-                    ),
+                    )
+                    .child(sleep_row),
             ))
             .child(card(
                 palette,
                 column()
                     .gap_3()
-                    .child(section_heading("Appearance"))
+                    .child(section_heading(palette, "Sound"))
+                    .child(
+                        column()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Equalizer Preset"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.accent)
+                                            .child(eq.label()),
+                                    ),
+                            )
+                            .child(eq_row),
+                    )
+                    .child(
+                        column()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Playback Volume"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.accent)
+                                            .child(format!("{volume}%")),
+                                    ),
+                            )
+                            .child(vol_row),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child("Sound changes restart the active stream immediately."),
+                    ),
+            ))
+    }
+
+    fn settings_appearance_pane(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let glass_on = self.config.window_glass;
+        let bar_hidden = self.config.hide_titlebar;
+        let current_mode = self.config.appearance;
+
+        let mut mode_row = row().gap_2().flex_wrap();
+        for (idx, &mode) in AppearanceMode::ALL.iter().enumerate() {
+            let glyph = match mode {
+                AppearanceMode::System => Icon::Monitor,
+                AppearanceMode::Light => Icon::Sun,
+                AppearanceMode::Dark => Icon::Moon,
+            };
+            let active = current_mode == mode;
+            mode_row = mode_row.child(
+                icon_chip_button(
+                    palette,
+                    ("appearance-mode", idx),
+                    mode.label().to_owned(),
+                    glyph,
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.set_appearance_mode(mode, window, cx);
+                })),
+            );
+        }
+
+        column()
+            .gap_4()
+            .pb_4()
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading(palette, "Color Appearance"))
                     .child(
                         row()
                             .justify_between()
@@ -432,12 +909,50 @@ impl Desktop {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Theme"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child("Follow system appearance or force Light or Dark mode."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.accent)
+                                    .child(current_mode.label()),
+                            ),
+                    )
+                    .child(mode_row),
+            ))
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading(palette, "Window Style"))
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
                                             .child("Liquid Glass / Acrylic"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(MUTED))
+                                            .text_color(palette.muted)
                                             .child("Frosted translucent window backdrop with desktop vibrancy."),
                                     ),
                             )
@@ -467,12 +982,13 @@ impl Desktop {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
                                             .child("Borderless Window (No Bar)"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(MUTED))
+                                            .text_color(palette.muted)
                                             .child("Hides the macOS traffic-light bar; drag the ShoutKit header to move."),
                                     ),
                             )
@@ -490,225 +1006,278 @@ impl Desktop {
                             ),
                     ),
             ))
+    }
+
+    fn settings_diagnostics_pane(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let data_dir = self
+            .store
+            .config_dir()
+            .map_or_else(|| "Unavailable".to_owned(), |p| p.display().to_string());
+        let log_path =
+            log_file_path().map_or_else(|| "stderr only".to_owned(), |p| p.display().to_string());
+        let last_error = self.last_error.clone().unwrap_or_else(|| "None".to_owned());
+
+        column()
+            .gap_4()
+            .pb_4()
             .child(card(
                 palette,
                 column()
-                    .gap_3()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(section_heading("Sleep Timer"))
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(sleep_status)),
-                    )
-                    .child(sleep_row),
-            ))
-            .child(card(
-                palette,
-                column()
-                    .gap_3()
-                    .child(section_heading("Sound"))
-                    .child(
-                        column()
-                            .gap_2()
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Equalizer Preset"),
-                                    )
-                                    .child(div().text_xs().text_color(rgb(MINT)).child(eq.label())),
-                            )
-                            .child(eq_row),
-                    )
-                    .child(
-                        column()
-                            .gap_2()
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Playback Volume"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(MINT))
-                                            .child(format!("{volume}%")),
-                                    ),
-                            )
-                            .child(vol_row),
-                    )
+                    .gap_2()
+                    .child(section_heading(palette, "System Snapshot"))
+                    .child(key_value_row(palette, "Version", version_label()))
+                    .child(key_value_row(
+                        palette,
+                        "Playback State",
+                        self.playback_state_label().to_owned(),
+                    ))
+                    .child(key_value_row(palette, "Last Error", last_error))
+                    .child(key_value_row(palette, "Data Folder", data_dir))
+                    .child(key_value_row(palette, "Log File", log_path))
                     .child(
                         div()
+                            .pt_1()
                             .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("Sound changes restart the active stream immediately."),
+                            .text_color(palette.muted)
+                            .child("Exported reports automatically redact stream credentials, query tokens, and Authorization headers."),
                     ),
             ))
             .child(card(
                 palette,
                 column()
                     .gap_3()
-                    .child(section_heading("Privacy"))
-                    .child(
-                        row()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Fetch Album Artwork"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
-                                            .child("Queries Apple iTunes Search with artist and song title; disable to show station artwork only."),
-                                    ),
-                            )
-                            .child(
-                                chip_button(
-                                    palette,
-                                    "settings-art-toggle",
-                                    if art_on { "On" } else { "Off" }.to_owned(),
-                                    art_on,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.toggle_album_artwork(cx);
-                                })),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Local History"),
-                                    )
-                                    .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                                        "{} recent stations · {} heard tracks stored locally only",
-                                        self.app_state.recent_stations.len(),
-                                        self.app_state.heard_tracks.len()
-                                    ))),
-                            )
-                            .child(
-                                chip_button(
-                                    palette,
-                                    "settings-clear-history",
-                                    "Clear All".to_owned(),
-                                    false,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.clear_all_history(cx);
-                                })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("ShoutKit has no analytics, no ads, and no accounts."),
-                    ),
-            ))
-            .child(card(
-                palette,
-                column()
-                    .gap_3()
-                    .child(section_heading("Library & Backup"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!(
-                                "{} bookmarked stations · Data folder: {}",
-                                self.library.len(),
-                                data_dir
-                            )),
-                    )
+                    .child(section_heading(palette, "Support Tools"))
                     .child(
                         row()
                             .gap_2()
                             .flex_wrap()
                             .child(
-                                chip_button(
+                                icon_chip_button(
                                     palette,
-                                    "import-file",
-                                    "Import File…".to_owned(),
+                                    "diag-reveal-data",
+                                    "Reveal Data Folder".to_owned(),
+                                    Icon::FolderOpen,
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.focus.focus(window, cx);
-                                    this.import_library_dialog(window, cx);
+                                    this.reveal_data_folder(cx);
                                 })),
+                            )
+                            .child(
+                                icon_chip_button(
+                                    palette,
+                                    "diag-reveal-log",
+                                    if cfg!(target_os = "macos") {
+                                        "Reveal Logs in Finder"
+                                    } else {
+                                        "Reveal Log File"
+                                    }
+                                    .to_owned(),
+                                    Icon::FileText,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.reveal_log_file(cx);
+                                })),
+                            )
+                            .child(
+                                icon_chip_button(
+                                    palette,
+                                    "diag-copy",
+                                    "Copy Diagnostics".to_owned(),
+                                    Icon::Copy,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_diagnostics(cx);
+                                })),
+                            )
+                            .child(
+                                icon_chip_button(
+                                    palette,
+                                    "diag-export",
+                                    "Export Diagnostics…".to_owned(),
+                                    Icon::Download,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.export_diagnostics_dialog(window, cx);
+                                })),
+                            ),
+                    ),
+            ))
+    }
+
+    fn settings_about_pane(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let include_pre = self.config.include_prereleases;
+        let checking = matches!(self.update_state, UpdateCheckState::Checking);
+
+        let update_status: Div = match &self.update_state {
+            UpdateCheckState::Idle => div()
+                .text_xs()
+                .text_color(palette.muted)
+                .child("Check GitHub Releases for newer ShoutKit versions."),
+            UpdateCheckState::Checking => row()
+                .gap_2()
+                .text_color(palette.accent)
+                .child(
+                    Spinner::new()
+                        .with_size(px(14.))
+                        .color(palette.accent.into()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child("Checking GitHub Releases…"),
+                ),
+            UpdateCheckState::UpToDate { current } => row()
+                .gap_1p5()
+                .text_color(palette.accent)
+                .child(icon(Icon::Check, 14.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text)
+                        .child(format!("ShoutKit {current} is up to date.")),
+                ),
+            UpdateCheckState::UpdateAvailable { current, latest } => {
+                let release_url = latest.html_url.clone();
+                let badge = if latest.prerelease {
+                    " (pre-release)"
+                } else {
+                    ""
+                };
+                row()
+                    .justify_between()
+                    .gap_3()
+                    .p_2p5()
+                    .rounded_lg()
+                    .bg(palette.info_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.accent)
+                                    .child(format!("Update available: {}{badge}", latest.name)),
+                            )
+                            .child(div().text_xs().text_color(palette.muted).child(format!(
+                                "Current: {current} → Latest: {}",
+                                latest.tag_name
+                            ))),
+                    )
+                    .when(is_safe_release_url(&release_url), |r| {
+                        r.child(
+                            chip_button(palette, "open-release", "Open Release".to_owned(), true)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.open_url(&release_url);
+                                })),
+                        )
+                    })
+            }
+            UpdateCheckState::Failed { message } => row()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(palette.warning)
+                        .child(format!("Update check failed: {message}")),
+                )
+                .child(
+                    icon_chip_button(
+                        palette,
+                        "retry-update-check",
+                        "Retry".to_owned(),
+                        Icon::RefreshCw,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.check_for_updates(cx);
+                    })),
+                ),
+        };
+
+        column()
+            .gap_4()
+            .pb_4()
+            .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(section_heading(palette, "Updates"))
+                            .child(
+                                icon_chip_button(
+                                    palette,
+                                    "check-updates",
+                                    if checking {
+                                        "Checking…"
+                                    } else {
+                                        "Check for Updates…"
+                                    }
+                                    .to_owned(),
+                                    Icon::RefreshCw,
+                                    false,
+                                )
+                                .when(checking, |b| b.opacity(0.6).cursor_default())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.check_for_updates(cx);
+                                })),
+                            ),
+                    )
+                    .child(update_status)
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text)
+                                            .child("Include Pre-releases / Nightly"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child("Offer alpha, beta, and release-candidate tags when checking for updates."),
+                                    ),
                             )
                             .child(
                                 chip_button(
                                     palette,
-                                    "save-backup",
-                                    "Save Backup…".to_owned(),
-                                    false,
+                                    "settings-prerelease-toggle",
+                                    if include_pre { "On" } else { "Off" }.to_owned(),
+                                    include_pre,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.focus.focus(window, cx);
-                                    this.export_library_dialog(window, cx);
-                                })),
-                            )
-                            .child(
-                                chip_button(
-                                    palette,
-                                    "export-m3u",
-                                    "Copy M3U Playlist".to_owned(),
-                                    false,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.copy_library_m3u(cx);
-                                })),
-                            )
-                            .child(
-                                chip_button(
-                                    palette,
-                                    "export-json",
-                                    "Copy JSON Backup".to_owned(),
-                                    false,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.copy_library_json(cx);
-                                })),
-                            )
-                            .child(
-                                chip_button(
-                                    palette,
-                                    "copy-data-dir",
-                                    "Copy Data Path".to_owned(),
-                                    false,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.focus(window, cx);
-                                    this.copy_data_folder(cx);
+                                    this.toggle_include_prereleases(cx);
                                 })),
                             ),
                     ),
@@ -720,11 +1289,11 @@ impl Desktop {
                     .child(
                         row()
                             .justify_between()
-                            .child(section_heading("About"))
+                            .child(section_heading(palette, "About"))
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(palette.muted)
                                     .child(format!("Version {}", version_label())),
                             ),
                     )
@@ -789,43 +1358,10 @@ impl Desktop {
                         div()
                             .pt_1()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(palette.muted)
                             .child("ShoutKit's code name is Holmdel, after the Bell Labs site in Holmdel, New Jersey where the cosmic microwave background was discovered. Station discovery is powered by Radio-Browser, a free, community-run directory."),
                     ),
-            ));
-
-        column()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .child(
-                row()
-                    .px_2()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Settings"),
-                    )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(
-                        if cfg!(target_os = "macos") {
-                            "Shortcut: ⌘,"
-                        } else {
-                            "Shortcut: Ctrl+,"
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_scroll)
-                    .pr_1()
-                    .child(body),
-            )
+            ))
     }
 
     fn licenses_panel(&self, cx: &Context<Self>) -> Div {
@@ -867,18 +1403,23 @@ impl Desktop {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
+                                    .text_color(palette.text)
                                     .child(format!("{}  ·  {}", entry.name, entry.version)),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(MINT))
+                                    .text_color(palette.accent)
                                     .child(entry.license),
                             ),
                     )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(entry.purpose)),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(entry.purpose),
+                    ),
             );
         }
 
@@ -892,7 +1433,7 @@ impl Desktop {
                     .child(
                         row()
                             .justify_between()
-                            .child(section_heading("Bundled License Texts"))
+                            .child(section_heading(palette, "Bundled License Texts"))
                             .child(
                                 chip_button(palette, "copy-license", "Copy Text".to_owned(), false)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -905,7 +1446,7 @@ impl Desktop {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(palette.muted)
                             .child(selected.summary),
                     )
                     .child(
@@ -916,7 +1457,7 @@ impl Desktop {
                             .border_1()
                             .border_color(palette.border)
                             .text_xs()
-                            .text_color(rgb(TEXT))
+                            .text_color(palette.text)
                             .child(selected.text),
                     ),
             ))
@@ -924,11 +1465,11 @@ impl Desktop {
                 palette,
                 column()
                     .gap_3()
-                    .child(section_heading("Dependencies & Attributions"))
+                    .child(section_heading(palette, "Dependencies & Attributions"))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(palette.muted)
                             .child("Key runtime crates and bundled assets shipped in ShoutKit GPUI. Full dependency metadata is tracked in Cargo.toml and Cargo.lock."),
                     )
                     .child(credit_list),
@@ -943,26 +1484,27 @@ impl Desktop {
                     row()
                         .gap_2()
                         .child(
-                            button("licenses-back", "Back to Settings")
+                            button("licenses-back", "Back to About")
                                 .h(px(32.))
                                 .px_3()
                                 .bg(palette.surface)
                                 .border_1()
                                 .border_color(palette.border)
-                                .hover(|s| s.bg(rgb(HOVER)))
+                                .hover(move |s| s.bg(palette.hover))
                                 .gap_2()
                                 .text_sm()
-                                .text_color(rgb(MINT))
+                                .text_color(palette.accent)
                                 .child(icon(Icon::ArrowLeft, 15.))
-                                .child("Settings")
+                                .child("About")
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings(SettingsView::Main, window, cx);
+                                    this.open_settings(SettingsView::About, window, cx);
                                 })),
                         )
                         .child(
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::BOLD)
+                                .text_color(palette.text)
                                 .child("Open Source Licenses"),
                         ),
                 ),
@@ -984,35 +1526,45 @@ impl Desktop {
 mod tests {
     use super::*;
 
+    fn action_names(menu: &Menu) -> Vec<&str> {
+        menu.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn app_menus_include_shoutkit_settings_and_licenses() {
+    fn app_menus_include_shoutkit_window_and_help_items() {
         let menus = app_menus();
         let names: Vec<_> = menus.iter().map(|m| m.name.as_ref()).collect();
-        assert_eq!(names, ["ShoutKit", "Playback", "View", "Help"]);
+        assert_eq!(names, ["ShoutKit", "Playback", "View", "Window", "Help"]);
 
-        let app_items: Vec<_> = menus[0]
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                MenuItem::Action { name, .. } => Some(name.as_ref()),
-                _ => None,
-            })
-            .collect();
+        let app_items = action_names(&menus[0]);
         assert!(app_items.contains(&"About ShoutKit"));
+        assert!(app_items.contains(&"Check for Updates…"));
         assert!(app_items.contains(&"Settings…"));
         assert!(app_items.contains(&"Open Source Licenses…"));
+        assert!(app_items.contains(&"Hide ShoutKit"));
+        assert!(app_items.contains(&"Hide Others"));
+        assert!(app_items.contains(&"Show All"));
         assert!(app_items.contains(&"Quit ShoutKit"));
 
-        let view_items: Vec<_> = menus[2]
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                MenuItem::Action { name, .. } => Some(name.as_ref()),
-                _ => None,
-            })
-            .collect();
+        let view_items = action_names(&menus[2]);
         assert!(view_items.contains(&"Toggle Liquid Glass"));
         assert!(view_items.contains(&"Toggle Window Bar"));
+
+        let window_items = action_names(&menus[3]);
+        assert!(window_items.contains(&"Minimize"));
+        assert!(window_items.contains(&"Zoom"));
+        assert!(window_items.contains(&"Close Window"));
+
+        let help_items = action_names(&menus[4]);
+        assert!(help_items.contains(&"Export Diagnostics…"));
+        assert!(help_items.contains(&"Check for Updates…"));
+        assert!(help_items.contains(&"Open Source Licenses…"));
     }
 
     #[test]
@@ -1030,5 +1582,15 @@ mod tests {
                 .any(|entry| entry.name.contains("gpui"))
         );
         assert!(version_label().starts_with(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn release_url_guard_allows_only_https() {
+        assert!(is_safe_release_url(
+            "https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.2.0"
+        ));
+        assert!(!is_safe_release_url("http://example.test/release"));
+        assert!(!is_safe_release_url("javascript:alert(1)"));
+        assert!(!is_safe_release_url("file:///tmp/evil"));
     }
 }
