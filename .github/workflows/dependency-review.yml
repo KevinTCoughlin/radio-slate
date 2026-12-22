@@ -26,5 +26,7 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, 0BSD
+          # Matches deny.toml: gtk 0.18 requires glib ^0.18 where VariantStrIter is unused.
+          allow-ghsas: GHSA-wrw7-89jp-8q8g
+          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, 0BSD, Unlicense, BSL-1.0, CC0-1.0, MPL-2.0
           comment-summary-in-pr: always

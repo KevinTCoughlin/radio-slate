@@ -47,6 +47,7 @@ jobs:
           - playback_state_machine
     env:
       CARGO_INCREMENTAL: "0"
+      RUSTUP_TOOLCHAIN: nightly
 
     steps:
       - name: Check out repository
@@ -54,10 +55,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Linux GTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev pkg-config
+
       - name: Install Rust nightly and cargo-fuzz
         run: |
           rustup toolchain install nightly --profile minimal
-          rustup default nightly
           if ! command -v cargo-fuzz >/dev/null 2>&1; then
             cargo install cargo-fuzz --locked
           fi
@@ -77,7 +82,7 @@ jobs:
             duration="45"
           fi
           mkdir -p "fuzz/corpus/$FUZZ_TARGET"
-          cargo fuzz run --fuzz-dir fuzz "$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET" -- \
+          cargo +nightly fuzz run --fuzz-dir fuzz "$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET" -- \
             -max_total_time="$duration"
 
       - name: Upload crash artifacts on failure
