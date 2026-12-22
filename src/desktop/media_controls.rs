@@ -71,7 +71,7 @@ fn build_metadata_fields<'a>(
 fn window_hwnd(window: &Window) -> Option<*mut c_void> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let handle = window.window_handle().ok()?;
+    let handle = HasWindowHandle::window_handle(window).ok()?;
     match handle.as_raw() {
         RawWindowHandle::Win32(win32) => {
             Some(std::ptr::without_provenance_mut(win32.hwnd.get() as usize))

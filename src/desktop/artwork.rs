@@ -51,6 +51,8 @@ pub(crate) struct ArtworkManager {
 }
 
 impl ArtworkManager {
+    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn active_album_url(&self) -> Option<&str> {
         self.active_album_url.as_deref()
     }

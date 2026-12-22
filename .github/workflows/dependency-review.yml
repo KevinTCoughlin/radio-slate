@@ -28,5 +28,7 @@ jobs:
           fail-on-severity: moderate
           # Matches deny.toml: gtk 0.18 requires glib ^0.18 where VariantStrIter is unused.
           allow-ghsas: GHSA-wrw7-89jp-8q8g
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, 0BSD, Unlicense, BSL-1.0, CC0-1.0, MPL-2.0
+          # Strict crate license allowlisting is enforced by cargo-deny (`deny.toml`);
+          # block strong copyleft licenses here without false positives on path crates or CI actions.
+          deny-licenses: GPL-2.0, GPL-2.0-only, GPL-2.0-or-later, GPL-3.0, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0, AGPL-3.0-only
           comment-summary-in-pr: always
