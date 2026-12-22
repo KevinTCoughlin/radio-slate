@@ -73,11 +73,27 @@ pub fn top_clicks_url(mirror_index: usize, limit: usize) -> Option<Url> {
     .ok()
 }
 
-/// Sanitize a station or favicon HTTP/HTTPS URL (no control characters, no
-/// embedded credentials, must have a host).
+/// Sanitize a station or favicon HTTP/HTTPS URL (no control characters,
+/// whitespace, backslashes, or embedded credentials; must include `http://`
+/// or `https://` and an explicit host).
 pub fn sanitize_http_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let after_scheme = strip_http_scheme(trimmed)?;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    if authority.contains('@') {
         return None;
     }
     let parsed = Url::parse(trimmed).ok()?;
@@ -89,6 +105,14 @@ pub fn sanitize_http_url(raw: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_owned())
+}
+
+fn strip_http_scheme(url: &str) -> Option<&str> {
+    ["http://", "https://"].iter().find_map(|scheme| {
+        url.get(..scheme.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+            .map(|_| &url[scheme.len()..])
+    })
 }
 
 pub fn parse_radio_browser_stations(
@@ -220,5 +244,32 @@ mod tests {
         assert_eq!(rows[0].name, "KEXP");
         assert_eq!(rows[0].country_code.as_deref(), Some("US"));
         assert_eq!(rows[0].bitrate, Some(160));
+    }
+
+    #[test]
+    fn sanitize_http_url_rejects_malformed_authority_backslashes_and_whitespace() {
+        for bad in [
+            "https:///no-host",
+            "http:///live",
+            "https:example.test/live",
+            r"https://example.test\@evil.test/100x100bb.jpg",
+            "https://@example.test/live",
+            "https://example.test/stream with spaces",
+        ] {
+            assert_eq!(
+                sanitize_http_url(bad),
+                None,
+                "malformed URL must be rejected: {bad:?}"
+            );
+        }
+
+        assert_eq!(
+            sanitize_http_url(" HTTPS://KEXP.ORG/live ").as_deref(),
+            Some("HTTPS://KEXP.ORG/live")
+        );
+        assert_eq!(
+            sanitize_http_url("https://[2001:db8::1]:8000/live").as_deref(),
+            Some("https://[2001:db8::1]:8000/live")
+        );
     }
 }
