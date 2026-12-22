@@ -220,12 +220,7 @@ fn sanitize_token(token: &str) -> String {
         saw_url = true;
         let prefix = &remaining[..scheme_idx];
         let rest = &remaining[scheme_idx..];
-        let end = rest
-            .find([
-                '"', '\'', '<', '>', '(', ')', '[', ']', '\u{201c}', '\u{201d}', '\u{2018}',
-                '\u{2019}',
-            ])
-            .unwrap_or(rest.len());
+        let end = find_url_end(rest);
         let (raw_url, suffix) = rest.split_at(end);
         let trimmed_url = raw_url.trim_end_matches(['.', ',']);
         let trailing_punct = &raw_url[trimmed_url.len()..];
@@ -248,6 +243,34 @@ fn sanitize_token(token: &str) -> String {
     }
 
     token.to_owned()
+}
+
+fn find_url_end(rest: &str) -> usize {
+    let mut bracket_depth = 0usize;
+    let mut paren_depth = 0usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '"' | '\'' | '<' | '>' | '\u{201c}' | '\u{201d}' | '\u{2018}' | '\u{2019}' => {
+                return idx;
+            }
+            '[' => bracket_depth += 1,
+            ']' => {
+                if bracket_depth == 0 {
+                    return idx;
+                }
+                bracket_depth -= 1;
+            }
+            '(' => paren_depth += 1,
+            ')' => {
+                if paren_depth == 0 {
+                    return idx;
+                }
+                paren_depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    rest.len()
 }
 
 fn find_url_start(token: &str) -> Option<usize> {
@@ -445,6 +468,46 @@ mod tests {
         assert_eq!(
             sanitized_tabbed,
             "WARN\thttps://d.example/live\t[redacted]@e.example"
+        );
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_ipv6_urls_and_bracketed_queries() {
+        let ipv6_creds = "connecting to https://dj:supersecret@[2001:db8::1]:8000/listen/a8f3k29dk3l0qp7z/live?token=abc#top";
+        let sanitized_ipv6 = sanitize_diagnostic_text(ipv6_creds);
+        for secret in ["dj:supersecret", "a8f3k29dk3l0qp7z", "token=abc", "#top"] {
+            assert!(!sanitized_ipv6.contains(secret), "{sanitized_ipv6}");
+        }
+        assert_eq!(
+            sanitized_ipv6,
+            "connecting to https://[2001:db8::1]:8000/listen/…/live"
+        );
+
+        let wrapped_ipv6 = "[https://u:pw@[::1]:8000/live?sig=xyz]";
+        let sanitized_wrapped = sanitize_diagnostic_text(wrapped_ipv6);
+        for secret in ["u:pw", "sig=xyz"] {
+            assert!(!sanitized_wrapped.contains(secret), "{sanitized_wrapped}");
+        }
+        assert_eq!(sanitized_wrapped, "[https://[::1]:8000/live]");
+
+        let bracket_query = "GET https://radio.example/live?filter[token]=topsecret&q=(hidden) (https://u2:pw2@b.example/s?k=1)";
+        let sanitized_query = sanitize_diagnostic_text(bracket_query);
+        for secret in ["topsecret", "hidden", "u2:pw2", "k=1"] {
+            assert!(!sanitized_query.contains(secret), "{sanitized_query}");
+        }
+        assert_eq!(
+            sanitized_query,
+            "GET https://radio.example/live (https://b.example/s)"
+        );
+
+        let markdown = "[https://u3:pw3@a.example/live?t=1](https://u4:pw4@b.example/live?t=2)";
+        let sanitized_markdown = sanitize_diagnostic_text(markdown);
+        for secret in ["u3:pw3", "t=1", "u4:pw4", "t=2"] {
+            assert!(!sanitized_markdown.contains(secret), "{sanitized_markdown}");
+        }
+        assert_eq!(
+            sanitized_markdown,
+            "[https://a.example/live](https://b.example/live)"
         );
     }
 
