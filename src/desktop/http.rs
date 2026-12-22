@@ -65,20 +65,22 @@ pub(crate) struct BoundedFetch {
 
 impl BoundedFetch {
     pub(crate) fn start(url: &str, policy: FetchPolicy) -> Result<Self> {
+        let command = Self::command(url, policy)?;
+        Self::spawn(command, policy.max_bytes)
+    }
+
+    pub(crate) fn command(url: &str, policy: FetchPolicy) -> Result<Command> {
         let mut command = curl_command()?;
         command.args(["--disable", "--silent", "--fail", "--globoff"]);
+        let proto = if policy.allow_http {
+            "=https,http"
+        } else {
+            "=https"
+        };
         if policy.follow_redirects {
-            command.args(["--location", "--max-redirs", "5"]);
+            command.args(["--location", "--max-redirs", "5", "--proto-redir", proto]);
         }
-        command.args([
-            "--proto",
-            if policy.allow_http {
-                "=https,http"
-            } else {
-                "=https"
-            },
-            "--max-time",
-        ]);
+        command.args(["--proto", proto, "--max-time"]);
         command.arg(policy.timeout_secs.to_string());
         command.arg("--max-filesize");
         command.arg(policy.max_bytes.to_string());
@@ -89,8 +91,8 @@ impl BoundedFetch {
             "--user-agent",
             concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
         ]);
-        command.arg(url);
-        Self::spawn(command, policy.max_bytes)
+        command.args(["--url", url]);
+        Ok(command)
     }
 
     fn spawn(mut command: Command, max_bytes: usize) -> Result<Self> {
@@ -187,6 +189,26 @@ mod tests {
             read_bounded(input, FetchPolicy::JSON_HTTPS.max_bytes)?
                 .recv_timeout(std::time::Duration::from_secs(5))?
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn curl_command_restricts_redirect_protocols_and_passes_explicit_url_flag() -> Result<()> {
+        let cmd = BoundedFetch::command("--output=/tmp/x", FetchPolicy::IMAGE)?;
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--proto-redir", "=https,http"]),
+            "redirect fetches must restrict redirect protocols: {args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--url", "--output=/tmp/x"]),
+            "URL must follow --url so leading dashes cannot be parsed as curl flags: {args:?}"
         );
         Ok(())
     }
