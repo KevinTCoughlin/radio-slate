@@ -10,7 +10,28 @@ pub struct Station {
     pub favicon: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum StationError {
+    #[error("station id, name, url, and genre must all be set")]
+    MissingFields,
+    #[error("station fields must not contain control characters")]
+    ControlCharacters,
+    #[error("station url must use http or https")]
+    InvalidScheme,
+    #[error("station url must include a host")]
+    MissingHost,
+    #[error("station url host must not contain whitespace")]
+    HostContainsWhitespace,
+}
+
+impl From<StationError> for String {
+    fn from(value: StationError) -> Self {
+        value.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct StationId(String);
 
 impl StationId {
@@ -71,31 +92,19 @@ impl PlaybackState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlaybackError {
+    #[error("no stations configured")]
     NoStationsConfigured,
+    #[error("station not found: {}", .0.as_ref())]
     StationNotFound(StationId),
+    #[error("{0}")]
     PlayerUnavailable(String),
     /// Reconnects ran out: nothing started, or the stream kept dropping.
     /// The message names the station, never its URL.
+    #[error("{0}")]
     StreamFailed(String),
 }
-
-impl std::fmt::Display for PlaybackError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PlaybackError::NoStationsConfigured => write!(f, "no stations configured"),
-            PlaybackError::StationNotFound(id) => {
-                write!(f, "station not found: {}", id.as_ref())
-            }
-            PlaybackError::PlayerUnavailable(message) | PlaybackError::StreamFailed(message) => {
-                write!(f, "{message}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for PlaybackError {}
 
 impl From<std::io::Error> for PlaybackError {
     fn from(value: std::io::Error) -> Self {
@@ -109,7 +118,7 @@ pub trait StationRepository {
 }
 
 impl Station {
-    pub fn new(name: &str, url: &str, genre: &str) -> Result<Self, String> {
+    pub fn new(name: &str, url: &str, genre: &str) -> Result<Self, StationError> {
         let name = name.trim().to_string();
         let url = url.trim().to_string();
         let genre = genre.trim().to_string();
@@ -127,18 +136,19 @@ impl Station {
 
     /// Attach a validated HTTP/HTTPS station artwork URL (`favicon`), ignoring
     /// blank or invalid values so station construction never fails on bad art.
+    #[must_use]
     pub fn with_favicon(mut self, favicon: Option<&str>) -> Self {
         self.favicon = favicon.and_then(sanitize_favicon_url);
         self
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), StationError> {
         if self.id.as_ref().trim().is_empty()
             || self.name.trim().is_empty()
             || self.url.trim().is_empty()
             || self.genre.trim().is_empty()
         {
-            return Err("station id, name, url, and genre must all be set".to_string());
+            return Err(StationError::MissingFields);
         }
 
         if self.id.as_ref().chars().any(char::is_control)
@@ -146,19 +156,19 @@ impl Station {
             || self.url.chars().any(char::is_control)
             || self.genre.chars().any(char::is_control)
         {
-            return Err("station fields must not contain control characters".to_string());
+            return Err(StationError::ControlCharacters);
         }
 
         let Some(rest) = strip_http_scheme(&self.url) else {
-            return Err("station url must use http or https".to_string());
+            return Err(StationError::InvalidScheme);
         };
         if url_host(rest).is_empty() {
-            return Err("station url must include a host".to_string());
+            return Err(StationError::MissingHost);
         }
         // `http:// /live` would otherwise pass with the host " ".
         let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         if authority.chars().any(char::is_whitespace) {
-            return Err("station url host must not contain whitespace".to_string());
+            return Err(StationError::HostContainsWhitespace);
         }
 
         Ok(())
@@ -243,7 +253,9 @@ fn url_host(after_scheme: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaybackState, Station, StationId, StationSelection, station_name_from_url};
+    use super::{
+        PlaybackState, Station, StationError, StationId, StationSelection, station_name_from_url,
+    };
 
     #[test]
     fn station_rejects_invalid_input() {
@@ -306,7 +318,7 @@ mod tests {
         ] {
             assert_eq!(
                 Station::new("Echo", url, "rock"),
-                Err("station url host must not contain whitespace".to_string()),
+                Err(StationError::HostContainsWhitespace),
                 "{url:?}"
             );
         }

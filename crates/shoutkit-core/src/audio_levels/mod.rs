@@ -351,12 +351,12 @@ mod tests {
             let mut samples = Vec::with_capacity(case.frames);
             for n in 0..case.frames {
                 lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let u = (lcg as f64) / ((1u64 << 31) as f64) - 1.0;
-                let mut sum = (case.noise_amplitude as f64) * u;
+                let u = f64::from(lcg) / ((1u64 << 31) as f64) - 1.0;
+                let mut sum = f64::from(case.noise_amplitude) * u;
                 for tone in &case.tones {
-                    let phase = std::f64::consts::TAU * (tone.frequency as f64) * (n as f64)
-                        / (case.sample_rate as f64);
-                    sum += (tone.amplitude as f64) * phase.sin();
+                    let phase = std::f64::consts::TAU * f64::from(tone.frequency) * (n as f64)
+                        / f64::from(case.sample_rate);
+                    sum += f64::from(tone.amplitude) * phase.sin();
                 }
                 samples.push(sum as f32);
             }
@@ -386,5 +386,25 @@ mod tests {
         let mut ag = AutoGain::new();
         let scaled = ag.apply(&AudioLevels { bands: vec![0.15] }, 0);
         assert!((scaled.bands[0] - 0.5).abs() < 1e-5);
+        assert!(levels.resampled(0).bands.is_empty());
+    }
+
+    #[test]
+    fn analyzer_rejects_invalid_configs_and_empty_or_invalid_inputs() {
+        assert!(AudioSpectrumAnalyzer::new(1000, 24, 40.0, 16_000.0, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 0, 40.0, 16_000.0, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 500.0, 100.0, -60.0, 3.0).is_none());
+        let mut analyzer = AudioSpectrumAnalyzer::default();
+        assert!(analyzer.levels_for_mono(&[], 44_100.0).is_none());
+        assert!(analyzer.levels_for_mono(&[0.0; 1024], 0.0).is_none());
+        assert!(analyzer.levels_for_mono(&[0.0; 1024], f32::NAN).is_none());
+        assert_eq!(
+            analyzer
+                .levels_for_mono(&[0.0; 512], 44_100.0)
+                .unwrap()
+                .bands
+                .len(),
+            DEFAULT_BAND_COUNT
+        );
     }
 }

@@ -53,7 +53,7 @@ impl MprisSharedState {
     /// Note: MPRIS has no "Buffering" status; it is reported as "Playing"
     /// because the stream has already been handed to the media player process.
     pub fn from_playback_state(
-        state: PlaybackState,
+        state: &PlaybackState,
         station_name: &str,
         station_url: &str,
     ) -> Self {
@@ -467,7 +467,7 @@ mod tests {
     #[test]
     fn shared_state_maps_playing_domain_state() {
         let s = MprisSharedState::from_playback_state(
-            PlaybackState::Playing(crate::domain::StationSelection::new(
+            &PlaybackState::Playing(crate::domain::StationSelection::new(
                 crate::domain::StationId::new("kexp"),
             )),
             "KEXP",
@@ -479,14 +479,14 @@ mod tests {
 
     #[test]
     fn shared_state_maps_stopped_domain_state() {
-        let s = MprisSharedState::from_playback_state(PlaybackState::Stopped, "", "");
+        let s = MprisSharedState::from_playback_state(&PlaybackState::Stopped, "", "");
         assert_eq!(s.playback_status, "Stopped");
     }
 
     #[test]
     fn shared_state_maps_buffering_to_playing() {
         let s = MprisSharedState::from_playback_state(
-            PlaybackState::Buffering(crate::domain::StationSelection::new(
+            &PlaybackState::Buffering(crate::domain::StationSelection::new(
                 crate::domain::StationId::new("kexp"),
             )),
             "KEXP",

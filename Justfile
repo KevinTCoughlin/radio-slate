@@ -77,6 +77,16 @@ verify:
 lint-ci:
     actionlint
 
+fuzz-check:
+    cargo check --manifest-path fuzz/Cargo.toml
+
+fuzz target seconds="30":
+    cargo +nightly fuzz run --fuzz-dir fuzz {{target}} fuzz/corpus/{{target}} -- -max_total_time={{seconds}}
+
+coverage:
+    @echo "Run instrumented workspace tests via llvm-tools; see .github/workflows/coverage.yml"
+    python3 -c 'import subprocess, pathlib; print("Check coverage_summary.py ready:", pathlib.Path(".github/scripts/coverage_summary.py").exists())'
+
 # Run without a desktop session, an audio device or a live station.
 smoke-desktop:
     cargo build --locked --features desktop --bin shoutkit --target-dir target

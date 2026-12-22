@@ -297,6 +297,23 @@ fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
     }
 }
 
+/// Replay raw player stdout/stderr bytes through [`PlaybackObservation`] and
+/// return the final tracked live title, if any.
+pub fn observe_playback_output(
+    stream_url: &str,
+    reports_start: bool,
+    input: &[u8],
+) -> Option<String> {
+    let obs = if reports_start {
+        PlaybackObservation::for_mpv(stream_url)
+    } else {
+        PlaybackObservation::for_ffplay(stream_url)
+    };
+    let observation = Mutex::new(obs);
+    watch_playback(input, &observation);
+    recover_lock(&observation).current_title.clone()
+}
+
 fn player_command(name: &str) -> std::io::Result<Command> {
     // Finder does not inherit the interactive shell's PATH. On Windows, avoid
     // Command's implicit current/executable-directory search and .cmd wrappers.

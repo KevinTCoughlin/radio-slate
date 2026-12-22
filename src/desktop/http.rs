@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Result, ensure};
 use radio_slate::infrastructure::process::curl_command;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FetchPolicy {
     pub max_bytes: usize,
     pub timeout_secs: u64,
@@ -104,7 +104,15 @@ impl BoundedFetch {
         let Some(status) = self.child.try_wait()? else {
             return Ok(None);
         };
-        ensure!(status.success(), "HTTP fetch failed");
+        if !status.success() {
+            tracing::warn!(exit_code = ?status.code(), "bounded HTTP fetch failed");
+            anyhow::bail!(
+                "HTTP fetch failed (curl exit {})",
+                status
+                    .code()
+                    .map_or_else(|| "signal".to_owned(), |c| c.to_string())
+            );
+        }
         Ok(self.bytes.take())
     }
 }
@@ -128,10 +136,11 @@ pub(crate) fn read_bounded(
         .name("curl-bounded-output".into())
         .spawn(move || {
             let result = (|| {
-                let mut bytes = Vec::new();
-                stdout
-                    .take((max_bytes + 1) as u64)
-                    .read_to_end(&mut bytes)?;
+                let mut bytes = Vec::with_capacity(max_bytes.min(8192));
+                let cap = u64::try_from(max_bytes)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1);
+                stdout.take(cap).read_to_end(&mut bytes)?;
                 ensure!(bytes.len() <= max_bytes, "response exceeded byte cap");
                 Ok(bytes)
             })();

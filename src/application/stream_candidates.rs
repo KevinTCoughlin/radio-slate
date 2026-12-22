@@ -56,29 +56,34 @@ impl StreamCandidates {
     }
 
     /// The entry the player should be given.
+    #[must_use]
     pub fn current(&self) -> &str {
-        &self.urls[self.index]
+        self.urls.get(self.index).map_or("", String::as_str)
     }
 
     /// Every entry, in the order they are tried.
+    #[must_use]
     pub fn urls(&self) -> &[String] {
         &self.urls
     }
 
     /// Whether an entry has played, which ends the fall-over for this
     /// station.
+    #[must_use]
     pub fn has_played(&self) -> bool {
         self.played
     }
 
     /// Whether the URLs came out of a playlist, rather than being the
     /// station's own URL.
+    #[must_use]
     pub fn is_from_playlist(&self) -> bool {
         self.from_playlist
     }
 
     /// The playlist could not be loaded, so the station's own URL stands in:
     /// a reconnect reads the playlist again rather than reusing this.
+    #[must_use]
     pub fn is_provisional(&self) -> bool {
         self.provisional
     }
@@ -108,7 +113,7 @@ mod tests {
     fn streams(urls: &[&str]) -> StreamCandidates {
         StreamCandidates::from_resolution(
             "https://pl.example/l.pls",
-            &PlaylistResolution::Streams(urls.iter().map(|url| url.to_string()).collect()),
+            &PlaylistResolution::Streams(urls.iter().map(ToString::to_string).collect()),
         )
     }
 

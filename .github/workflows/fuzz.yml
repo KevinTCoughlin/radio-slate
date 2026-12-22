@@ -1,0 +1,95 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "41 7 * * 1"
+  pull_request:
+    paths:
+      - fuzz/**
+      - crates/shoutkit-core/**
+      - src/application/**
+      - src/domain/**
+      - src/infrastructure/playlist/**
+      - src/infrastructure/audio_player.rs
+      - src/infrastructure/import_export.rs
+      - src/infrastructure/redact.rs
+      - .github/workflows/fuzz.yml
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: Max fuzz duration in seconds per target
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: libFuzzer (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - icy_metadata
+          - playlists
+          - urls_and_redact
+          - artwork_guard
+          - mpv_observation
+          - directory_json
+          - playback_state_machine
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTUP_TOOLCHAIN: nightly
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux GTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev pkg-config
+
+      - name: Install Rust nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          if ! command -v cargo-fuzz >/dev/null 2>&1; then
+            cargo install cargo-fuzz --locked
+          fi
+
+      - name: Cache Cargo and fuzz builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-fuzz-${{ matrix.target }}
+
+      - name: Run cargo-fuzz on target
+        env:
+          DISPATCH_DURATION: ${{ inputs.duration_seconds }}
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: |
+          duration="${DISPATCH_DURATION:-10}"
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            duration="45"
+          fi
+          mkdir -p "fuzz/corpus/$FUZZ_TARGET"
+          cargo +nightly fuzz run --fuzz-dir fuzz "$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET" -- \
+            -max_total_time="$duration"
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}-${{ github.sha }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,7 +1,12 @@
 //! UniFFI bindings exposing `shoutkit-core` to Swift (iOS/iPadOS/macOS/watchOS/tvOS)
 //! and Kotlin (Android/Wear OS/Android TV).
 
-use std::sync::Mutex;
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "UniFFI #[uniffi::export] requires owned String/Option<String>/Vec across the FFI ABI"
+)]
+
+use std::sync::{Mutex, MutexGuard};
 
 use shoutkit_core::{
     artwork::{self, AlbumArt as CoreAlbumArt, AlbumArtCache as CoreAlbumArtCache, TrackKey},
@@ -103,6 +108,18 @@ pub enum CoreFfiError {
     InvalidJson { message: String },
 }
 
+#[inline]
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[inline]
+fn u32_to_usize(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
 #[uniffi::export]
 pub fn parse_icy_track(raw_metadata: &str) -> AudioTrackInfo {
     metadata::parse_track(raw_metadata).into()
@@ -121,7 +138,7 @@ pub fn itunes_storefront(country: Option<String>) -> String {
 
 #[uniffi::export]
 pub fn itunes_search_url(artist: &str, title: &str, country: Option<String>) -> Option<String> {
-    artwork::search_url(artist, title, country.as_deref()).map(|u| u.into())
+    artwork::search_url(artist, title, country.as_deref()).map(Into::into)
 }
 
 #[uniffi::export]
@@ -148,17 +165,17 @@ pub fn radio_browser_mirrors() -> Vec<String> {
 
 #[uniffi::export]
 pub fn radio_browser_search_url(mirror_index: u32, name: &str, limit: u32) -> Option<String> {
-    directory::search_url(mirror_index as usize, name, limit as usize).map(|u| u.into())
+    directory::search_url(u32_to_usize(mirror_index), name, u32_to_usize(limit)).map(Into::into)
 }
 
 #[uniffi::export]
 pub fn radio_browser_by_tag_url(mirror_index: u32, tag: &str, limit: u32) -> Option<String> {
-    directory::by_tag_url(mirror_index as usize, tag, limit as usize).map(|u| u.into())
+    directory::by_tag_url(u32_to_usize(mirror_index), tag, u32_to_usize(limit)).map(Into::into)
 }
 
 #[uniffi::export]
 pub fn radio_browser_top_clicks_url(mirror_index: u32, limit: u32) -> Option<String> {
-    directory::top_clicks_url(mirror_index as usize, limit as usize).map(|u| u.into())
+    directory::top_clicks_url(u32_to_usize(mirror_index), u32_to_usize(limit)).map(Into::into)
 }
 
 #[uniffi::export]
@@ -166,7 +183,7 @@ pub fn parse_radio_browser_stations(
     bytes: &[u8],
     limit: u32,
 ) -> Result<Vec<DirectoryStation>, CoreFfiError> {
-    directory::parse_radio_browser_stations(bytes, limit as usize)
+    directory::parse_radio_browser_stations(bytes, u32_to_usize(limit))
         .map(|list| list.into_iter().map(Into::into).collect())
         .map_err(|err| CoreFfiError::InvalidJson {
             message: err.to_string(),
@@ -180,7 +197,7 @@ pub fn equalizer_band_levels(
     min_gain: f32,
     max_gain: f32,
 ) -> Vec<f32> {
-    band_levels(preset.into(), band_count as usize, min_gain, max_gain)
+    band_levels(preset.into(), u32_to_usize(band_count), min_gain, max_gain)
 }
 
 #[uniffi::export]
@@ -198,7 +215,7 @@ impl AlbumArtCacheHandle {
     #[uniffi::constructor]
     pub fn new(capacity: u32) -> Self {
         Self {
-            inner: Mutex::new(CoreAlbumArtCache::new(capacity as usize)),
+            inner: Mutex::new(CoreAlbumArtCache::new(u32_to_usize(capacity))),
         }
     }
 
@@ -206,10 +223,7 @@ impl AlbumArtCacheHandle {
         let Some(key) = TrackKey::of(artist.as_deref(), title.as_deref()) else {
             return CacheLookupResult::NotCached;
         };
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock_unpoisoned(&self.inner);
         match guard.get(&key) {
             None => CacheLookupResult::NotCached,
             Some(None) => CacheLookupResult::CachedMiss,
@@ -225,11 +239,7 @@ impl AlbumArtCacheHandle {
             artwork_url: a.artwork_url,
             track_view_url: a.track_view_url,
         });
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(key, core_art);
+        lock_unpoisoned(&self.inner).insert(key, core_art);
     }
 }
 
@@ -248,38 +258,23 @@ impl SleepTimerHandle {
     }
 
     pub fn arm(&self, duration_ms: u64, now_ms: u64) {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .arm(duration_ms, now_ms);
+        lock_unpoisoned(&self.inner).arm(duration_ms, now_ms);
     }
 
     pub fn cancel(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cancel();
+        lock_unpoisoned(&self.inner).cancel();
     }
 
     pub fn is_armed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_armed()
+        lock_unpoisoned(&self.inner).is_armed()
     }
 
     pub fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remaining_ms(now_ms)
+        lock_unpoisoned(&self.inner).remaining_ms(now_ms)
     }
 
     pub fn poll_expired(&self, now_ms: u64) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .poll_expired(now_ms)
+        lock_unpoisoned(&self.inner).poll_expired(now_ms)
     }
 }
 
@@ -306,20 +301,14 @@ impl SpectrumAnalyzerHandle {
     }
 
     pub fn levels_for_mono(&self, samples: Vec<f32>, sample_rate: f32) -> Option<Vec<f32>> {
-        let mut analyzer = self
-            .analyzer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut analyzer = lock_unpoisoned(&self.analyzer);
         analyzer
             .levels_for_mono(&samples, sample_rate)
             .map(|l| l.bands)
     }
 
     pub fn apply_auto_gain(&self, bands: Vec<f32>, now_ms: u64) -> Vec<f32> {
-        let mut ag = self
-            .auto_gain
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ag = lock_unpoisoned(&self.auto_gain);
         ag.apply(&CoreAudioLevels { bands }, now_ms).bands
     }
 }
@@ -350,5 +339,36 @@ mod tests {
         let silence = analyzer.levels_for_mono(vec![0.0; 1024], 44_100.0).unwrap();
         assert_eq!(silence.len(), 24);
         assert!(silence.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn ffi_cache_is_thread_safe_under_concurrent_access() {
+        use std::sync::Arc;
+
+        let cache = Arc::new(AlbumArtCacheHandle::new(8));
+        std::thread::scope(|scope| {
+            for worker in 0..4_u32 {
+                let cache = Arc::clone(&cache);
+                scope.spawn(move || {
+                    for item in 0..32_u32 {
+                        let artist = format!("Artist {worker}");
+                        let title = format!("Track {item}");
+                        cache.insert(
+                            Some(artist.clone()),
+                            Some(title.clone()),
+                            Some(AlbumArt {
+                                artwork_url: format!("https://cdn.example/{worker}/{item}.jpg"),
+                                track_view_url: None,
+                            }),
+                        );
+                        let _ = cache.lookup(Some(artist), Some(title));
+                    }
+                });
+            }
+        });
+        assert!(matches!(
+            cache.lookup(None, Some("Missing".into())),
+            CacheLookupResult::NotCached
+        ));
     }
 }

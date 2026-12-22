@@ -1,6 +1,6 @@
-title: ShoutKit for Linux
-description: Internet radio for Linux with GPUI, a tray menu and the Radio Slate CLI.
-baseurl: ""
-url: "https://kevintcoughlin.github.io/radio-slate"
+title: ShoutKit
+description: Live internet radio for macOS, Linux, and Windows with GPUI, OS media controls, CLI/tray, and a shared Rust/UniFFI core.
+baseurl: "/radio-slate"
+url: "https://kevintcoughlin.com"
 theme: minima
 plugins: []

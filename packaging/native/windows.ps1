@@ -8,8 +8,8 @@ $ErrorActionPreference = 'Stop'
 if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z') {
     throw 'Expected a Cargo package version'
 }
-if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$Version") {
-    throw "Release tag must match Cargo version v$Version"
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne 'nightly' -and $env:GITHUB_REF_NAME -cne "v$Version") {
+    throw "Release tag must match Cargo/release version v$Version (got $($env:GITHUB_REF_NAME))"
 }
 
 $Binary = (Resolve-Path -LiteralPath $Binary).Path

@@ -12,8 +12,8 @@ if [[ $version == *[!0-9A-Za-z.+-]* ]] || ! grep -Eq "$version_pattern" <<< "$ve
     exit 1
 fi
 core=${version%%[+-]*}
-if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME:-} != "v$version" ]]; then
-    echo "Release tag must match Cargo version v$version" >&2
+if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME:-} != "nightly" && ${GITHUB_REF_NAME:-} != "v$version" ]]; then
+    echo "Release tag must match Cargo/release version v$version (got ${GITHUB_REF_NAME:-})" >&2
     exit 1
 fi
 if [[ $(lipo -archs "$binary") != arm64 ]]; then
@@ -47,6 +47,7 @@ cat > "$bundle/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>$core</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict>
 </plist>
 EOF

@@ -2,7 +2,7 @@
 //!
 //! Ported from ShoutKit Android's `ITunesSearch.kt` and `AlbumArtLookup.kt`.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, num::NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -52,7 +52,7 @@ impl TrackKey {
 
 /// Normalize a country/region string into a two-letter uppercase storefront code.
 pub fn storefront(country: Option<&str>) -> String {
-    let code = country.map(str::trim).unwrap_or("");
+    let code = country.map_or("", str::trim);
     if code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic()) {
         code.to_ascii_uppercase()
     } else {
@@ -127,7 +127,7 @@ pub fn parse_response(bytes: &[u8]) -> Result<Option<AlbumArt>, serde_json::Erro
 /// and definitive misses so repeated ICY re-announcements do not re-query iTunes.
 #[derive(Debug, Clone)]
 pub struct AlbumArtCache {
-    capacity: usize,
+    capacity: NonZeroUsize,
     entries: VecDeque<(TrackKey, Option<AlbumArt>)>,
 }
 
@@ -138,11 +138,31 @@ impl Default for AlbumArtCache {
 }
 
 impl AlbumArtCache {
+    #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
-            capacity: capacity.max(1),
+            capacity: NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::MIN),
             entries: VecDeque::new(),
         }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity.get()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 
     /// Look up `key`, promoting it to most-recently-used on a cache hit.
@@ -160,12 +180,13 @@ impl AlbumArtCache {
     pub fn insert(&mut self, key: TrackKey, value: Option<AlbumArt>) {
         if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
             self.entries.remove(pos);
-        } else if self.entries.len() >= self.capacity {
+        } else if self.entries.len() >= self.capacity.get() {
             self.entries.pop_front();
         }
         self.entries.push_back((key, value));
     }
 
+    #[must_use]
     pub fn contains(&self, key: &TrackKey) -> bool {
         self.entries.iter().any(|(k, _)| k == key)
     }
@@ -235,5 +256,14 @@ mod tests {
         assert!(cache.contains(&k1));
         assert!(!cache.contains(&k2));
         assert!(cache.contains(&k3));
+
+        let mut zero_cap = AlbumArtCache::new(0);
+        assert_eq!(zero_cap.capacity(), 1);
+        zero_cap.insert(k1.clone(), None);
+        zero_cap.insert(k2.clone(), None);
+        assert_eq!(zero_cap.len(), 1);
+        assert!(zero_cap.contains(&k2));
+        zero_cap.clear();
+        assert!(zero_cap.is_empty());
     }
 }

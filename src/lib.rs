@@ -8,6 +8,11 @@
 
 pub use shoutkit_core as core;
 
+// Keep the security-pinned glib version explicitly referenced on Linux so
+// `unused_dependencies` stays clean (see `deny.toml`).
+#[cfg(target_os = "linux")]
+use glib as _;
+
 pub mod application;
 pub mod config;
 pub mod domain;

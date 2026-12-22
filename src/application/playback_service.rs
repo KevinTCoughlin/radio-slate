@@ -275,22 +275,27 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         if playlist {
             if let Err(error) = self.player.stop_playback() {
                 self.playback_state = PlaybackState::Stopped;
+                tracing::warn!(%error, "failed to stop playback before playlist resolution");
                 return Err(error);
             }
+            tracing::debug!(station = %session.station.name, "resolving station playlist");
             session.phase = spawn_resolve(&self.resolver, &session.station.url, false);
             self.session = Some(session);
             return Ok(self.playback_state.clone());
         }
+        tracing::info!(station = %session.station.name, "starting playback session");
         self.session = Some(session);
         if let Err(error) = self.start_current() {
             self.session = None;
             self.playback_state = PlaybackState::Stopped;
+            tracing::warn!(%error, "failed to start stream playback");
             return Err(error);
         }
         Ok(self.playback_state.clone())
     }
 
     pub fn stop(&mut self) -> Result<PlaybackState, PlaybackError> {
+        tracing::info!("stopping playback session");
         self.end_session();
         self.player.stop_playback()?;
         self.playback_state = PlaybackState::Stopped;
@@ -359,10 +364,10 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             } => {
                 let check = *check;
                 match receiver.try_recv() {
-                    Ok(resolution) => self.on_resolved(resolution, check),
+                    Ok(resolution) => self.on_resolved(&resolution, check),
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => self.on_resolved(
-                        PlaylistResolution::Failed(PlaylistFailure::Unreachable),
+                        &PlaylistResolution::Failed(PlaylistFailure::Unreachable),
                         check,
                     ),
                 }
@@ -380,7 +385,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                         {
                             match self.player.stop_playback() {
                                 Ok(()) => {
-                                    self.on_exit(Some(PlayerExit::Played), now, Some(progress))
+                                    self.on_exit(Some(PlayerExit::Played), now, Some(progress));
                                 }
                                 Err(error) => self.finish(Some(error)),
                             }
@@ -413,7 +418,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     }
 
     /// A playlist read finished.
-    fn on_resolved(&mut self, resolution: PlaylistResolution, check: bool) {
+    fn on_resolved(&mut self, resolution: &PlaylistResolution, check: bool) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -424,7 +429,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             self.schedule_reconnect(false);
             return;
         }
-        session.candidates = StreamCandidates::from_resolution(&session.station.url, &resolution);
+        session.candidates = StreamCandidates::from_resolution(&session.station.url, resolution);
         self.start_or_stop();
     }
 
@@ -519,6 +524,11 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     }
 
     fn finish(&mut self, error: Option<PlaybackError>) {
+        if let Some(err) = &error {
+            tracing::warn!(error = %err, "playback session finished with error");
+        } else {
+            tracing::debug!("playback session finished");
+        }
         self.end_session();
         self.playback_state = PlaybackState::Stopped;
         self.last_error = error;
@@ -537,7 +547,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     /// decoupled from any specific output destination.
     pub fn emit_snapshot(
         &self,
-        state: PlaybackState,
+        state: &PlaybackState,
         station: Option<Station>,
         sink: &mut dyn OutputSink,
     ) -> anyhow::Result<()> {
@@ -700,7 +710,7 @@ mod tests {
         let mut sink = BufferedSink::new();
 
         service
-            .emit_snapshot(PlaybackState::Stopped, None, &mut sink)
+            .emit_snapshot(&PlaybackState::Stopped, None, &mut sink)
             .unwrap();
 
         assert_eq!(sink.lines.len(), 1);
@@ -926,7 +936,7 @@ mod tests {
 
         service
             .emit_snapshot(
-                PlaybackState::Playing(StationSelection::new(stations[0].id.clone())),
+                &PlaybackState::Playing(StationSelection::new(stations[0].id.clone())),
                 None,
                 &mut sink,
             )

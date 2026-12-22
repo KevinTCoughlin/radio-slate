@@ -214,8 +214,7 @@ fn path_extension(url: &str) -> String {
     };
     let name = path.rsplit('/').next().unwrap_or(&path);
     name.rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default()
+        .map_or_default(|(_, extension)| extension.to_ascii_lowercase())
 }
 
 fn media_type(content_type: Option<&str>) -> Option<String> {

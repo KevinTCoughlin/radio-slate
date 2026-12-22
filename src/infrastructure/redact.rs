@@ -199,7 +199,7 @@ mod tests {
                 place in 0u8..4,
             ) {
                 let secret = format!("ZZ{key}");
-                let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+                let port = port.map_or_default(|p| format!(":{p}"));
                 let url = match place {
                     0 => format!("{scheme}://{user}:{secret}@{host}{port}{path}"),
                     1 => format!("{scheme}://{host}{port}{path}?token={secret}"),
