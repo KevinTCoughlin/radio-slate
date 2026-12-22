@@ -1,8 +1,9 @@
 use super::{Desktop, RecentView, Tab, directory, settings::SettingsView};
 use gpui::Focusable;
 use gpui::{
-    AnimationExt, Context, Div, ElementId, FontWeight, KeyDownEvent, ObjectFit, Role,
-    SpringAnimation, SpringConfig, Stateful, Window, div, img, prelude::*, px, rgb, uniform_list,
+    AnimationExt, Context, Div, ElementId, FontWeight, KeyDownEvent, MouseButton, ObjectFit, Rgba,
+    Role, SpringAnimation, SpringConfig, Stateful, Window, div, img, prelude::*, px, rgb, rgba,
+    uniform_list,
 };
 use gpui_component::{Sizable, input::Input};
 use gpui_kit_assets::{IconName as Icon, icon_assets};
@@ -44,6 +45,37 @@ pub(super) const BACK: u32 = 0x10151b;
 pub(super) const PANEL: u32 = 0x172129;
 pub(super) const HOVER: u32 = 0x26323d;
 pub(super) const ACTIVE_BG: u32 = 0x1d3537;
+
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    pub(super) backdrop: Rgba,
+    pub(super) panel: Rgba,
+    pub(super) surface: Rgba,
+    pub(super) chip: Rgba,
+    pub(super) border: Rgba,
+}
+
+impl Palette {
+    pub(super) fn for_glass(glass: bool) -> Self {
+        if glass {
+            Self {
+                backdrop: rgba(0x0b101696),
+                panel: rgba(0x1620297d),
+                surface: rgba(0x17212994),
+                chip: rgba(0x0d131a8a),
+                border: rgba(0xffffff1c),
+            }
+        } else {
+            Self {
+                backdrop: rgb(BACK),
+                panel: rgb(PANEL),
+                surface: rgb(PANEL),
+                chip: rgb(BACK),
+                border: rgba(0x00000000),
+            }
+        }
+    }
+}
 
 pub(super) fn row() -> Div {
     div().flex().items_center()
@@ -175,19 +207,32 @@ impl Desktop {
         } else {
             (station.name.clone(), station.genre.clone())
         };
+        let palette = self.palette();
+        let top_pad = if cfg!(target_os = "macos") && !self.config.hide_titlebar {
+            px(40.)
+        } else {
+            px(24.)
+        };
         column()
             .w(px(width))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(PANEL))
+            .bg(palette.panel)
+            .border_r_1()
+            .border_color(palette.border)
             .px_7()
-            .py_6()
+            .pt(top_pad)
+            .pb_6()
             .items_center()
             .justify_between()
             .child(
                 row()
                     .w_full()
                     .justify_between()
+                    .cursor_grab()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
                     .child(
                         row()
                             .gap_2()
@@ -245,7 +290,12 @@ impl Desktop {
             )
     }
 
+    pub(super) fn palette(&self) -> Palette {
+        Palette::for_glass(self.config.window_glass)
+    }
+
     fn deck_pills(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
         let sleep_label = match self.sleep_remaining_secs {
             Some(secs) => format!("Sleep {:02}:{:02}", secs / 60, secs % 60),
             None => "Sleep".to_owned(),
@@ -257,7 +307,9 @@ impl Desktop {
             button(id, aria)
                 .h(px(28.))
                 .px_3()
-                .bg(rgb(if active { 0x1d3537 } else { BACK }))
+                .bg(if active { rgb(ACTIVE_BG) } else { palette.chip })
+                .border_1()
+                .border_color(palette.border)
                 .hover(|s| s.bg(rgb(HOVER)))
                 .text_xs()
                 .text_color(rgb(if active { MINT } else { MUTED }))
@@ -356,7 +408,7 @@ impl Desktop {
                     .with_spring(
                         "tab-marker",
                         SpringAnimation::new(SpringConfig::new(340., 29., 1.)).to(px(marker_x)),
-                        |marker, x| marker.ml(x),
+                        gpui::Styled::ml,
                     ),
             )
     }
@@ -769,12 +821,15 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette();
         column()
             .size_full()
             .when(cfg!(target_os = "linux"), |view| {
                 view.font_family("Adwaita Sans")
             })
-            .bg(rgb(BACK))
+            .bg(palette.backdrop)
+            .border_1()
+            .border_color(palette.border)
             .text_color(rgb(TEXT))
             .text_size(px(16.))
             .track_focus(&self.focus)
@@ -804,5 +859,23 @@ impl Render for Desktop {
                     .child(self.deck(window, cx))
                     .child(self.browser(cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Palette;
+
+    #[test]
+    fn glass_palette_uses_translucent_layers_while_solid_is_opaque() {
+        let glass = Palette::for_glass(true);
+        assert!(glass.backdrop.a < 1.0);
+        assert!(glass.panel.a < 1.0);
+        assert!(glass.border.a > 0.0);
+
+        let solid = Palette::for_glass(false);
+        assert!((solid.backdrop.a - 1.0).abs() < f32::EPSILON);
+        assert!((solid.panel.a - 1.0).abs() < f32::EPSILON);
+        assert!(solid.border.a.abs() < f32::EPSILON);
     }
 }

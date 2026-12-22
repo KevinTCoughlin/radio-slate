@@ -206,7 +206,8 @@ pub fn run() {
     if let Some(ref output_path) = args.output {
         match FileSink::create(output_path) {
             Ok(mut sink) => {
-                if let Err(error) = service.emit_snapshot(PlaybackState::Stopped, None, &mut sink) {
+                if let Err(error) = service.emit_snapshot(&PlaybackState::Stopped, None, &mut sink)
+                {
                     eprintln!("failed to write output snapshot: {error}");
                     std::process::exit(1);
                 }

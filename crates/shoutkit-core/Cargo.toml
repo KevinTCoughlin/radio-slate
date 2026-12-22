@@ -13,11 +13,5 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
-dbg_macro = "warn"
-todo = "warn"
+[lints]
+workspace = true

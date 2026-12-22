@@ -27,8 +27,5 @@ shoutkit-core = { version = "0.1.0", path = "../shoutkit-core" }
 thiserror = "2.0"
 uniffi = "0.33.0"
 
-[lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
-dbg_macro = "warn"
-todo = "warn"
+[lints]
+workspace = true

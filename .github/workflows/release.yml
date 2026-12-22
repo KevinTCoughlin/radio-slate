@@ -2,6 +2,15 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Dry-run channel label when triggered manually (alpha or stable)
+        required: false
+        default: alpha
+        type: choice
+        options:
+          - alpha
+          - stable
   push:
     tags:
       - "v*"
@@ -11,126 +20,57 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
+  prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-
+    timeout-minutes: 5
+    outputs:
+      release-version: ${{ steps.meta.outputs.release_version }}
+      is-prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup component add --toolchain 1.100.1 rustfmt clippy
-
-      - name: Select Rust 1.100.1
-        run: rustup default 1.100.1
-
-      - name: Cache Cargo dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: linux-release
-
-      - name: Install Linux system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev pkg-config \
-            libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers fonts-dejavu-core \
-            dbus-daemon desktop-file-utils xauth xdotool xvfb shellcheck
-
-      - name: Run tests
-        run: |
-          cargo test -p shoutkit-core --locked
-          cargo test --workspace --locked --all-features
-
-      - name: Build CLI and desktop
+      - name: Resolve release version and channel
+        id: meta
         env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
-        run: cargo build --locked --release --features desktop --bins
-
-      - name: Package crate source
-        run: cargo package -p shoutkit-core --locked
-
-      - name: Assemble release artifacts
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
         run: |
-          mkdir -p dist
-          tar -C target/release -czf dist/radio-slate-linux-x86_64.tar.gz radio-slate
-          cp target/package/*.crate dist/
-          bash scripts/package-shoutkit.sh target/release/shoutkit dist/shoutkit-linux-x86_64.tar.gz
-          bash scripts/smoke-desktop.sh dist/shoutkit-linux-x86_64.tar.gz
-          cd dist
-          sha256sum -- *.tar.gz *.crate > SHA256SUMS
-          sha256sum --check SHA256SUMS
+          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          cargo_core=${cargo_version%%[+-]*}
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            release_version=${GITHUB_REF_NAME#v}
+            release_core=${release_version%%[+-]*}
+            if [[ "$release_core" != "$cargo_core" ]]; then
+              echo "Tag core version $release_core must match Cargo.toml core version $cargo_core" >&2
+              exit 1
+            fi
+          elif [[ "${DISPATCH_CHANNEL:-stable}" == "alpha" ]]; then
+            short_sha=$(git rev-parse --short=7 HEAD)
+            release_version="${cargo_core}-alpha.${short_sha}"
+          else
+            release_version="$cargo_version"
+          fi
+          if [[ "$release_version" == *-* ]]; then
+            is_prerelease=true
+          else
+            is_prerelease=false
+          fi
+          echo "release_version=$release_version" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
 
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: radio-slate-release-artifacts
-          path: dist/*
-          if-no-files-found: error
-
-  native-arm64:
-    uses: ./.github/workflows/native-arm64.yml
-
-  fedora-rpm:
-    uses: ./.github/workflows/fedora-rpm.yml
-
-  verify:
-    needs: [build, native-arm64, fedora-rpm]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      artifact-id: ${{ steps.stage.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download Linux release assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: radio-slate-release-artifacts
-          path: incoming/linux
-      - name: Download macOS ARM64 assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: shoutkit-macos-arm64
-          path: incoming/macos
-      - name: Download Windows ARM64 assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: shoutkit-windows-arm64
-          path: incoming/windows
-      - name: Download the smoke-tested Fedora RPM
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: shoutkit-fedora-44-x86_64-rpm
-          path: incoming/fedora
-      - name: Verify checksums and stage the release assets
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          bash scripts/stage-release-assets.sh "$version" incoming dist
-      - name: Upload verified release assets
-        id: stage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: radio-slate-verified-release-assets-${{ github.run_attempt }}
-          path: dist/*
-          if-no-files-found: error
-          compression-level: 0
+  pipeline:
+    needs: prepare
+    uses: ./.github/workflows/release-pipeline.yml
+    with:
+      release_version: ${{ needs.prepare.outputs.release-version }}
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: verify
+    needs: [prepare, pipeline]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -143,22 +83,34 @@ jobs:
           persist-credentials: false
       - name: Require a verified artifact and a commit already merged into main
         env:
-          VERIFIED_ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+          VERIFIED_ARTIFACT_ID: ${{ needs.pipeline.outputs.artifact-id }}
         run: |
           test -n "$VERIFIED_ARTIFACT_ID"
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - name: Download verified release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          artifact-ids: ${{ needs.pipeline.outputs.artifact-id }}
           path: dist
       - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is-prerelease }}
         run: |
+          channel_label="Stable release"
+          prerelease_flag=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            channel_label="Alpha / prerelease build"
+            prerelease_flag+=(--prerelease)
+          fi
+          notes="${channel_label} for ${GITHUB_REF_NAME}. Verify downloads with SHA256SUMS. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. The macOS ARM64 app is not Developer ID signed or notarized; the Windows ARM64 executable is not Authenticode signed. For portable bundles, install mpv or ffplay separately."
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
-              --notes "Automated release for $GITHUB_REF_NAME. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. The macOS ARM64 app is not Developer ID signed or notarized; the Windows ARM64 executable is not Authenticode signed. For the portable bundles, install mpv or ffplay separately."
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              "${prerelease_flag[@]}" \
+              --verify-tag \
+              --generate-notes \
+              --title "$GITHUB_REF_NAME" \
+              --notes "$notes"
           fi

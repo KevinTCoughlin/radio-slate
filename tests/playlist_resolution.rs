@@ -103,7 +103,7 @@ fn resolve(network: &Arc<FakeNetwork>, url: &str) -> PlaylistResolution {
 }
 
 fn streams(urls: &[&str]) -> PlaylistResolution {
-    PlaylistResolution::Streams(urls.iter().map(|url| url.to_string()).collect())
+    PlaylistResolution::Streams(urls.iter().map(ToString::to_string).collect())
 }
 
 #[test]

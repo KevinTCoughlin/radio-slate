@@ -17,7 +17,7 @@ use anyhow::Result;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Global, Image, ImageFormat,
     KeyBinding, ScrollHandle, ScrollStrategy, Task, UniformListScrollHandle, WeakEntity, Window,
-    WindowBounds, WindowOptions, actions, prelude::*, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -63,6 +63,8 @@ actions!(
         ReportIssue,
         OpenRadioBrowser,
         SupportShoutKit,
+        ToggleGlass,
+        ToggleTitlebar,
         QuitApp,
     ]
 );
@@ -295,8 +297,38 @@ impl Desktop {
             sleep_minutes: 0,
             sleep_remaining_secs: None,
         };
+        desktop.apply_window_appearance(window);
         desktop.prefetch_visible_favicons();
         desktop
+    }
+
+    pub(crate) fn apply_window_appearance(&self, window: &Window) {
+        let appearance = if self.config.window_glass {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
+        window.set_background_appearance(appearance);
+        #[cfg(target_os = "macos")]
+        window.set_native_titlebar_visibility(!self.config.hide_titlebar);
+    }
+
+    pub(crate) fn toggle_window_glass(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.config.window_glass = !self.config.window_glass;
+        if let Err(error) = self.store.save_config(&self.config) {
+            self.message = Some(format!("Settings save failed. {error}"));
+        }
+        self.apply_window_appearance(window);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_hide_titlebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.config.hide_titlebar = !self.config.hide_titlebar;
+        if let Err(error) = self.store.save_config(&self.config) {
+            self.message = Some(format!("Settings save failed. {error}"));
+        }
+        self.apply_window_appearance(window);
+        cx.notify();
     }
 
     fn shutdown(&mut self) {
@@ -363,13 +395,7 @@ impl Desktop {
     }
 
     fn cycle_sleep_timer(&mut self, cx: &mut Context<Self>) {
-        let next = match self.sleep_minutes {
-            0 => 15,
-            15 => 30,
-            30 => 60,
-            60 => 90,
-            _ => 0,
-        };
+        let next = SleepTimer::next_preset_minutes(self.sleep_minutes);
         self.set_sleep_timer_minutes(next, cx);
     }
 
@@ -386,6 +412,13 @@ impl Desktop {
         cx.notify();
     }
 
+    fn restart_active_playback(&mut self) {
+        if self.player.active() {
+            let station = self.player.current.clone();
+            self.message = self.player.play(station).err().map(|e| e.to_string());
+        }
+    }
+
     fn cycle_equalizer(&mut self, cx: &mut Context<Self>) {
         let next = self.config.equalizer_preset.next();
         self.set_equalizer_preset(next, cx);
@@ -397,10 +430,7 @@ impl Desktop {
             self.message = Some(format!("Settings save failed. {error}"));
         }
         self.player.set_equalizer(preset);
-        if self.player.active() {
-            let station = self.player.current.clone();
-            self.message = self.player.play(station).err().map(|e| e.to_string());
-        }
+        self.restart_active_playback();
         self.sync(cx);
     }
 
@@ -411,10 +441,7 @@ impl Desktop {
             self.message = Some(format!("Settings save failed. {error}"));
         }
         self.player.set_volume_percent(clamped);
-        if self.player.active() {
-            let station = self.player.current.clone();
-            self.message = self.player.play(station).err().map(|e| e.to_string());
-        }
+        self.restart_active_playback();
         self.sync(cx);
     }
 
@@ -521,8 +548,7 @@ impl Desktop {
         let target = self
             .store
             .config_dir()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.path.clone());
+            .map_or_else(|| self.path.clone(), PathBuf::from);
         let label = target.display().to_string();
         cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
         self.message = Some(format!("Copied path: {label}"));
@@ -700,7 +726,7 @@ impl Desktop {
             return;
         };
         self.active_genre = Some(tag);
-        self.start_directory_query(SearchQuery::Genre(tag), 0, cx);
+        self.start_directory_query(&SearchQuery::Genre(tag), 0, cx);
     }
 
     fn set_recent_view(&mut self, view: RecentView, cx: &mut Context<Self>) {
@@ -723,12 +749,12 @@ impl Desktop {
             return;
         }
         self.active_genre = None;
-        self.start_directory_query(SearchQuery::Name(query), 0, cx);
+        self.start_directory_query(&SearchQuery::Name(query), 0, cx);
     }
 
     fn start_directory_query(
         &mut self,
-        query: SearchQuery,
+        query: &SearchQuery,
         mirror_index: usize,
         cx: &mut Context<Self>,
     ) {
@@ -737,7 +763,7 @@ impl Desktop {
         self.message = None;
         self.search_query = Some(query.clone());
         self.search_mirror = mirror_index;
-        let started = match &query {
+        let started = match query {
             SearchQuery::Name(name) => directory::Search::start(name, mirror_index),
             SearchQuery::Genre(tag) => directory::Search::by_genre(tag, mirror_index),
         };
@@ -784,7 +810,7 @@ impl Desktop {
                 if next_mirror < directory::MIRROR_COUNT
                     && let Some(query) = self.search_query.clone()
                 {
-                    self.start_directory_query(query, next_mirror, cx);
+                    self.start_directory_query(&query, next_mirror, cx);
                     return;
                 }
                 self.search_query = None;
@@ -970,6 +996,16 @@ fn register_menu_actions(cx: &mut App) {
     cx.on_action(move |_: &NextStation, cx| {
         update_active(cx, |desktop, _, cx| desktop.step(true, cx));
     });
+    cx.on_action(move |_: &ToggleGlass, cx| {
+        update_active(cx, |desktop, window, cx| {
+            desktop.toggle_window_glass(window, cx);
+        });
+    });
+    cx.on_action(move |_: &ToggleTitlebar, cx| {
+        update_active(cx, |desktop, window, cx| {
+            desktop.toggle_hide_titlebar(window, cx);
+        });
+    });
     cx.on_action(|_: &OpenSourceCode, cx| cx.open_url(REPOSITORY_URL));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(ISSUES_URL));
     cx.on_action(|_: &OpenRadioBrowser, cx| cx.open_url(RADIO_BROWSER_URL));
@@ -1000,15 +1036,35 @@ pub(crate) fn run(
             cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(960.), px(666.)), cx);
+            let initial_config = FileStore::from_env().load_config_or_default();
+            let window_background = if initial_config.window_glass {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            };
             #[cfg(target_os = "linux")]
             let chrome = gpui_component::TitleBar::window_options();
-            #[cfg(not(target_os = "linux"))]
-            let chrome = WindowOptions::default();
+            #[cfg(target_os = "macos")]
+            let chrome = WindowOptions {
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: None,
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(14.), px(14.))),
+                }),
+                window_background,
+                ..WindowOptions::default()
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let chrome = WindowOptions {
+                window_background,
+                ..WindowOptions::default()
+            };
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(720.), px(510.))),
                     app_id: Some("shoutkit".into()),
+                    window_background,
                     ..chrome
                 },
                 move |window, cx| {

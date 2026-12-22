@@ -14,6 +14,9 @@ pub enum EqualizerPreset {
 }
 
 impl EqualizerPreset {
+    pub const ALL: [Self; 4] = [Self::Normal, Self::BassBoost, Self::Vocal, Self::Treble];
+
+    #[must_use]
     pub fn next(self) -> Self {
         match self {
             Self::Normal => Self::BassBoost,
@@ -23,6 +26,7 @@ impl EqualizerPreset {
         }
     }
 
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Normal => "Flat",

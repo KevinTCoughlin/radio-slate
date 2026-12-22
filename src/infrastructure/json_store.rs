@@ -190,10 +190,11 @@ impl JsonStationRepository {
     /// Returns the id it was stored under, or an error if the library
     /// already holds this stream under the same id or a suffixed one.
     pub fn add(&mut self, station: Station) -> anyhow::Result<StationId> {
-        let Some(station) = place_station(&self.stations, station.clone()) else {
+        let original_id = station.id.clone();
+        let Some(station) = place_station(&self.stations, station) else {
             anyhow::bail!(
                 "station '{}' already exists in the library",
-                station.id.as_ref()
+                original_id.as_ref()
             );
         };
         let id = station.id.clone();
@@ -355,9 +356,8 @@ fn load_entries(entries: Vec<Box<RawValue>>) -> (Vec<Station>, Vec<SkippedStatio
 /// Parse store bytes into raw station entries. A corrupt file is renamed
 /// aside and reported; an unsupported version is left where it is.
 fn entries_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<Box<RawValue>>> {
-    let content = match String::from_utf8(bytes) {
-        Ok(content) => content,
-        Err(_) => return bail_corrupt(path),
+    let Ok(content) = String::from_utf8(bytes) else {
+        return bail_corrupt(path);
     };
     // A file saved by an editor that adds a byte order mark is still the
     // user's library, as it is for JSON imports.
@@ -409,8 +409,7 @@ fn unique_backup_path(path: &Path) -> PathBuf {
     }
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |duration| duration.as_millis());
     for n in 0..10_000 {
         let suffix = if n == 0 {
             format!(".{millis}.bak")
@@ -1006,7 +1005,7 @@ mod tests {
         assert!(!path.exists());
         let stamped: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
-            .filter_map(|entry| entry.ok())
+            .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| {
                 name.starts_with("stations.json.")

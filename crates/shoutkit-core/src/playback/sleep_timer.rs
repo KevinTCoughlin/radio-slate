@@ -50,6 +50,27 @@ pub struct SleepTimer {
 }
 
 impl SleepTimer {
+    /// Standard listener sleep timer intervals (in minutes), where `0` disables.
+    pub const PRESETS_MINUTES: &[(u64, &str)] = &[
+        (0, "Off"),
+        (15, "15 min"),
+        (30, "30 min"),
+        (60, "60 min"),
+        (90, "90 min"),
+    ];
+
+    #[must_use]
+    pub fn next_preset_minutes(current: u64) -> u64 {
+        match current {
+            0 => 15,
+            15 => 30,
+            30 => 60,
+            60 => 90,
+            _ => 0,
+        }
+    }
+
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -63,11 +84,13 @@ impl SleepTimer {
         self.deadline = None;
     }
 
+    #[must_use]
     pub fn is_armed(&self) -> bool {
         self.deadline.is_some()
     }
 
     /// Remaining duration until expiry, or `None` if disarmed.
+    #[must_use]
     pub fn remaining(&self, now: Instant) -> Option<Duration> {
         self.deadline
             .map(|deadline| deadline.saturating_duration_since(now))
@@ -117,5 +140,21 @@ mod tests {
         assert!(!timer.poll_expired(900_999));
         assert!(timer.poll_expired(901_000));
         assert!(!timer.is_armed());
+    }
+
+    #[test]
+    fn timer_handles_zero_cancel_rearm_and_u64_max_saturation() {
+        let start = Instant::now();
+        let mut timer = SleepTimer::new();
+        timer.arm(Duration::from_secs(600), start);
+        assert!(timer.is_armed());
+        // Zero duration cancels rather than immediately expiring later.
+        timer.arm(Duration::ZERO, start);
+        assert!(!timer.is_armed());
+
+        let mut ms = SleepTimerMs::new();
+        ms.arm(u64::MAX, 1_000);
+        assert_eq!(ms.remaining_ms(5_000), Some(u64::MAX - 5_000));
+        assert!(ms.poll_expired(u64::MAX));
     }
 }

@@ -1,0 +1,140 @@
+name: Nightly Release
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Force rebuild and publish even if main has not changed since the last nightly
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      should-run: ${{ steps.check.outputs.should_run }}
+      release-version: ${{ steps.check.outputs.release_version }}
+      release-date: ${{ steps.check.outputs.release_date }}
+      short-sha: ${{ steps.check.outputs.short_sha }}
+      commit-sha: ${{ steps.check.outputs.commit_sha }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check whether main moved since the last nightly
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ inputs.force }}
+        run: |
+          commit_sha=$(git rev-parse HEAD)
+          short_sha=$(git rev-parse --short=7 HEAD)
+          release_date=$(date -u +%Y%m%d)
+          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          cargo_core=${cargo_version%%[+-]*}
+          release_version="${cargo_core}-nightly.${release_date}.${short_sha}"
+
+          should_run=true
+          if [[ "$FORCE_BUILD" != "true" ]]; then
+            existing_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/nightly" --jq '.object.sha' 2>/dev/null || true)
+            if [[ -n "$existing_sha" && "$existing_sha" == "$commit_sha" ]]; then
+              should_run=false
+              echo "Nightly tag already points at $short_sha; skipping build."
+            fi
+          fi
+
+          {
+            echo "should_run=$should_run"
+            echo "release_version=$release_version"
+            echo "release_date=$release_date"
+            echo "short_sha=$short_sha"
+            echo "commit_sha=$commit_sha"
+          } >> "$GITHUB_OUTPUT"
+
+  pipeline:
+    if: needs.prepare.outputs.should-run == 'true'
+    needs: prepare
+    uses: ./.github/workflows/release-pipeline.yml
+    with:
+      release_version: ${{ needs.prepare.outputs.release-version }}
+
+  publish:
+    if: needs.prepare.outputs.should-run == 'true'
+    needs: [prepare, pipeline]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require verified artifact and main ancestry
+        env:
+          VERIFIED_ARTIFACT_ID: ${{ needs.pipeline.outputs.artifact-id }}
+        run: |
+          test -n "$VERIFIED_ARTIFACT_ID"
+          git fetch origin main --depth=1
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+      - name: Download verified release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pipeline.outputs.artifact-id }}
+          path: dist
+      - name: Publish rolling nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DATE: ${{ needs.prepare.outputs.release-date }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short-sha }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit-sha }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.release-version }}
+        run: |
+          title="Nightly (${RELEASE_DATE} · ${SHORT_SHA})"
+          recent_commits=$(git log -n 10 --pretty=format:'- %h %s')
+          notes=$(printf '%s\n' \
+            "Automated nightly build \`${RELEASE_VERSION}\` from \`main\` (${COMMIT_SHA})." \
+            "" \
+            "### Recent commits" \
+            "${recent_commits}" \
+            "" \
+            "### Notes" \
+            "- Verify downloads with \`SHA256SUMS\`." \
+            "- macOS ARM64 app is ad-hoc signed (not Developer ID notarized); Windows ARM64 binary is unsigned; Fedora 44 RPM is unsigned." \
+            "- Install \`mpv\` or \`ffplay\` separately for portable desktop/CLI bundles.")
+          if gh release view nightly >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
+              -f "sha=${COMMIT_SHA}" \
+              -F force=true >/dev/null
+            mapfile -t old_assets < <(gh release view nightly --json assets --jq '.assets[].name')
+            for asset in "${old_assets[@]}"; do
+              gh release delete-asset nightly "$asset" --yes
+            done
+            gh release upload nightly dist/* --clobber
+            gh release edit nightly \
+              --target "$COMMIT_SHA" \
+              --prerelease \
+              --title "$title" \
+              --notes "$notes"
+          else
+            gh release create nightly dist/* \
+              --target "$COMMIT_SHA" \
+              --prerelease \
+              --title "$title" \
+              --notes "$notes"
+          fi

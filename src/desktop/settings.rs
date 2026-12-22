@@ -1,12 +1,12 @@
 use gpui::{Context, Div, FontWeight, Menu, MenuItem, SystemMenuType, div, prelude::*, px, rgb};
 use gpui_kit_assets::IconName as Icon;
-use radio_slate::core::playback::EqualizerPreset;
+use radio_slate::core::playback::{EqualizerPreset, SleepTimer};
 
 use super::{
     Desktop, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings, OpenSourceCode,
     PreviousStation, QuitApp, ReportIssue, ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit,
-    TogglePlayback,
-    view::{ACTIVE_BG, BACK, HOVER, MINT, MUTED, PANEL, TEXT, button, column, icon, row},
+    ToggleGlass, TogglePlayback, ToggleTitlebar,
+    view::{ACTIVE_BG, HOVER, MINT, MUTED, Palette, TEXT, button, column, icon, row},
 };
 
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/KevinTCoughlin/radio-slate";
@@ -106,22 +106,7 @@ pub(crate) const THIRD_PARTY_CREDITS: &[CreditEntry] = &[
     },
 ];
 
-const SLEEP_PRESETS: &[(u64, &str)] = &[
-    (0, "Off"),
-    (15, "15 min"),
-    (30, "30 min"),
-    (60, "60 min"),
-    (90, "90 min"),
-];
-
 const VOLUME_PRESETS: &[u8] = &[25, 50, 70, 85, 100];
-
-const EQUALIZER_PRESETS: &[EqualizerPreset] = &[
-    EqualizerPreset::Normal,
-    EqualizerPreset::BassBoost,
-    EqualizerPreset::Vocal,
-    EqualizerPreset::Treble,
-];
 
 /// Application menu bar shared with macOS native menus and desktop shortcuts.
 pub(crate) fn app_menus() -> Vec<Menu> {
@@ -146,6 +131,9 @@ pub(crate) fn app_menus() -> Vec<Menu> {
             MenuItem::action("Recent", ShowRecent),
             MenuItem::action("Library", ShowLibrary),
             MenuItem::separator(),
+            MenuItem::action("Toggle Liquid Glass", ToggleGlass),
+            MenuItem::action("Toggle Window Bar", ToggleTitlebar),
+            MenuItem::separator(),
             MenuItem::action("Settings", OpenSettings),
         ]),
         Menu::new("Help").items([
@@ -167,22 +155,31 @@ fn section_heading(title: &str) -> Div {
         .child(title.to_uppercase())
 }
 
-fn card(content: Div) -> Div {
+fn card(palette: Palette, content: Div) -> Div {
     content
         .w_full()
         .p_4()
         .rounded_xl()
-        .bg(rgb(PANEL))
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
         .flex()
         .flex_col()
         .gap_3()
 }
 
-fn chip_button(id: impl Into<gpui::ElementId>, label: String, active: bool) -> gpui::Stateful<Div> {
+fn chip_button(
+    palette: Palette,
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    active: bool,
+) -> gpui::Stateful<Div> {
     button(id, &label)
         .h(px(30.))
         .px_3()
-        .bg(rgb(if active { ACTIVE_BG } else { BACK }))
+        .bg(if active { rgb(ACTIVE_BG) } else { palette.chip })
+        .border_1()
+        .border_color(palette.border)
         .hover(|s| s.bg(rgb(HOVER)))
         .text_xs()
         .font_weight(if active {
@@ -195,6 +192,7 @@ fn chip_button(id: impl Into<gpui::ElementId>, label: String, active: bool) -> g
 }
 
 fn link_row(
+    palette: Palette,
     id: &'static str,
     title: &'static str,
     subtitle: &'static str,
@@ -209,7 +207,9 @@ fn link_row(
         .px_3()
         .py_2p5()
         .rounded_lg()
-        .bg(rgb(BACK))
+        .bg(palette.chip)
+        .border_1()
+        .border_color(palette.border)
         .hover(|s| s.bg(rgb(HOVER)))
         .justify_between()
         .cursor_pointer()
@@ -261,6 +261,7 @@ impl Desktop {
     }
 
     fn settings_main(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
         let sleep_status = match self.sleep_remaining_secs {
             Some(secs) => format!("Active · {:02}:{:02} remaining", secs / 60, secs % 60),
             None => "Off".to_owned(),
@@ -268,41 +269,50 @@ impl Desktop {
         let eq = self.config.equalizer_preset;
         let volume = self.config.volume_percent;
         let art_on = self.config.fetch_album_artwork;
-        let data_dir = self
-            .store
-            .config_dir()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "Local config folder".to_owned());
+        let glass_on = self.config.window_glass;
+        let bar_hidden = self.config.hide_titlebar;
+        let data_dir = self.store.config_dir().map_or_else(
+            || "Local config folder".to_owned(),
+            |p| p.display().to_string(),
+        );
 
         let mut sleep_row = row().gap_2().flex_wrap();
-        for &(minutes, label) in SLEEP_PRESETS {
+        for &(minutes, label) in SleepTimer::PRESETS_MINUTES {
             let active = self.sleep_minutes == minutes
                 && (minutes == 0 || self.sleep_remaining_secs.is_some());
             sleep_row = sleep_row.child(
-                chip_button(("settings-sleep", minutes), label.to_owned(), active).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.set_sleep_timer_minutes(minutes, cx);
-                    }),
-                ),
+                chip_button(
+                    palette,
+                    ("settings-sleep", minutes),
+                    label.to_owned(),
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.set_sleep_timer_minutes(minutes, cx);
+                })),
             );
         }
 
         let mut eq_row = row().gap_2().flex_wrap();
-        for (idx, &preset) in EQUALIZER_PRESETS.iter().enumerate() {
+        for (idx, &preset) in EqualizerPreset::ALL.iter().enumerate() {
             let active = eq == preset;
             eq_row = eq_row.child(
-                chip_button(("settings-eq", idx), preset.label().to_owned(), active).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.set_equalizer_preset(preset, cx);
-                    }),
-                ),
+                chip_button(
+                    palette,
+                    ("settings-eq", idx),
+                    preset.label().to_owned(),
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.set_equalizer_preset(preset, cx);
+                })),
             );
         }
 
         let mut vol_row = row().gap_2().flex_wrap().child(
-            chip_button("vol-down", "-5%".to_owned(), false).on_click(cx.listener(
+            chip_button(palette, "vol-down", "-5%".to_owned(), false).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.focus.focus(window, cx);
                     this.set_volume_percent(this.config.volume_percent.saturating_sub(5), cx);
@@ -312,6 +322,7 @@ impl Desktop {
         for &preset in VOLUME_PRESETS {
             vol_row = vol_row.child(
                 chip_button(
+                    palette,
                     ("vol", u64::from(preset)),
                     format!("{preset}%"),
                     volume == preset,
@@ -322,17 +333,99 @@ impl Desktop {
                 })),
             );
         }
-        vol_row = vol_row.child(chip_button("vol-up", "+5%".to_owned(), false).on_click(
-            cx.listener(|this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.set_volume_percent(this.config.volume_percent.saturating_add(5).min(100), cx);
-            }),
-        ));
+        vol_row = vol_row.child(
+            chip_button(palette, "vol-up", "+5%".to_owned(), false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.set_volume_percent(
+                        this.config.volume_percent.saturating_add(5).min(100),
+                        cx,
+                    );
+                },
+            )),
+        );
 
         let body = column()
             .gap_4()
             .pb_4()
             .child(card(
+                palette,
+                column()
+                    .gap_3()
+                    .child(section_heading("Appearance"))
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Liquid Glass / Acrylic"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child("Frosted translucent window backdrop with desktop vibrancy."),
+                                    ),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "settings-glass-toggle",
+                                    if glass_on { "On" } else { "Off" }.to_owned(),
+                                    glass_on,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.toggle_window_glass(window, cx);
+                                })),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Borderless Window (No Bar)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child("Hides the macOS traffic-light bar; drag the ShoutKit header to move."),
+                                    ),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "settings-titlebar-toggle",
+                                    if bar_hidden { "Hidden" } else { "Shown" }.to_owned(),
+                                    bar_hidden,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.toggle_hide_titlebar(window, cx);
+                                })),
+                            ),
+                    ),
+            ))
+            .child(card(
+                palette,
                 column()
                     .gap_3()
                     .child(
@@ -344,6 +437,7 @@ impl Desktop {
                     .child(sleep_row),
             ))
             .child(card(
+                palette,
                 column()
                     .gap_3()
                     .child(section_heading("Sound"))
@@ -359,12 +453,7 @@ impl Desktop {
                                             .font_weight(FontWeight::MEDIUM)
                                             .child("Equalizer Preset"),
                                     )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(MINT))
-                                            .child(eq.label()),
-                                    ),
+                                    .child(div().text_xs().text_color(rgb(MINT)).child(eq.label())),
                             )
                             .child(eq_row),
                     )
@@ -397,6 +486,7 @@ impl Desktop {
                     ),
             ))
             .child(card(
+                palette,
                 column()
                     .gap_3()
                     .child(section_heading("Privacy"))
@@ -424,6 +514,7 @@ impl Desktop {
                             )
                             .child(
                                 chip_button(
+                                    palette,
                                     "settings-art-toggle",
                                     if art_on { "On" } else { "Off" }.to_owned(),
                                     art_on,
@@ -456,11 +547,16 @@ impl Desktop {
                                     ))),
                             )
                             .child(
-                                chip_button("settings-clear-history", "Clear All".to_owned(), false)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus.focus(window, cx);
-                                        this.clear_all_history(cx);
-                                    })),
+                                chip_button(
+                                    palette,
+                                    "settings-clear-history",
+                                    "Clear All".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.clear_all_history(cx);
+                                })),
                             ),
                     )
                     .child(
@@ -471,6 +567,7 @@ impl Desktop {
                     ),
             ))
             .child(card(
+                palette,
                 column()
                     .gap_3()
                     .child(section_heading("Library & Backup"))
@@ -489,29 +586,45 @@ impl Desktop {
                             .gap_2()
                             .flex_wrap()
                             .child(
-                                chip_button("export-m3u", "Copy M3U Playlist".to_owned(), false)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus.focus(window, cx);
-                                        this.copy_library_m3u(cx);
-                                    })),
+                                chip_button(
+                                    palette,
+                                    "export-m3u",
+                                    "Copy M3U Playlist".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_library_m3u(cx);
+                                })),
                             )
                             .child(
-                                chip_button("export-json", "Copy JSON Backup".to_owned(), false)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus.focus(window, cx);
-                                        this.copy_library_json(cx);
-                                    })),
+                                chip_button(
+                                    palette,
+                                    "export-json",
+                                    "Copy JSON Backup".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_library_json(cx);
+                                })),
                             )
                             .child(
-                                chip_button("copy-data-dir", "Copy Data Path".to_owned(), false)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus.focus(window, cx);
-                                        this.copy_data_folder(cx);
-                                    })),
+                                chip_button(
+                                    palette,
+                                    "copy-data-dir",
+                                    "Copy Data Path".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.copy_data_folder(cx);
+                                })),
                             ),
                     ),
             ))
             .child(card(
+                palette,
                 column()
                     .gap_2()
                     .child(
@@ -527,6 +640,7 @@ impl Desktop {
                     )
                     .child(
                         link_row(
+                            palette,
                             "about-licenses",
                             "Open Source Licenses",
                             "Bundled licenses and third-party notices",
@@ -539,6 +653,7 @@ impl Desktop {
                     )
                     .child(
                         link_row(
+                            palette,
                             "about-source",
                             "Source Code",
                             REPOSITORY_URL,
@@ -549,6 +664,7 @@ impl Desktop {
                     )
                     .child(
                         link_row(
+                            palette,
                             "about-issues",
                             "Report an Issue",
                             ISSUES_URL,
@@ -559,6 +675,7 @@ impl Desktop {
                     )
                     .child(
                         link_row(
+                            palette,
                             "about-radiobrowser",
                             "Radio-Browser",
                             RADIO_BROWSER_URL,
@@ -569,6 +686,7 @@ impl Desktop {
                     )
                     .child(
                         link_row(
+                            palette,
                             "about-sponsors",
                             "Support ShoutKit",
                             SPONSORS_URL,
@@ -621,6 +739,7 @@ impl Desktop {
     }
 
     fn licenses_panel(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
         let selected = BUNDLED_LICENSES
             .get(self.selected_license)
             .unwrap_or(&BUNDLED_LICENSES[0]);
@@ -629,6 +748,7 @@ impl Desktop {
         for (idx, license) in BUNDLED_LICENSES.iter().enumerate() {
             license_chips = license_chips.child(
                 chip_button(
+                    palette,
                     ("license-tab", idx),
                     format!("{} ({})", license.name, license.spdx),
                     idx == self.selected_license,
@@ -646,7 +766,9 @@ impl Desktop {
                 column()
                     .p_3()
                     .rounded_lg()
-                    .bg(rgb(BACK))
+                    .bg(palette.chip)
+                    .border_1()
+                    .border_color(palette.border)
                     .gap_1()
                     .child(
                         row()
@@ -674,6 +796,7 @@ impl Desktop {
             .gap_4()
             .pb_4()
             .child(card(
+                palette,
                 column()
                     .gap_3()
                     .child(
@@ -681,7 +804,7 @@ impl Desktop {
                             .justify_between()
                             .child(section_heading("Bundled License Texts"))
                             .child(
-                                chip_button("copy-license", "Copy Text".to_owned(), false)
+                                chip_button(palette, "copy-license", "Copy Text".to_owned(), false)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.focus.focus(window, cx);
                                         this.copy_selected_license(cx);
@@ -699,13 +822,16 @@ impl Desktop {
                         div()
                             .p_3()
                             .rounded_lg()
-                            .bg(rgb(BACK))
+                            .bg(palette.chip)
+                            .border_1()
+                            .border_color(palette.border)
                             .text_xs()
                             .text_color(rgb(TEXT))
                             .child(selected.text),
                     ),
             ))
             .child(card(
+                palette,
                 column()
                     .gap_3()
                     .child(section_heading("Dependencies & Attributions"))
@@ -730,7 +856,9 @@ impl Desktop {
                             button("licenses-back", "Back to Settings")
                                 .h(px(32.))
                                 .px_3()
-                                .bg(rgb(PANEL))
+                                .bg(palette.surface)
+                                .border_1()
+                                .border_color(palette.border)
                                 .hover(|s| s.bg(rgb(HOVER)))
                                 .gap_2()
                                 .text_sm()
@@ -784,6 +912,17 @@ mod tests {
         assert!(app_items.contains(&"Settings…"));
         assert!(app_items.contains(&"Open Source Licenses…"));
         assert!(app_items.contains(&"Quit ShoutKit"));
+
+        let view_items: Vec<_> = menus[2]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(view_items.contains(&"Toggle Liquid Glass"));
+        assert!(view_items.contains(&"Toggle Window Bar"));
     }
 
     #[test]

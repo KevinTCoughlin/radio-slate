@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Result, ensure};
 use radio_slate::infrastructure::process::curl_command;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FetchPolicy {
     pub max_bytes: usize,
     pub timeout_secs: u64,
@@ -128,10 +128,11 @@ pub(crate) fn read_bounded(
         .name("curl-bounded-output".into())
         .spawn(move || {
             let result = (|| {
-                let mut bytes = Vec::new();
-                stdout
-                    .take((max_bytes + 1) as u64)
-                    .read_to_end(&mut bytes)?;
+                let mut bytes = Vec::with_capacity(max_bytes.min(8192));
+                let cap = u64::try_from(max_bytes)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1);
+                stdout.take(cap).read_to_end(&mut bytes)?;
                 ensure!(bytes.len() <= max_bytes, "response exceeded byte cap");
                 Ok(bytes)
             })();

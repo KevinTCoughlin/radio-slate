@@ -21,6 +21,14 @@ fn default_fetch_album_artwork() -> bool {
     true
 }
 
+fn default_window_glass() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+fn default_hide_titlebar() -> bool {
+    cfg!(target_os = "macos")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub volume_percent: u8,
@@ -31,6 +39,10 @@ pub struct AppConfig {
     pub fetch_album_artwork: bool,
     #[serde(default)]
     pub equalizer_preset: EqualizerPreset,
+    #[serde(default = "default_window_glass")]
+    pub window_glass: bool,
+    #[serde(default = "default_hide_titlebar")]
+    pub hide_titlebar: bool,
 }
 
 impl Default for AppConfig {
@@ -42,6 +54,8 @@ impl Default for AppConfig {
             tray_icon: "audio-x-generic".to_string(),
             fetch_album_artwork: default_fetch_album_artwork(),
             equalizer_preset: EqualizerPreset::default(),
+            window_glass: default_window_glass(),
+            hide_titlebar: default_hide_titlebar(),
         }
     }
 }
@@ -250,6 +264,8 @@ mod tests {
             tray_icon: "media-playback-start".to_string(),
             fetch_album_artwork: false,
             equalizer_preset: EqualizerPreset::BassBoost,
+            window_glass: true,
+            hide_titlebar: false,
         };
         let mut state = AppState {
             last_station_url: Some("https://example.test/last".to_string()),

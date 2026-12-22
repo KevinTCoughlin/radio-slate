@@ -2,6 +2,12 @@ name: Native ARM64
 
 on:
   workflow_call:
+    inputs:
+      release_version:
+        description: Optional override version for packaged archive filenames (e.g. alpha or nightly labels)
+        required: false
+        type: string
+        default: ""
   pull_request:
   push:
     branches: [main]
@@ -23,6 +29,7 @@ jobs:
     env:
       TARGET: aarch64-apple-darwin
       MACOSX_DEPLOYMENT_TARGET: "15.0"
+      RELEASE_VERSION: ${{ inputs.release_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,8 +56,10 @@ jobs:
         run: |
           pkgid=$(cargo "+1.100.1-$TARGET" pkgid --locked -p radio-slate)
           # Cargo prints either path#version or path#name@version.
-          version=${pkgid##*#}
-          bash packaging/native/macos.sh "target/$TARGET/release/shoutkit" "${version##*@}" dist
+          cargo_version=${pkgid##*#}
+          cargo_version=${cargo_version##*@}
+          version=${RELEASE_VERSION:-$cargo_version}
+          bash packaging/native/macos.sh "target/$TARGET/release/shoutkit" "$version" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shoutkit-macos-arm64
@@ -66,6 +75,7 @@ jobs:
         shell: pwsh
     env:
       TARGET: aarch64-pc-windows-msvc
+      RELEASE_VERSION: ${{ inputs.release_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,7 +109,8 @@ jobs:
           $pkgid = cargo "+1.100.1-$env:TARGET" pkgid --locked -p radio-slate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Cargo prints either path#version or path#name@version.
-          $version = ($pkgid -split '[#@]')[-1]
+          $cargoVersion = ($pkgid -split '[#@]')[-1]
+          $version = if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION } else { $cargoVersion }
           ./packaging/native/windows.ps1 -Binary "target/$env:TARGET/release/shoutkit.exe" `
             -Version $version -Destination dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
