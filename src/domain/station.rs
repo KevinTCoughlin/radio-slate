@@ -10,29 +10,20 @@ pub struct Station {
     pub favicon: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum StationError {
+    #[error("station id, name, url, and genre must all be set")]
     MissingFields,
+    #[error("station fields must not contain control characters")]
     ControlCharacters,
+    #[error("station url must use http or https")]
     InvalidScheme,
+    #[error("station url must include a host")]
     MissingHost,
+    #[error("station url host must not contain whitespace")]
     HostContainsWhitespace,
 }
-
-impl std::fmt::Display for StationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::MissingFields => "station id, name, url, and genre must all be set",
-            Self::ControlCharacters => "station fields must not contain control characters",
-            Self::InvalidScheme => "station url must use http or https",
-            Self::MissingHost => "station url must include a host",
-            Self::HostContainsWhitespace => "station url host must not contain whitespace",
-        })
-    }
-}
-
-impl std::error::Error for StationError {}
 
 impl From<StationError> for String {
     fn from(value: StationError) -> Self {
@@ -101,31 +92,19 @@ impl PlaybackState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlaybackError {
+    #[error("no stations configured")]
     NoStationsConfigured,
+    #[error("station not found: {}", .0.as_ref())]
     StationNotFound(StationId),
+    #[error("{0}")]
     PlayerUnavailable(String),
     /// Reconnects ran out: nothing started, or the stream kept dropping.
     /// The message names the station, never its URL.
+    #[error("{0}")]
     StreamFailed(String),
 }
-
-impl std::fmt::Display for PlaybackError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PlaybackError::NoStationsConfigured => write!(f, "no stations configured"),
-            PlaybackError::StationNotFound(id) => {
-                write!(f, "station not found: {}", id.as_ref())
-            }
-            PlaybackError::PlayerUnavailable(message) | PlaybackError::StreamFailed(message) => {
-                write!(f, "{message}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for PlaybackError {}
 
 impl From<std::io::Error> for PlaybackError {
     fn from(value: std::io::Error) -> Self {

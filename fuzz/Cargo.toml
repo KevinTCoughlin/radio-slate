@@ -8,6 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+arbitrary = { version = "1.5", features = ["derive"] }
 libfuzzer-sys = "0.4"
 radio-slate = { path = ".." }
 shoutkit-core = { path = "../crates/shoutkit-core" }
@@ -45,4 +46,9 @@ doc = false
 [[bin]]
 name = "directory_json"
 path = "fuzz_targets/directory_json.rs"
+doc = false
+
+[[bin]]
+name = "playback_state_machine"
+path = "fuzz_targets/playback_state_machine.rs"
 doc = false

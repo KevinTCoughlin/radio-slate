@@ -47,6 +47,7 @@ cat > "$bundle/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>$core</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict>
 </plist>
 EOF

@@ -12,6 +12,7 @@ pub mod process;
 pub mod redact;
 pub mod station_entries;
 pub mod storage;
+pub mod telemetry;
 
 pub use audio_player::{AudioPlayback, HttpAudioPlayer, PlayerExit};
 pub use import_export::{
@@ -26,3 +27,4 @@ pub use notifications::{send_now_playing, send_stopped};
 pub use output::{BufferedSink, FileSink, OutputSink, StdoutSink};
 pub use redact::redact_url;
 pub use station_entries::SkippedEntry;
+pub use telemetry::init_tracing;

@@ -1,0 +1,66 @@
+name: Mutation Tests
+
+on:
+  schedule:
+    - cron: "19 6 * * 0"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Workspace package or filter to mutate
+        required: false
+        default: shoutkit-core
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutants:
+    name: cargo-mutants (${{ inputs.package || 'shoutkit-core' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.100.1
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: Cache Cargo dependencies and mutant builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-mutants
+
+      - name: Install cargo-mutants and cargo-nextest
+        run: cargo install cargo-mutants cargo-nextest --locked
+
+      - name: Run mutation suite
+        env:
+          MUTANT_PKG: ${{ inputs.package || 'shoutkit-core' }}
+        run: |
+          cargo mutants \
+            -p "$MUTANT_PKG" \
+            --test-tool nextest \
+            --timeout 120 \
+            --output mutants-report
+
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d2296296d2296d46cd9 # v7.0.2
+        with:
+          name: mutants-report
+          path: mutants-report/
+          if-no-files-found: warn
+          retention-days: 14

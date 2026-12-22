@@ -6,11 +6,37 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-if [[ ${1:-} != "--prebuilt" ]]; then
-    cargo build --locked --release --features desktop --bin shoutkit
+prebuilt=0
+portable=0
+profile=${SHOUTKIT_BUILD_PROFILE:-release}
+for arg in "$@"; do
+    case "$arg" in
+        --prebuilt) prebuilt=1 ;;
+        --portable) portable=1 ;;
+        --fast) profile=release-fast ;;
+        *)
+            echo "Usage: $0 [--prebuilt] [--portable] [--fast]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ $prebuilt -eq 0 ]]; then
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+    if [[ $portable -eq 0 && -z ${RUSTFLAGS:-} && $(uname -m) == arm64 ]]; then
+        # Tune for this Apple Silicon host and dead-strip unreferenced native symbols.
+        export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-dead_strip"
+    elif [[ -z ${RUSTFLAGS:-} ]]; then
+        export RUSTFLAGS="-C link-arg=-Wl,-dead_strip"
+    fi
+    cargo build --locked --profile "$profile" --features desktop --bin shoutkit
 fi
 
-binary="$repo_root/target/release/shoutkit"
+target_dir=$profile
+if [[ $target_dir == "dev" ]]; then
+    target_dir="debug"
+fi
+binary="$repo_root/target/$target_dir/shoutkit"
 if [[ ! -x $binary ]]; then
     echo "Missing release binary at $binary" >&2
     exit 1

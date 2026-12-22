@@ -3,6 +3,8 @@
 mod artwork;
 mod directory;
 mod http;
+#[cfg(any(target_os = "macos", windows))]
+mod media_controls;
 mod player;
 mod settings;
 mod view;
@@ -32,7 +34,8 @@ use radio_slate::{
     domain::{PlaybackState, Station, StationRepository},
     infrastructure::{
         HttpAudioPlayer, JsonStationRepository,
-        import_export::{export_to_json, export_to_m3u},
+        import_export::{export_to_json, export_to_m3u, export_to_path, import_from_path},
+        init_tracing,
     },
 };
 #[cfg(target_os = "linux")]
@@ -41,6 +44,8 @@ use radio_slate::{
     ui::quit_signals::{QuitSignals, exit_status},
 };
 
+#[cfg(any(target_os = "macos", windows))]
+use media_controls::{MediaCommand, SystemMediaControls};
 use player::Player;
 use settings::{
     BUNDLED_LICENSES, ISSUES_URL, RADIO_BROWSER_URL, REPOSITORY_URL, SPONSORS_URL, SettingsView,
@@ -118,6 +123,8 @@ pub(crate) struct Desktop {
     state: PlaybackState,
     #[cfg(target_os = "linux")]
     mpris: Option<MprisHandle>,
+    #[cfg(any(target_os = "macos", windows))]
+    media_controls: Option<SystemMediaControls>,
     tab: Tab,
     path: PathBuf,
     library: Vec<Station>,
@@ -178,6 +185,8 @@ impl Desktop {
             let (tx, rx) = std::sync::mpsc::channel();
             (QuitSignals::install(), rx, spawn_mpris_service(tx))
         };
+        #[cfg(any(target_os = "macos", windows))]
+        let media_controls = SystemMediaControls::spawn(window);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -200,9 +209,11 @@ impl Desktop {
                             this.prefetch_visible_favicons();
                         }
                         if art_changed {
+                            this.sync_media_controls();
                             cx.notify();
                         }
                         if let Some(error) = this.player.poll() {
+                            tracing::warn!(%error, "audio player reported error");
                             this.message = Some(error.to_string());
                             cx.notify();
                         }
@@ -215,6 +226,8 @@ impl Desktop {
                         for command in rx.try_iter() {
                             this.command(command, cx);
                         }
+                        #[cfg(any(target_os = "macos", windows))]
+                        this.poll_media_controls(cx);
                     })
                     .is_err()
                 {
@@ -262,6 +275,8 @@ impl Desktop {
             state: PlaybackState::Stopped,
             #[cfg(target_os = "linux")]
             mpris,
+            #[cfg(any(target_os = "macos", windows))]
+            media_controls,
             tab: Tab::Discover,
             path,
             library,
@@ -335,6 +350,10 @@ impl Desktop {
         self.search = None;
         self.popular_fetch = None;
         self.artwork_manager.cancel_all();
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(controls) = &mut self.media_controls {
+            controls.detach();
+        }
         let _ = self.player.stop();
     }
 
@@ -373,6 +392,7 @@ impl Desktop {
         } else {
             self.artwork_manager.clear_album_art();
         }
+        self.sync_media_controls();
         cx.notify();
     }
 
@@ -457,6 +477,7 @@ impl Desktop {
         } else {
             self.artwork_manager.clear_album_art();
         }
+        self.sync_media_controls();
         cx.notify();
     }
 
@@ -555,6 +576,84 @@ impl Desktop {
         cx.notify();
     }
 
+    pub(crate) fn import_library_dialog(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Import Radio Stations")
+            .add_filter("Playlists & Backups", &["pls", "m3u", "m3u8", "json"])
+            .set_parent(window)
+            .pick_file();
+        let store_path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = dialog.await else {
+                return;
+            };
+            let import_path = handle.path().to_path_buf();
+            let result = cx
+                .background_executor()
+                .spawn(async move { import_stations_into_store(&store_path, &import_path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(summary) => {
+                        let status = summary.status_message();
+                        let added = summary.added;
+                        let parsed = summary.parsed;
+                        let skipped = summary.skipped;
+                        this.library = summary.library;
+                        if this.tab == Tab::Library {
+                            this.filter(cx);
+                        }
+                        tracing::info!(added, parsed, skipped, "imported station library file");
+                        this.message = Some(status);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "library import failed");
+                        this.message = Some(format!("Import failed. {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn export_library_dialog(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save Station Library")
+            .set_file_name("shoutkit-stations.json")
+            .add_filter("JSON Backup", &["json"])
+            .add_filter("M3U Playlist", &["m3u", "m3u8"])
+            .set_parent(window)
+            .save_file();
+        let stations = self.library.clone();
+        let count = stations.len();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = dialog.await else {
+                return;
+            };
+            let export_path = handle.path().to_path_buf();
+            let display_name = handle.file_name();
+            let result = cx
+                .background_executor()
+                .spawn(async move { export_to_path(&stations, &export_path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        tracing::info!(count, "exported station library backup");
+                        this.message = Some(format!("Saved {count} stations to {display_name}."));
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "library backup failed");
+                        this.message = Some(format!("Save failed. {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn copy_heard_track(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(track) = self.app_state.heard_tracks.get(index) else {
             return;
@@ -599,7 +698,51 @@ impl Desktop {
                 mpris.set_stopped();
             }
         }
+        self.sync_media_controls();
         cx.notify();
+    }
+
+    fn sync_media_controls(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(controls) = &mut self.media_controls {
+            let active = self.player.active();
+            let artist = self
+                .now_playing
+                .as_ref()
+                .and_then(|track| track.artist.as_deref());
+            let title = self
+                .now_playing
+                .as_ref()
+                .and_then(|track| track.title.as_deref());
+            let cover =
+                self.artwork_manager
+                    .active_album_url()
+                    .or(self.player.current.favicon.as_deref());
+            controls.sync(active, &self.player.current.name, artist, title, cover);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn poll_media_controls(&mut self, cx: &mut Context<Self>) {
+        let commands: Vec<MediaCommand> = self
+            .media_controls
+            .as_ref()
+            .map_or_default(|controls| controls.try_recv().collect());
+        let active = self.player.active();
+        for command in commands {
+            match command {
+                MediaCommand::Quit => {
+                    self.shutdown();
+                    cx.quit();
+                }
+                MediaCommand::Pause | MediaCommand::Stop if !active => {}
+                MediaCommand::Play if active => {}
+                MediaCommand::Toggle | MediaCommand::Play => self.toggle(cx),
+                MediaCommand::Pause | MediaCommand::Stop => self.set_playing(false, cx),
+                MediaCommand::Next => self.step(true, cx),
+                MediaCommand::Previous => self.step(false, cx),
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -897,6 +1040,52 @@ impl Desktop {
     }
 }
 
+struct LibraryImportSummary {
+    library: Vec<Station>,
+    parsed: usize,
+    added: usize,
+    skipped: usize,
+}
+
+impl LibraryImportSummary {
+    fn status_message(&self) -> String {
+        if self.added > 0 {
+            if self.skipped > 0 {
+                format!(
+                    "Imported {} new stations ({} invalid entries skipped).",
+                    self.added, self.skipped
+                )
+            } else {
+                format!("Imported {} new stations into Library.", self.added)
+            }
+        } else if self.parsed > 0 {
+            format!(
+                "All {} stations from file are already in Library.",
+                self.parsed
+            )
+        } else {
+            "No valid stations found in selected file.".to_owned()
+        }
+    }
+}
+
+fn import_stations_into_store(
+    store_path: &std::path::Path,
+    import_path: &std::path::Path,
+) -> Result<LibraryImportSummary> {
+    let report = import_from_path(import_path)?;
+    let parsed = report.stations.len();
+    let skipped = report.skipped.len();
+    let mut repo = JsonStationRepository::open(store_path)?;
+    let added = repo.add_many(report.stations)?;
+    Ok(LibraryImportSummary {
+        library: repo.list(),
+        parsed,
+        added,
+        skipped,
+    })
+}
+
 // Reopen before edits so CLI imports since launch survive a bookmark change.
 fn change_library(path: &std::path::Path, station: Station, save: bool) -> Result<Vec<Station>> {
     let mut repo = JsonStationRepository::open(path)?;
@@ -918,6 +1107,7 @@ fn change_library(path: &std::path::Path, station: Station, save: bool) -> Resul
     reason = "the native-desktop-smoke harness supplies its own entry point"
 )]
 fn main() -> Result<()> {
+    init_tracing(false);
     let path = JsonStationRepository::default_path()?;
     let repo = JsonStationRepository::open(&path)?;
     if let Some(warning) = repo.skipped_warning() {
@@ -1105,6 +1295,27 @@ mod tests {
         assert!(remaining.contains(&picks[1]));
         assert!(!remaining.contains(&picks[0]));
         assert_eq!(JsonStationRepository::open(&path)?.list(), remaining);
+        Ok(())
+    }
+
+    #[test]
+    fn import_stations_into_store_adds_and_deduplicates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store_path = dir.path().join("stations.json");
+        let import_path = dir.path().join("import.m3u");
+        std::fs::write(
+            &import_path,
+            "#EXTM3U\n#EXTINF:-1,Import One\nhttps://example.test/one.mp3\n",
+        )?;
+
+        let first = import_stations_into_store(&store_path, &import_path)?;
+        assert_eq!(first.parsed, 1);
+        assert_eq!(first.added, 1);
+        assert_eq!(first.skipped, 0);
+
+        let second = import_stations_into_store(&store_path, &import_path)?;
+        assert_eq!(second.parsed, 1);
+        assert_eq!(second.added, 0);
         Ok(())
     }
 }

@@ -8,6 +8,7 @@ use crate::domain::{PlaybackState, Station, StationRepository, station_name_from
 use crate::infrastructure::station_entries::skipped_lines;
 use crate::infrastructure::{
     FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
+    init_tracing,
 };
 #[cfg(target_os = "linux")]
 use crate::{
@@ -68,6 +69,10 @@ struct CliArgs {
     /// Export all stations to a file (.json, .m3u, or .m3u8).
     #[arg(long, value_name = "FILE")]
     export: Option<std::path::PathBuf>,
+
+    /// Enable structured debug logging on stderr (or configure via RUST_LOG).
+    #[arg(short, long, default_value_t = false)]
+    verbose: bool,
 }
 
 /// Stop the player, then exit as `signal` asked.
@@ -82,6 +87,7 @@ fn stop_and_exit<R: StationRepository, P: AudioPlayback>(
 
 pub fn run() {
     let args = CliArgs::parse();
+    init_tracing(args.verbose);
 
     if args.tray {
         #[cfg(target_os = "linux")]

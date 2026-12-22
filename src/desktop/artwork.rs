@@ -51,6 +51,10 @@ pub(crate) struct ArtworkManager {
 }
 
 impl ArtworkManager {
+    pub(crate) fn active_album_url(&self) -> Option<&str> {
+        self.active_album_url.as_deref()
+    }
+
     pub(crate) fn station_image(&self, favicon: &str) -> Option<Arc<Image>> {
         self.images.get(favicon).cloned()
     }

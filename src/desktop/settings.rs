@@ -588,6 +588,30 @@ impl Desktop {
                             .child(
                                 chip_button(
                                     palette,
+                                    "import-file",
+                                    "Import File…".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.import_library_dialog(window, cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
+                                    "save-backup",
+                                    "Save Backup…".to_owned(),
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.export_library_dialog(window, cx);
+                                })),
+                            )
+                            .child(
+                                chip_button(
+                                    palette,
                                     "export-m3u",
                                     "Copy M3U Playlist".to_owned(),
                                     false,

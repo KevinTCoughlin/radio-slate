@@ -7,6 +7,7 @@ on:
     paths:
       - fuzz/**
       - crates/shoutkit-core/**
+      - src/application/**
       - src/domain/**
       - src/infrastructure/playlist/**
       - src/infrastructure/audio_player.rs
@@ -43,6 +44,7 @@ jobs:
           - artwork_guard
           - mpv_observation
           - directory_json
+          - playback_state_machine
     env:
       CARGO_INCREMENTAL: "0"
 
