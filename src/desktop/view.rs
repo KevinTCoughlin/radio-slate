@@ -433,49 +433,61 @@ impl Desktop {
         )
     }
 
-    fn heard_track_row(&self, i: usize) -> Div {
+    fn heard_track_row(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
         let track = &self.app_state.heard_tracks[i];
         let subtitle = match &track.artist {
             Some(artist) => format!("{artist}  ·  {}", track.station_name),
             None => track.station_name.clone(),
         };
-        div().h(px(60.)).py(px(2.)).child(
-            row()
-                .h_full()
-                .w_full()
-                .px_3()
-                .rounded_lg()
-                .bg(rgb(PANEL))
-                .gap_3()
-                .child(
-                    row()
-                        .justify_center()
-                        .size(px(34.))
-                        .flex_shrink_0()
-                        .rounded_lg()
-                        .bg(rgb(BACK))
-                        .text_color(rgb(MINT))
-                        .child(icon(Icon::AudioLines, 16.)),
-                )
-                .child(
-                    column()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(track.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child(subtitle),
-                        ),
-                ),
-        )
+        row()
+            .id(("heard-track", i))
+            .role(Role::Button)
+            .aria_label(format!("Copy {}", track.title))
+            .h(px(60.))
+            .py(px(2.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.copy_heard_track(i, cx);
+            }))
+            .child(
+                row()
+                    .h_full()
+                    .w_full()
+                    .px_3()
+                    .rounded_lg()
+                    .bg(rgb(PANEL))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .gap_3()
+                    .child(
+                        row()
+                            .justify_center()
+                            .size(px(34.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .bg(rgb(BACK))
+                            .text_color(rgb(MINT))
+                            .child(icon(Icon::AudioLines, 16.)),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(track.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child(subtitle),
+                            ),
+                    ),
+            )
     }
 
     fn genre_pills(&self, cx: &Context<Self>) -> Div {
@@ -519,17 +531,42 @@ impl Desktop {
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.set_recent_view(view, cx)))
         };
+        let has_recent = match self.recent_view {
+            RecentView::Stations => !self.app_state.recent_stations.is_empty(),
+            RecentView::Tracks => !self.app_state.heard_tracks.is_empty(),
+        };
         row()
             .gap_2()
             .px_2()
-            .child(chip(
-                RecentView::Stations,
-                format!("Stations  ·  {}", self.app_state.recent_stations.len()),
-            ))
-            .child(chip(
-                RecentView::Tracks,
-                format!("Tracks  ·  {}", self.app_state.heard_tracks.len()),
-            ))
+            .justify_between()
+            .child(
+                row()
+                    .gap_2()
+                    .child(chip(
+                        RecentView::Stations,
+                        format!("Stations  ·  {}", self.app_state.recent_stations.len()),
+                    ))
+                    .child(chip(
+                        RecentView::Tracks,
+                        format!("Tracks  ·  {}", self.app_state.heard_tracks.len()),
+                    )),
+            )
+            .when(has_recent, |s| {
+                s.child(
+                    button("clear-recent", "Clear history")
+                        .h(px(28.))
+                        .px_3()
+                        .bg(rgb(PANEL))
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Clear")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.clear_recents(cx);
+                        })),
+                )
+            })
     }
 
     fn browser(&self, cx: &Context<Self>) -> Div {
@@ -635,8 +672,10 @@ impl Desktop {
                 uniform_list(
                     "heard-tracks",
                     self.app_state.heard_tracks.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                        range.map(|i| this.heard_track_row(i)).collect::<Vec<_>>()
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|i| this.heard_track_row(i, cx))
+                            .collect::<Vec<_>>()
                     }),
                 )
                 .flex_1()

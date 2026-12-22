@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     core::{metadata::AudioTrackInfo, playback::EqualizerPreset},
     domain::Station,
+    infrastructure::storage::{APP_DIR, atomic_write, config_root, state_root},
 };
 
 pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
-const APP_DIR: &str = "radio-slate";
 const MAX_RECENT_STATIONS: usize = 25;
 const MAX_HEARD_TRACKS: usize = 100;
 const POPULAR_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
@@ -137,25 +137,13 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn from_env() -> Self {
-        // An empty or relative XDG path is ignored, as the spec requires.
-        let config_home = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .unwrap_or_else(|| PathBuf::from("."));
-
-        let state_home = env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
+        let config_dir = config_root().unwrap_or_else(|_| PathBuf::from("."));
+        let state_dir = state_root().unwrap_or_else(|_| PathBuf::from("."));
 
         Self {
-            config_path: config_home.join(APP_DIR).join("config.json"),
-            state_path: state_home.join(APP_DIR).join("state.json"),
-            popular_cache_path: state_home.join(APP_DIR).join("popular-cache.json"),
+            config_path: config_dir.join(APP_DIR).join("config.json"),
+            state_path: state_dir.join(APP_DIR).join("state.json"),
+            popular_cache_path: state_dir.join(APP_DIR).join("popular-cache.json"),
         }
     }
 
@@ -223,12 +211,9 @@ impl FileStore {
     }
 
     fn write_json<T: Serialize>(&self, path: &Path, payload: &T) -> anyhow::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed creating {}", parent.display()))?;
-        }
         let body = serde_json::to_string_pretty(payload)?;
-        fs::write(path, body).with_context(|| format!("failed writing {}", path.display()))
+        atomic_write(path, body.as_bytes())
+            .with_context(|| format!("failed writing {}", path.display()))
     }
 }
 

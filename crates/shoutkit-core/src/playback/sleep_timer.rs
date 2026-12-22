@@ -1,8 +1,49 @@
-//! Pure sleep-timer countdown state machine using explicit timestamps so tests
-//! stay deterministic with zero wall-clock sleeps.
+//! Sleep-timer countdown state machine with FFI-friendly millisecond methods
+//! (`arm_ms`, `remaining_ms`, `poll_expired_ms`) plus `Instant`/`Duration`
+//! convenience helpers for native Rust callers.
 
 use std::time::{Duration, Instant};
 
+/// Pure FFI-safe millisecond countdown timer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SleepTimerMs {
+    deadline_ms: Option<u64>,
+}
+
+impl SleepTimerMs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn arm(&mut self, duration_ms: u64, now_ms: u64) {
+        self.deadline_ms = (duration_ms > 0).then(|| now_ms.saturating_add(duration_ms));
+    }
+
+    pub fn cancel(&mut self) {
+        self.deadline_ms = None;
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.deadline_ms.is_some()
+    }
+
+    pub fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        self.deadline_ms
+            .map(|deadline| deadline.saturating_sub(now_ms))
+    }
+
+    pub fn poll_expired(&mut self, now_ms: u64) -> bool {
+        if let Some(deadline) = self.deadline_ms
+            && now_ms >= deadline
+        {
+            self.deadline_ms = None;
+            return true;
+        }
+        false
+    }
+}
+
+/// Monotonic [`Instant`] wrapper over [`SleepTimerMs`] for Rust callers.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SleepTimer {
     deadline: Option<Instant>,
@@ -65,5 +106,16 @@ mod tests {
         assert!(timer.poll_expired(start + Duration::from_secs(900)));
         assert!(!timer.is_armed());
         assert!(!timer.poll_expired(start + Duration::from_secs(901)));
+    }
+
+    #[test]
+    fn ms_timer_arms_counts_down_and_fires_once() {
+        let mut timer = SleepTimerMs::new();
+        timer.arm(900_000, 1_000);
+        assert!(timer.is_armed());
+        assert_eq!(timer.remaining_ms(301_000), Some(600_000));
+        assert!(!timer.poll_expired(900_999));
+        assert!(timer.poll_expired(901_000));
+        assert!(!timer.is_armed());
     }
 }

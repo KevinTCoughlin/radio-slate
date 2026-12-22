@@ -1,22 +1,20 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::station_entries::{SkippedEntry, json_entry_label, skipped_lines, station_from_json};
+#[cfg(test)]
+use super::storage::temporary_sibling;
+use super::storage::{APP_DIR, atomic_write, config_root};
 use crate::domain::{Station, StationId, StationRepository};
 
 const DEFAULT_STATION_NAME: &str = "KEXP";
 const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
 const DEFAULT_STATION_GENRE: &str = "eclectic";
 const STORE_VERSION: u32 = 1;
-
-/// Distinguishes temp files from concurrent [`JsonStationRepository::save`] calls.
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The envelope as read: each station entry is kept as raw JSON until it
 /// is checked on its own, so one bad entry cannot fail the whole file.
@@ -156,24 +154,7 @@ impl JsonStationRepository {
     /// `~/.config` on Linux, `~/Library/Application Support` on macOS,
     /// or `%APPDATA%` on Windows. Empty or relative overrides are ignored.
     pub fn default_path() -> anyhow::Result<PathBuf> {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let config_root = if let Some(xdg) = xdg.filter(|p| p.is_absolute()) {
-            xdg
-        } else {
-            let root_var = if cfg!(windows) { "APPDATA" } else { "HOME" };
-            let root = std::env::var_os(root_var)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .ok_or_else(|| anyhow::anyhow!("{root_var} must be set to an absolute path"))?;
-            if cfg!(windows) {
-                root
-            } else if cfg!(target_os = "macos") {
-                root.join("Library").join("Application Support")
-            } else {
-                root.join(".config")
-            }
-        };
-        Ok(config_root.join("radio-slate").join("stations.json"))
+        Ok(config_root()?.join(APP_DIR).join("stations.json"))
     }
 
     /// Persist the current state to disk, creating parent directories as needed.
@@ -448,77 +429,6 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut backed = path.as_os_str().to_owned();
     backed.push(suffix);
     PathBuf::from(backed)
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp_path = temporary_sibling(path);
-    let mut guard = RemoveOnDrop::arm(&tmp_path);
-    {
-        let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp_path, path)?;
-    guard.disarm();
-    sync_parent_dir(path)?;
-    Ok(())
-}
-
-fn temporary_sibling(path: &Path) -> PathBuf {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .unwrap_or(std::ffi::OsStr::new("stations.json"));
-    let mut name = file_name.to_os_string();
-    name.push(format!(".{}.{seq}.tmp", std::process::id()));
-    parent_dir(path).join(name)
-}
-
-fn parent_dir(path: &Path) -> &Path {
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    }
-}
-
-fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let dir = fs::File::open(parent_dir(path))?;
-        dir.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
-}
-
-#[must_use = "disarm after a successful rename, or the temp file is removed"]
-struct RemoveOnDrop {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl RemoveOnDrop {
-    fn arm(path: &Path) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
 }
 
 impl StationRepository for JsonStationRepository {

@@ -19,8 +19,20 @@ exec sleep 60
 PLAYER
 cat > "$work/fakes/curl" <<'DIRECTORY'
 #!/usr/bin/env bash
-echo $$ > "$HOME/search-child"
-exec sleep 60
+url=${@: -1}
+case "$url" in
+  */json/stations/search*)
+    echo $$ > "$HOME/search-child"
+    exec sleep 60
+    ;;
+  */json/stations/topclick*)
+    echo '[]'
+    exit 0
+    ;;
+  *)
+    exit 22
+    ;;
+esac
 DIRECTORY
 chmod +x "$work/fakes/mpv" "$work/fakes/curl"
 if [[ "$input" == --installed ]]; then

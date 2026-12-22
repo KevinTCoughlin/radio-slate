@@ -8,6 +8,7 @@ on:
       - .github/workflows/fedora-rpm.yml
       - packaging/fedora/**
       - scripts/smoke-desktop.sh
+      - crates/**
       - src/**
       - assets/**
       - Cargo.toml

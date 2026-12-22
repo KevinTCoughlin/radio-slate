@@ -9,28 +9,33 @@ use radio_slate::{
 pub struct Player<P: AudioPlayback> {
     pub current: Station,
     equalizer: radio_slate::core::playback::EqualizerPreset,
+    volume_percent: u8,
     service: PlaybackService<InMemoryStationRepository, P>,
 }
 
 impl<P: AudioPlayback + Default> Player<P> {
     #[cfg(test)]
     pub fn new(station: Station) -> Self {
-        Self::with_equalizer(
+        Self::with_options(
             station,
             radio_slate::core::playback::EqualizerPreset::default(),
+            70,
         )
     }
 
-    pub fn with_equalizer(
+    pub fn with_options(
         station: Station,
         equalizer: radio_slate::core::playback::EqualizerPreset,
+        volume_percent: u8,
     ) -> Self {
         let store = InMemoryStationRepository::with_seed_stations(vec![station.clone()]);
         let service = PlaybackService::new(store, P::default());
         service.set_equalizer_preset(equalizer);
+        service.set_volume_percent(volume_percent);
         Self {
             current: station,
             equalizer,
+            volume_percent,
             service,
         }
     }
@@ -68,7 +73,7 @@ impl<P: AudioPlayback + Default> Player<P> {
     pub fn play(&mut self, station: Station) -> Result<(), PlaybackError> {
         if self.current != station {
             self.stop()?;
-            *self = Self::with_equalizer(station, self.equalizer);
+            *self = Self::with_options(station, self.equalizer, self.volume_percent);
         }
         self.service.select_default_station()?;
         self.service.play_selected().map(|_| ())

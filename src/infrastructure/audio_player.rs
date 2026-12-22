@@ -103,6 +103,9 @@ pub trait AudioPlayback {
     /// Configure the active equalizer preset for subsequent stream launches.
     fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}
 
+    /// Configure the playback volume percentage (`0..=100`) for subsequent stream launches.
+    fn set_volume_percent(&self, _volume_percent: u8) {}
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -119,6 +122,7 @@ pub struct HttpAudioPlayer {
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
     equalizer: Mutex<EqualizerPreset>,
+    volume_percent: Mutex<u8>,
 }
 
 impl HttpAudioPlayer {
@@ -135,6 +139,7 @@ impl Default for HttpAudioPlayer {
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
             equalizer: Mutex::new(EqualizerPreset::default()),
+            volume_percent: Mutex::new(70),
         }
     }
 }
@@ -245,7 +250,7 @@ const MAX_OUTPUT_LINE: u64 = 4096;
 /// terminal is kept from input with `--no-input-terminal` instead.
 ///
 /// [`NO_BACK_BUFFER`] keeps mpv from holding on to what it already played.
-fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
+fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<String> {
     let mut args = vec![
         "--no-video".to_owned(),
         "--really-quiet".to_owned(),
@@ -256,7 +261,7 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
         ),
         format!("--term-playing-msg={STARTED_MARKER}"),
         NO_BACK_BUFFER.to_owned(),
-        "--volume=70".to_owned(),
+        format!("--volume={}", volume_percent.min(100)),
     ];
     if let Some(af) = mpv_audio_filter(equalizer) {
         args.push(format!("--af={af}"));
@@ -334,13 +339,14 @@ type SharedObservation = Arc<Mutex<PlaybackObservation>>;
 fn spawn_player(
     url: &str,
     equalizer: EqualizerPreset,
+    volume_percent: u8,
 ) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
     let mpv = player_command("mpv").and_then(|mut command| {
         // Older mpv releases put status lines on stderr and the start marker
         // on stdout. A shared pipe keeps both in order for the reader.
         let (output, writer) = pipe()?;
         let child = command
-            .args(mpv_args(url, equalizer))
+            .args(mpv_args(url, equalizer, volume_percent))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -362,6 +368,7 @@ fn spawn_player(
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
                 let (output, writer) = pipe()?;
+                let volume = volume_percent.min(100).to_string();
                 let child = command
                     .args([
                         "-nodisp",
@@ -370,6 +377,8 @@ fn spawn_player(
                         "-nostats",
                         "-loglevel",
                         "info",
+                        "-volume",
+                        &volume,
                         url,
                     ])
                     .stdin(Stdio::null())
@@ -400,7 +409,8 @@ impl AudioPlayback for HttpAudioPlayer {
         self.stop_playback()?;
 
         let equalizer = *recover_lock(&self.equalizer);
-        let (child, observation) = spawn_player(&station.url, equalizer)?;
+        let volume_percent = *recover_lock(&self.volume_percent);
+        let (child, observation) = spawn_player(&station.url, equalizer, volume_percent)?;
         recover_lock(&self.active_child).replace(child);
         *recover_lock(&self.observation) = observation;
         recover_lock(&self.started).replace(Instant::now());
@@ -473,6 +483,10 @@ impl AudioPlayback for HttpAudioPlayer {
 
     fn set_equalizer_preset(&self, preset: EqualizerPreset) {
         *recover_lock(&self.equalizer) = preset;
+    }
+
+    fn set_volume_percent(&self, volume_percent: u8) {
+        *recover_lock(&self.volume_percent) = volume_percent.min(100);
     }
 }
 
@@ -702,7 +716,11 @@ mod tests {
 
     #[test]
     fn mpv_prints_start_and_position_to_its_pipe() {
-        let args = mpv_args("https://radio.example/live.mp3", EqualizerPreset::Normal);
+        let args = mpv_args(
+            "https://radio.example/live.mp3",
+            EqualizerPreset::Normal,
+            70,
+        );
         // `--no-terminal` would silence the marker too.
         assert!(!args.iter().any(|arg| arg == "--no-terminal"), "{args:?}");
         for expected in [

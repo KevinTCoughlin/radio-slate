@@ -1,14 +1,17 @@
 //! The starter dial works offline. Only an explicit name search contacts Radio Browser.
-use std::{
-    collections::HashSet,
-    io::Read,
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
+use anyhow::Result;
+use radio_slate::{
+    core::directory::{
+        DEFAULT_GENRES, RADIO_BROWSER_MIRRORS, by_tag_url, parse_radio_browser_stations,
+        search_url, top_clicks_url,
+    },
+    domain::Station,
 };
 
-use anyhow::{Result, ensure};
-use radio_slate::{domain::Station, infrastructure::process::curl_command};
-use url::Url;
+use super::http::{BoundedFetch, FetchPolicy};
+
+pub const MIRROR_COUNT: usize = RADIO_BROWSER_MIRRORS.len();
+pub const GENRES: &[(&str, &str)] = DEFAULT_GENRES;
 
 pub fn featured() -> Result<Vec<Station>> {
     [
@@ -71,197 +74,63 @@ pub fn featured() -> Result<Vec<Station>> {
 }
 
 pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
-    let entries: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
-    let mut seen = HashSet::new();
+    let entries = parse_radio_browser_stations(bytes, 50)?;
     Ok(entries
         .into_iter()
         .filter_map(|item| {
-            let name = item["name"].as_str()?.trim();
-            let url = item["url_resolved"]
-                .as_str()
-                .filter(|url| !url.trim().is_empty())
-                .or_else(|| item["url"].as_str())?
-                .trim();
-            let parsed = Url::parse(url).ok()?;
-            if !parsed.has_host() || !parsed.username().is_empty() || parsed.password().is_some() {
-                return None;
-            }
-            let genre = item["tags"]
-                .as_str()
-                .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
-                .unwrap_or("Radio");
-            let favicon = item["favicon"].as_str();
-            let station = Station::new(name, url, genre).ok()?.with_favicon(favicon);
-            seen.insert(parsed).then_some(station)
+            Station::new(&item.name, &item.url, &item.genre)
+                .ok()
+                .map(|s| s.with_favicon(item.favicon.as_deref()))
         })
-        .take(50)
         .collect())
 }
 
-const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-
-pub const MIRROR_COUNT: usize = RADIO_BROWSER_MIRRORS.len();
-
-const RADIO_BROWSER_MIRRORS: &[&str] = &[
-    "all.api.radio-browser.info",
-    "de1.api.radio-browser.info",
-    "fi1.api.radio-browser.info",
-];
-
-pub const GENRES: &[(&str, &str)] = &[
-    ("Jazz", "jazz"),
-    ("Classical", "classical"),
-    ("Electronic", "electronic"),
-    ("Rock", "rock"),
-    ("News", "news"),
-    ("Ambient", "ambient"),
-];
-
 /// Own the process, not just the task waiting for its result.
 pub struct Search {
-    child: Child,
-    output: Receiver<Result<Vec<u8>>>,
-    bytes: Option<Vec<u8>>,
+    fetch: BoundedFetch,
 }
 
 impl Search {
     pub fn start(name: &str, mirror_index: usize) -> Result<Self> {
-        let host = RADIO_BROWSER_MIRRORS
-            .get(mirror_index)
-            .copied()
+        let endpoint = search_url(mirror_index, name, 50)
             .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
-        let mut endpoint = Url::parse(&format!("https://{host}/json/stations/search"))?;
-        endpoint.query_pairs_mut().extend_pairs([
-            ("name", name),
-            ("hidebroken", "true"),
-            ("order", "clickcount"),
-            ("reverse", "true"),
-            ("limit", "50"),
-        ]);
         Self::fetch_url(endpoint.as_str())
     }
 
     pub fn by_genre(tag: &str, mirror_index: usize) -> Result<Self> {
-        let host = RADIO_BROWSER_MIRRORS
-            .get(mirror_index)
-            .copied()
+        let endpoint = by_tag_url(mirror_index, tag, 50)
             .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
-        let mut endpoint = Url::parse(&format!("https://{host}/json/stations/bytagexact/{tag}"))?;
-        endpoint.query_pairs_mut().extend_pairs([
-            ("hidebroken", "true"),
-            ("order", "clickcount"),
-            ("reverse", "true"),
-            ("limit", "50"),
-        ]);
         Self::fetch_url(endpoint.as_str())
     }
 
     pub fn top_stations(mirror_index: usize) -> Result<Self> {
-        let host = RADIO_BROWSER_MIRRORS
-            .get(mirror_index)
-            .copied()
+        let endpoint = top_clicks_url(mirror_index, 50)
             .ok_or_else(|| anyhow::anyhow!("exhausted Radio Browser mirrors"))?;
-        Self::fetch_url(&format!(
-            "https://{host}/json/stations/topclick/50?hidebroken=true"
-        ))
+        Self::fetch_url(endpoint.as_str())
     }
 
     fn fetch_url(endpoint: &str) -> Result<Self> {
-        let mut command = curl_command()?;
-        command
-            .args([
-                "--disable",
-                "--silent",
-                "--fail",
-                "--globoff",
-                "--proto",
-                "=https",
-                "--max-time",
-                "8",
-                "--max-filesize",
-            ])
-            .arg(MAX_RESPONSE_BYTES.to_string())
-            .args([
-                "--user-agent",
-                concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
-            ])
-            .arg(endpoint);
-        Self::spawn(command)
-    }
-
-    fn spawn(mut command: Command) -> Result<Self> {
-        let (stdout, writer) = std::io::pipe()?;
-        let output = read_output(stdout)?;
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(writer)
-            .stderr(Stdio::null())
-            .spawn()?;
         Ok(Self {
-            child,
-            output,
-            bytes: None,
+            fetch: BoundedFetch::start(endpoint, FetchPolicy::JSON_HTTPS)?,
         })
     }
 
     pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
-        if self.bytes.is_none() {
-            match self.output.try_recv() {
-                Ok(result) => self.bytes = Some(result?),
-                Err(TryRecvError::Empty) => return Ok(None),
-                Err(TryRecvError::Disconnected) => anyhow::bail!("Radio Browser reader stopped"),
-            }
-        }
-        let Some(status) = self.child.try_wait()? else {
-            return Ok(None);
-        };
-        ensure!(status.success(), "Radio Browser request failed");
-        Ok(self.bytes.take())
-    }
-}
-
-/// Blocking pipe reads stay off the UI thread, and killing curl closes its
-/// writer. Read one extra byte to detect overflow without buffering the rest.
-fn read_output(stdout: impl Read + Send + 'static) -> std::io::Result<Receiver<Result<Vec<u8>>>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("directory-curl-output".into())
-        .spawn(move || {
-            let result = (|| {
-                let mut bytes = Vec::new();
-                stdout
-                    .take((MAX_RESPONSE_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)?;
-                ensure!(
-                    bytes.len() <= MAX_RESPONSE_BYTES,
-                    "Radio Browser response too large"
-                );
-                Ok(bytes)
-            })();
-            let _ = tx.send(result);
-        })?;
-    Ok(rx)
-}
-
-impl Drop for Search {
-    fn drop(&mut self) {
-        // Child::drop neither terminates nor reaps the process. This also runs
-        // when an edit, tab switch or window close discards the search.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.fetch.poll()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::{io::Write, sync::mpsc::TryRecvError};
 
+    use super::super::http::{FetchPolicy, read_bounded};
     use super::*;
 
     #[test]
     fn search_retains_partial_output_until_eof() -> Result<()> {
         let (stdout, mut writer) = std::io::pipe()?;
-        let output = read_output(stdout)?;
+        let output = read_bounded(stdout, FetchPolicy::JSON_HTTPS.max_bytes)?;
         writer.write_all(br#"[{"name":"Offline fixture","#)?;
         assert!(matches!(output.try_recv(), Err(TryRecvError::Empty)));
         writer.write_all(br#""url":"https://example.com/play"}]"#)?;
@@ -276,9 +145,10 @@ mod tests {
 
     #[test]
     fn reader_rejects_oversized_output() -> Result<()> {
-        let input = std::io::repeat(b'a').take((MAX_RESPONSE_BYTES + 1) as u64);
+        use std::io::Read;
+        let input = std::io::repeat(b'a').take((FetchPolicy::JSON_HTTPS.max_bytes + 1) as u64);
         assert!(
-            read_output(input)?
+            read_bounded(input, FetchPolicy::JSON_HTTPS.max_bytes)?
                 .recv_timeout(std::time::Duration::from_secs(5))?
                 .is_err()
         );

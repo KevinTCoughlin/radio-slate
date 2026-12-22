@@ -35,6 +35,7 @@ ditto "$stage/out/ShoutKit/ShoutKit.app" "$dest"
 plutil -replace CFBundleName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -lint "$dest/Contents/Info.plist" >/dev/null
+codesign --force --deep --sign - "$dest" >/dev/null 2>&1 || true
 
 open -n "$dest"
 echo "Installed and launched $dest"

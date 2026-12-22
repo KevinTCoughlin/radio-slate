@@ -6,9 +6,10 @@
     )
 )]
 
+pub use shoutkit_core as core;
+
 pub mod application;
 pub mod config;
-pub mod core;
 pub mod domain;
 pub mod infrastructure;
 pub mod ui;

@@ -34,6 +34,11 @@ jobs:
       - name: Select Rust 1.100.1
         run: rustup default 1.100.1
 
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-release
+
       - name: Install Linux system packages
         run: |
           sudo apt-get update
@@ -42,7 +47,9 @@ jobs:
             dbus-daemon desktop-file-utils xauth xdotool xvfb shellcheck
 
       - name: Run tests
-        run: cargo test --locked --all-features
+        run: |
+          cargo test -p shoutkit-core --locked
+          cargo test --workspace --locked --all-features
 
       - name: Build CLI and desktop
         env:
@@ -52,7 +59,7 @@ jobs:
         run: cargo build --locked --release --features desktop --bins
 
       - name: Package crate source
-        run: cargo package --locked
+        run: cargo package -p shoutkit-core --locked
 
       - name: Assemble release artifacts
         run: |
