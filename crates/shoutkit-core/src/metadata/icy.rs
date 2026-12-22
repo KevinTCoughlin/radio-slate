@@ -131,7 +131,7 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
         if key.is_empty() || !key.chars().all(is_key_char) {
             return None;
         }
-        rest = &rest[eq + 1..];
+        rest = rest[eq + 1..].trim_start();
 
         let value = if let Some(quote) = rest.chars().next().filter(|&c| c == '\'' || c == '"') {
             rest = &rest[quote.len_utf8()..];
@@ -200,7 +200,7 @@ fn looks_like_field_boundary(after: &str) -> bool {
         .take_while(|(_, c)| is_key_char(*c))
         .last()
         .map_or(0, |(idx, c)| idx + c.len_utf8());
-    key_len > 0 && trimmed[key_len..].starts_with('=')
+    key_len > 0 && trimmed[key_len..].trim_start().starts_with('=')
 }
 
 fn is_key_char(c: char) -> bool {
@@ -227,6 +227,23 @@ fn split_artist_title(stream_title: &str) -> AudioTrackInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_quoted_and_unquoted_fields_with_spaces_around_equals() {
+        let expected = AudioTrackInfo::new(Some("Don't Stop".into()), Some("Fleetwood Mac".into()));
+        assert_eq!(
+            parse_track(r#"title = "Don't Stop", artist = "Fleetwood Mac""#),
+            expected
+        );
+        assert_eq!(
+            parse_track(r#"title=Don't Stop, artist = "Fleetwood Mac""#),
+            expected
+        );
+        assert_eq!(
+            parse_track("StreamTitle = 'Fleetwood Mac - Don't Stop'; StreamUrl = '';"),
+            expected
+        );
+    }
 
     #[test]
     fn parses_plain_artist_and_title() {
