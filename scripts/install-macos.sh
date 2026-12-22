@@ -27,12 +27,14 @@ bash "$repo_root/packaging/native/macos.sh" "$binary" "$version" "$stage/dist"
 ditto -x -k "$stage/dist/shoutkit-v${version}-macos-arm64.zip" "$stage/out"
 
 dest="/Applications/ShoutKit GPUI.app"
-pkill -x shoutkit 2>/dev/null || true
+if pkill -x shoutkit 2>/dev/null; then
+    sleep 0.5
+fi
 rm -rf "$dest"
 ditto "$stage/out/ShoutKit/ShoutKit.app" "$dest"
 plutil -replace CFBundleName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -lint "$dest/Contents/Info.plist" >/dev/null
 
-open "$dest"
+open -n "$dest"
 echo "Installed and launched $dest"
