@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           shoutkit
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Internet radio desktop player
 License:        MIT AND ISC AND Apache-2.0

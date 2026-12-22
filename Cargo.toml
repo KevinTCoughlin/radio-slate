@@ -26,7 +26,7 @@ needless_pass_by_value = "warn"
 [package]
 name = "radio-slate"
 default-run = "radio-slate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 description = "Internet radio with a CLI, Linux tray and ShoutKit desktop player"
@@ -78,7 +78,7 @@ gpui_platform = { version = "0.3", optional = true }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
-shoutkit-core = { version = "0.1.0", path = "crates/shoutkit-core" }
+shoutkit-core = { version = "0.2.0", path = "crates/shoutkit-core" }
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }

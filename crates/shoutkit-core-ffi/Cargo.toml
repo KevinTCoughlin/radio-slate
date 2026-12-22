@@ -1,6 +1,6 @@
 [package]
 name = "shoutkit-core-ffi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 description = "UniFFI Swift and Kotlin bindings for shoutkit-core"
@@ -23,7 +23,7 @@ default = []
 cli = ["uniffi/cli"]
 
 [dependencies]
-shoutkit-core = { version = "0.1.0", path = "../shoutkit-core" }
+shoutkit-core = { version = "0.2.0", path = "../shoutkit-core" }
 thiserror = "2.0"
 uniffi = "0.33.0"
 
