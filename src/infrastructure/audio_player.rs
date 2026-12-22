@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::domain::{PlaybackError, Station};
+use crate::{
+    core::playback::{EqualizerPreset, mpv_audio_filter},
+    domain::{PlaybackError, Station},
+};
 
 use super::process::background_command;
 
@@ -97,6 +100,9 @@ pub trait AudioPlayback {
         None
     }
 
+    /// Configure the active equalizer preset for subsequent stream launches.
+    fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -112,6 +118,7 @@ pub struct HttpAudioPlayer {
     observation: Mutex<Option<SharedObservation>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
+    equalizer: Mutex<EqualizerPreset>,
 }
 
 impl HttpAudioPlayer {
@@ -127,6 +134,7 @@ impl Default for HttpAudioPlayer {
             observation: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
+            equalizer: Mutex::new(EqualizerPreset::default()),
         }
     }
 }
@@ -237,22 +245,24 @@ const MAX_OUTPUT_LINE: u64 = 4096;
 /// terminal is kept from input with `--no-input-terminal` instead.
 ///
 /// [`NO_BACK_BUFFER`] keeps mpv from holding on to what it already played.
-fn mpv_args(url: &str) -> Vec<String> {
-    [
-        "--no-video",
-        "--really-quiet",
-        "--no-input-terminal",
-        "--msg-level=term-msg=info,statusline=status",
-        &format!(
+fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
+    let mut args = vec![
+        "--no-video".to_owned(),
+        "--really-quiet".to_owned(),
+        "--no-input-terminal".to_owned(),
+        "--msg-level=term-msg=info,statusline=status".to_owned(),
+        format!(
             "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
         ),
-        &format!("--term-playing-msg={STARTED_MARKER}"),
-        NO_BACK_BUFFER,
-        "--volume=70",
-        url,
-    ]
-    .map(String::from)
-    .to_vec()
+        format!("--term-playing-msg={STARTED_MARKER}"),
+        NO_BACK_BUFFER.to_owned(),
+        "--volume=70".to_owned(),
+    ];
+    if let Some(af) = mpv_audio_filter(equalizer) {
+        args.push(format!("--af={af}"));
+    }
+    args.push(url.to_owned());
+    args
 }
 
 /// mpv keeps the stream it already played, to seek back in: up to 50 MiB,
@@ -321,13 +331,16 @@ fn player_command(name: &str) -> std::io::Result<Command> {
 type SharedObservation = Arc<Mutex<PlaybackObservation>>;
 
 /// Starts mpv and observes its playback. Falls back to ffplay on spawn failure.
-fn spawn_player(url: &str) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
+fn spawn_player(
+    url: &str,
+    equalizer: EqualizerPreset,
+) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
     let mpv = player_command("mpv").and_then(|mut command| {
         // Older mpv releases put status lines on stderr and the start marker
         // on stdout. A shared pipe keeps both in order for the reader.
         let (output, writer) = pipe()?;
         let child = command
-            .args(mpv_args(url))
+            .args(mpv_args(url, equalizer))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -386,7 +399,8 @@ impl AudioPlayback for HttpAudioPlayer {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
         self.stop_playback()?;
 
-        let (child, observation) = spawn_player(&station.url)?;
+        let equalizer = *recover_lock(&self.equalizer);
+        let (child, observation) = spawn_player(&station.url, equalizer)?;
         recover_lock(&self.active_child).replace(child);
         *recover_lock(&self.observation) = observation;
         recover_lock(&self.started).replace(Instant::now());
@@ -456,6 +470,10 @@ impl AudioPlayback for HttpAudioPlayer {
             .as_ref()
             .and_then(|observation| recover_lock(observation).current_title.clone())
     }
+
+    fn set_equalizer_preset(&self, preset: EqualizerPreset) {
+        *recover_lock(&self.equalizer) = preset;
+    }
 }
 
 impl Drop for HttpAudioPlayer {
@@ -469,8 +487,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
-        PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit, STARTED_MARKER,
-        TITLE_PREFIX, classify_exit, mpv_args, recover_lock, watch_playback,
+        EqualizerPreset, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
+        STARTED_MARKER, TITLE_PREFIX, classify_exit, mpv_args, recover_lock, watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -684,7 +702,7 @@ mod tests {
 
     #[test]
     fn mpv_prints_start_and_position_to_its_pipe() {
-        let args = mpv_args("https://radio.example/live.mp3");
+        let args = mpv_args("https://radio.example/live.mp3", EqualizerPreset::Normal);
         // `--no-terminal` would silence the marker too.
         assert!(!args.iter().any(|arg| arg == "--no-terminal"), "{args:?}");
         for expected in [

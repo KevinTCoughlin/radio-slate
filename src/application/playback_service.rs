@@ -227,6 +227,10 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         crate::core::metadata::is_likely_song_title(&info, &station.name).then_some(info)
     }
 
+    pub fn set_equalizer_preset(&self, preset: crate::core::playback::EqualizerPreset) {
+        self.player.set_equalizer_preset(preset);
+    }
+
     /// Play the selected station.
     ///
     /// A station whose URL names a playlist (`.pls`, `.m3u`, `.xspf`,

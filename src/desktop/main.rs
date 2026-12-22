@@ -5,7 +5,11 @@ mod directory;
 mod player;
 mod view;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use gpui::{
@@ -17,8 +21,11 @@ use gpui_component::{
     input::{InputEvent, InputState},
 };
 use radio_slate::{
-    config::FileStore,
-    core::metadata::AudioTrackInfo,
+    config::{AppConfig, AppState, FileStore},
+    core::{
+        metadata::AudioTrackInfo,
+        playback::{EqualizerPreset, SleepTimer},
+    },
     domain::{PlaybackState, Station, StationRepository},
     infrastructure::{HttpAudioPlayer, JsonStationRepository},
 };
@@ -33,6 +40,7 @@ use player::Player;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Discover,
+    Recent,
     Library,
 }
 
@@ -61,7 +69,12 @@ pub(crate) struct Desktop {
     default_artwork: Arc<Image>,
     artwork_manager: artwork::ArtworkManager,
     now_playing: Option<AudioTrackInfo>,
-    fetch_album_artwork: bool,
+    store: FileStore,
+    config: AppConfig,
+    app_state: AppState,
+    sleep_timer: SleepTimer,
+    sleep_minutes: u64,
+    sleep_remaining_secs: Option<u64>,
 }
 
 impl Desktop {
@@ -116,6 +129,7 @@ impl Desktop {
                             this.sync(cx);
                         }
                         this.sync_track(cx);
+                        this.poll_sleep_timer(cx);
                         this.prefetch_visible_favicons();
                         #[cfg(target_os = "linux")]
                         for command in rx.try_iter() {
@@ -136,9 +150,9 @@ impl Desktop {
         })
         .detach();
 
-        let fetch_album_artwork = FileStore::from_env()
-            .load_config_or_default()
-            .fetch_album_artwork;
+        let store = FileStore::from_env();
+        let config = store.load_config_or_default();
+        let app_state = store.load_state_or_default();
         let popular_fetch = (featured.len() > 1)
             .then(|| {
                 directory::Search::top_stations()
@@ -148,7 +162,7 @@ impl Desktop {
             .flatten();
 
         Self {
-            player: Player::new(featured[0].clone()),
+            player: Player::with_equalizer(featured[0].clone(), config.equalizer_preset),
             state: PlaybackState::Stopped,
             #[cfg(target_os = "linux")]
             mpris,
@@ -170,7 +184,12 @@ impl Desktop {
             )),
             artwork_manager: artwork::ArtworkManager::default(),
             now_playing: None,
-            fetch_album_artwork,
+            store,
+            config,
+            app_state,
+            sleep_timer: SleepTimer::new(),
+            sleep_minutes: 0,
+            sleep_remaining_secs: None,
         }
     }
 
@@ -191,7 +210,78 @@ impl Desktop {
             return;
         }
         self.now_playing = track;
-        if self.fetch_album_artwork
+        if let Some(track) = &self.now_playing {
+            if self
+                .app_state
+                .record_heard_track(track, &self.player.current.name)
+            {
+                let _ = self.store.save_state(&self.app_state);
+            }
+            if self.config.fetch_album_artwork {
+                self.artwork_manager.request_album_art(track);
+            } else {
+                self.artwork_manager.clear_album_art();
+            }
+        } else {
+            self.artwork_manager.clear_album_art();
+        }
+        cx.notify();
+    }
+
+    fn poll_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        if !self.sleep_timer.is_armed() {
+            return;
+        }
+        let now = Instant::now();
+        if self.sleep_timer.poll_expired(now) {
+            self.sleep_minutes = 0;
+            self.sleep_remaining_secs = None;
+            self.set_playing(false, cx);
+            return;
+        }
+        let remaining = self.sleep_timer.remaining(now).map(|d| d.as_secs());
+        if remaining != self.sleep_remaining_secs {
+            self.sleep_remaining_secs = remaining;
+            cx.notify();
+        }
+    }
+
+    fn cycle_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        let next = match self.sleep_minutes {
+            0 => 15,
+            15 => 30,
+            30 => 60,
+            60 => 90,
+            _ => 0,
+        };
+        self.sleep_minutes = next;
+        if next == 0 {
+            self.sleep_timer.cancel();
+            self.sleep_remaining_secs = None;
+        } else {
+            let duration = Duration::from_secs(next * 60);
+            self.sleep_timer.arm(duration, Instant::now());
+            self.sleep_remaining_secs = Some(duration.as_secs());
+        }
+        cx.notify();
+    }
+
+    fn cycle_equalizer(&mut self, cx: &mut Context<Self>) {
+        let next: EqualizerPreset = self.config.equalizer_preset.next();
+        self.config.equalizer_preset = next;
+        let _ = self.store.save_config(&self.config);
+        self.player.set_equalizer(next);
+        if self.player.active() {
+            let station = self.player.current.clone();
+            self.message = self.player.play(station).err().map(|e| e.to_string());
+        }
+        self.sync(cx);
+    }
+
+    fn toggle_album_artwork(&mut self, cx: &mut Context<Self>) {
+        self.config.fetch_album_artwork = !self.config.fetch_album_artwork;
+        let _ = self.store.save_config(&self.config);
+        if self.config.fetch_album_artwork
             && let Some(track) = &self.now_playing
         {
             self.artwork_manager.request_album_art(track);
@@ -199,6 +289,14 @@ impl Desktop {
             self.artwork_manager.clear_album_art();
         }
         cx.notify();
+    }
+
+    fn record_recent(&mut self, station: &Station, cx: &mut Context<Self>) {
+        self.app_state.record_recent_station(station.clone());
+        let _ = self.store.save_state(&self.app_state);
+        if self.tab == Tab::Recent {
+            self.filter(cx);
+        }
     }
 
     fn prefetch_visible_favicons(&mut self) {
@@ -244,7 +342,12 @@ impl Desktop {
 
     fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
         let result = if playing {
-            self.player.play(self.player.current.clone())
+            let station = self.player.current.clone();
+            let res = self.player.play(station.clone());
+            if res.is_ok() {
+                self.record_recent(&station, cx);
+            }
+            res
         } else {
             self.now_playing = None;
             self.artwork_manager.clear_album_art();
@@ -255,7 +358,7 @@ impl Desktop {
     }
 
     pub(crate) fn tune(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(station) = self.rows.get(index) else {
+        let Some(station) = self.rows.get(index).cloned() else {
             return;
         };
         self.now_playing = None;
@@ -263,11 +366,11 @@ impl Desktop {
         if let Some(favicon) = &station.favicon {
             self.artwork_manager.request_station_favicon(favicon);
         }
-        self.message = self
-            .player
-            .play(station.clone())
-            .err()
-            .map(|e| e.to_string());
+        let result = self.player.play(station.clone());
+        if result.is_ok() {
+            self.record_recent(&station, cx);
+        }
+        self.message = result.err().map(|e| e.to_string());
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         self.sync(cx);
     }
@@ -303,6 +406,7 @@ impl Desktop {
         let text = self.input.read(cx).value().trim().to_lowercase();
         let source = match self.tab {
             Tab::Discover => &self.featured,
+            Tab::Recent => &self.app_state.recent_stations,
             Tab::Library => &self.library,
         };
         self.rows = source
@@ -323,7 +427,7 @@ impl Desktop {
             return;
         }
         self.focus.focus(window, cx);
-        if self.tab == Tab::Library || self.search.is_some() {
+        if self.tab != Tab::Discover || self.search.is_some() {
             return;
         }
         self.showing_results = true;

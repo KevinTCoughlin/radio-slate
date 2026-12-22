@@ -14,6 +14,24 @@ pub enum EqualizerPreset {
 }
 
 impl EqualizerPreset {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::BassBoost,
+            Self::BassBoost => Self::Vocal,
+            Self::Vocal => Self::Treble,
+            Self::Treble => Self::Normal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Flat",
+            Self::BassBoost => "Bass",
+            Self::Vocal => "Vocal",
+            Self::Treble => "Treble",
+        }
+    }
+
     fn curve(self) -> Option<fn(f32) -> f32> {
         match self {
             Self::Normal => None,
@@ -53,6 +71,24 @@ pub fn band_levels(
         .collect()
 }
 
+/// Center frequencies (Hz) for the 5-band desktop equalizer filter.
+const BAND_FREQUENCIES_HZ: [u32; 5] = [60, 230, 910, 3600, 14000];
+
+/// Build an `mpv` `--af` lavfi equalizer filter string for `preset`, or `None`
+/// for [`EqualizerPreset::Normal`] so flat playback carries no filter overhead.
+pub fn mpv_audio_filter(preset: EqualizerPreset) -> Option<String> {
+    if preset == EqualizerPreset::Normal {
+        return None;
+    }
+    let gains = band_levels(preset, BAND_FREQUENCIES_HZ.len(), -6.0, 6.0);
+    let stages: Vec<String> = BAND_FREQUENCIES_HZ
+        .iter()
+        .zip(gains)
+        .map(|(freq, gain)| format!("equalizer=f={freq}:t=o:w=2:g={gain:.1}"))
+        .collect();
+    Some(format!("lavfi=[{}]", stages.join(",")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +100,12 @@ mod tests {
             vec![0.0; 5]
         );
         assert!(band_levels(EqualizerPreset::BassBoost, 0, -12.0, 12.0).is_empty());
+        assert_eq!(mpv_audio_filter(EqualizerPreset::Normal), None);
+        assert!(
+            mpv_audio_filter(EqualizerPreset::BassBoost)
+                .unwrap()
+                .starts_with("lavfi=[equalizer=f=60:")
+        );
     }
 
     #[test]

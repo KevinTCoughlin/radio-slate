@@ -117,8 +117,8 @@ impl Desktop {
             0.
         };
         let side = (width - 74.)
-            .min(f32::from(viewport.height) - title_height - 310.)
-            .max(140.);
+            .min(f32::from(viewport.height) - title_height - 344.)
+            .max(132.);
         let (label, color) = match self.state {
             PlaybackState::Stopped => ("Stopped", MUTED),
             PlaybackState::Buffering(_) => ("Connecting", 0xffb07d),
@@ -192,6 +192,7 @@ impl Desktop {
                     .child(div().truncate().text_color(rgb(MUTED)).child(subtitle)),
             )
             .child(self.transport(cx))
+            .child(self.deck_pills(cx))
             .child(
                 div()
                     .text_xs()
@@ -204,11 +205,70 @@ impl Desktop {
             )
     }
 
+    fn deck_pills(&self, cx: &Context<Self>) -> Div {
+        let sleep_label = match self.sleep_remaining_secs {
+            Some(secs) => format!("Sleep {:02}:{:02}", secs / 60, secs % 60),
+            None => "Sleep".to_owned(),
+        };
+        let eq = self.config.equalizer_preset;
+        let eq_active = eq != radio_slate::core::playback::EqualizerPreset::Normal;
+        let art_on = self.config.fetch_album_artwork;
+        let pill = |id: &'static str, aria: &'static str, text: String, active: bool| {
+            button(id, aria)
+                .h(px(28.))
+                .px_3()
+                .bg(rgb(if active { 0x1d3537 } else { BACK }))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .text_xs()
+                .text_color(rgb(if active { MINT } else { MUTED }))
+                .child(text)
+        };
+        row()
+            .gap_2()
+            .justify_center()
+            .child(
+                pill(
+                    "sleep-timer",
+                    "Cycle sleep timer",
+                    sleep_label,
+                    self.sleep_remaining_secs.is_some(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.cycle_sleep_timer(cx);
+                })),
+            )
+            .child(
+                pill(
+                    "equalizer",
+                    "Cycle equalizer preset",
+                    format!("EQ {}", eq.label()),
+                    eq_active,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.cycle_equalizer(cx);
+                })),
+            )
+            .child(
+                pill(
+                    "album-art",
+                    "Toggle album artwork lookup",
+                    if art_on { "Art On" } else { "Art Off" }.to_owned(),
+                    art_on,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.toggle_album_artwork(cx);
+                })),
+            )
+    }
+
     fn tabs(&self, cx: &Context<Self>) -> Div {
         let tab = |kind, label: &'static str| {
             button(label, label)
                 .hover(|s| s.bg(rgb(HOVER)))
-                .w(px(108.))
+                .w(px(96.))
                 .h(px(40.))
                 .text_size(px(18.))
                 .text_color(rgb(if self.tab == kind { TEXT } else { MUTED }))
@@ -216,11 +276,17 @@ impl Desktop {
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.switch(kind, window, cx)))
         };
+        let marker_x = match self.tab {
+            Tab::Discover => 9.,
+            Tab::Recent => 105.,
+            Tab::Library => 201.,
+        };
         column()
             .gap_1()
             .child(
                 row()
                     .child(tab(Tab::Discover, "Discover"))
+                    .child(tab(Tab::Recent, "Recent"))
                     .child(tab(Tab::Library, "Library")),
             )
             .child(
@@ -231,8 +297,7 @@ impl Desktop {
                     .rounded_full()
                     .with_spring(
                         "tab-marker",
-                        SpringAnimation::new(SpringConfig::new(340., 29., 1.))
-                            .to(px(if self.tab == Tab::Library { 123. } else { 15. })),
+                        SpringAnimation::new(SpringConfig::new(340., 29., 1.)).to(px(marker_x)),
                         |marker, x| marker.ml(x),
                     ),
             )
@@ -366,6 +431,7 @@ impl Desktop {
         let discover = self.tab == Tab::Discover;
         let caption = match self.tab {
             Tab::Library => "Saved stations",
+            Tab::Recent => "Recently played",
             Tab::Discover if self.showing_results => "Search results",
             Tab::Discover => "Featured stations",
         };
@@ -375,6 +441,12 @@ impl Desktop {
             "No matches. Try another station name."
         } else if discover {
             "Press Enter to search Radio Browser for this station."
+        } else if self.tab == Tab::Recent {
+            if self.app_state.recent_stations.is_empty() {
+                "Stations you play will appear here."
+            } else {
+                "No matching recent stations."
+            }
         } else if self.library.is_empty() {
             "Bookmark a station in Discover to save it here."
         } else {
