@@ -58,6 +58,11 @@ jobs:
           for script in scripts/*.sh; do bash -n "$script"; done
           shellcheck scripts/*.sh
 
+      - name: Test the release ancestry gate
+        run: |
+          shellcheck tests/release-ancestry.sh
+          bash tests/release-ancestry.sh
+
       - name: Run Clippy
         run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 
