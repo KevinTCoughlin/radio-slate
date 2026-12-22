@@ -12,7 +12,7 @@ use std::{
 
 use gpui::{Image, ImageFormat};
 use radio_slate::core::{
-    artwork::{AlbumArtCache, TrackKey, is_web_page, parse_response, search_url},
+    artwork::{AlbumArtCache, ImageKind, TrackKey, detect_image, parse_response, search_url},
     metadata::AudioTrackInfo,
 };
 
@@ -24,85 +24,18 @@ const MAX_CONCURRENT_ROW_FETCHES: usize = 4;
 
 /// Detect the image format from magic bytes, rejecting HTML documents first.
 /// For `.ico` containers, extracts the largest embedded PNG frame if present.
-pub(crate) fn decode_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
-    if bytes.is_empty() || is_web_page(None, &bytes) {
-        return None;
-    }
-    if let Some(format) = sniff_image_format(&bytes) {
-        return Some(Arc::new(Image::from_bytes(format, bytes)));
-    }
-    if let Some(png) = extract_ico_png(&bytes) {
-        return Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-    }
-    None
-}
-
-/// Extract the largest embedded PNG frame from a Windows `.ico` container.
-fn extract_ico_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    // ICONDIR header: reserved (2B = 0), type (2B = 1 for ICO), count (2B).
-    if bytes.len() < 6 || bytes[0..4] != [0, 0, 1, 0] {
-        return None;
-    }
-    let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
-    let mut best: Option<&[u8]> = None;
-    for i in 0..count {
-        let entry = 6usize.checked_add(i.checked_mul(16)?)?;
-        let end = entry.checked_add(16)?;
-        if end > bytes.len() {
-            break;
-        }
-        let size = usize::try_from(u32::from_le_bytes([
-            bytes[entry + 8],
-            bytes[entry + 9],
-            bytes[entry + 10],
-            bytes[entry + 11],
-        ]))
-        .ok()?;
-        let offset = usize::try_from(u32::from_le_bytes([
-            bytes[entry + 12],
-            bytes[entry + 13],
-            bytes[entry + 14],
-            bytes[entry + 15],
-        ]))
-        .ok()?;
-        let data_end = offset.checked_add(size)?;
-        let Some(slice) = bytes.get(offset..data_end) else {
-            continue;
-        };
-        if slice.starts_with(b"\x89PNG\r\n\x1a\n")
-            && best.is_none_or(|prev| slice.len() > prev.len())
-        {
-            best = Some(slice);
-        }
-    }
-    best.map(<[u8]>::to_vec)
-}
-
-fn sniff_image_format(bytes: &[u8]) -> Option<ImageFormat> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some(ImageFormat::Png);
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some(ImageFormat::Jpeg);
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some(ImageFormat::Webp);
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some(ImageFormat::Gif);
-    }
-    if bytes.starts_with(b"BM") {
-        return Some(ImageFormat::Bmp);
-    }
-    let head = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let prefix = std::str::from_utf8(&head[..head.len().min(256)])
-        .ok()?
-        .trim_start()
-        .to_ascii_lowercase();
-    if prefix.starts_with("<svg") || (prefix.starts_with("<?xml") && prefix.contains("<svg")) {
-        return Some(ImageFormat::Svg);
-    }
-    None
+pub(crate) fn decode_image(bytes: &[u8]) -> Option<Arc<Image>> {
+    let (kind, payload) = detect_image(bytes)?;
+    let format = match kind {
+        ImageKind::Png => ImageFormat::Png,
+        ImageKind::Jpeg => ImageFormat::Jpeg,
+        ImageKind::Webp => ImageFormat::Webp,
+        ImageKind::Gif => ImageFormat::Gif,
+        ImageKind::Bmp => ImageFormat::Bmp,
+        ImageKind::Svg => ImageFormat::Svg,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(format, payload)))
 }
 
 #[derive(Default)]
@@ -229,7 +162,7 @@ impl ArtworkManager {
             match fetch.poll() {
                 Ok(None) => self.pending_deck_image = Some((url, fetch)),
                 Ok(Some(bytes)) => {
-                    if let Some(image) = decode_image(bytes) {
+                    if let Some(image) = decode_image(&bytes) {
                         if let Some(old) = self.insert_image(url, image) {
                             evicted.push(old);
                         }
@@ -246,7 +179,7 @@ impl ArtworkManager {
                 Ok(None) => remaining.push((url, fetch)),
                 Ok(Some(bytes)) => {
                     slot_freed = true;
-                    if let Some(image) = decode_image(bytes) {
+                    if let Some(image) = decode_image(&bytes) {
                         if let Some(old) = self.insert_image(url, image) {
                             evicted.push(old);
                         }
@@ -302,19 +235,19 @@ mod tests {
 
     #[test]
     fn decode_image_detects_formats_and_rejects_html() {
-        assert!(decode_image(b"<!DOCTYPE html><html>hi</html>".to_vec()).is_none());
-        assert!(decode_image(b"random garbage".to_vec()).is_none());
+        assert!(decode_image(b"<!DOCTYPE html><html>hi</html>").is_none());
+        assert!(decode_image(b"random garbage").is_none());
 
-        let png = decode_image(b"\x89PNG\r\n\x1a\nrest".to_vec()).unwrap();
+        let png = decode_image(b"\x89PNG\r\n\x1a\nrest").unwrap();
         assert_eq!(png.format(), ImageFormat::Png);
 
-        let jpeg = decode_image(b"\xFF\xD8\xFF\xE0rest".to_vec()).unwrap();
+        let jpeg = decode_image(b"\xFF\xD8\xFF\xE0rest").unwrap();
         assert_eq!(jpeg.format(), ImageFormat::Jpeg);
 
-        let webp = decode_image(b"RIFF\x00\x00\x00\x00WEBPdata".to_vec()).unwrap();
+        let webp = decode_image(b"RIFF\x00\x00\x00\x00WEBPdata").unwrap();
         assert_eq!(webp.format(), ImageFormat::Webp);
 
-        let svg = decode_image(b"<svg viewBox=\"0 0 10 10\"></svg>".to_vec()).unwrap();
+        let svg = decode_image(b"<svg viewBox=\"0 0 10 10\"></svg>").unwrap();
         assert_eq!(svg.format(), ImageFormat::Svg);
 
         let png_payload = b"\x89PNG\r\n\x1a\npayload";
@@ -323,7 +256,7 @@ mod tests {
         ico.extend_from_slice(&(png_payload.len() as u32).to_le_bytes()); // size
         ico.extend_from_slice(&(22u32).to_le_bytes()); // offset = 6 + 16
         ico.extend_from_slice(png_payload);
-        let decoded_ico = decode_image(ico).unwrap();
+        let decoded_ico = decode_image(&ico).unwrap();
         assert_eq!(decoded_ico.format(), ImageFormat::Png);
         assert_eq!(decoded_ico.bytes(), png_payload);
     }
@@ -334,9 +267,9 @@ mod tests {
 
         let mut mgr = ArtworkManager::default();
         let favicon = "https://station.example/icon.png";
-        let fav_img = decode_image(b"\x89PNG\r\n\x1a\nfav".to_vec()).unwrap();
-        let img1 = decode_image(b"\x89PNG\r\n\x1a\ntrack1".to_vec()).unwrap();
-        let img2 = decode_image(b"\x89PNG\r\n\x1a\ntrack2".to_vec()).unwrap();
+        let fav_img = decode_image(b"\x89PNG\r\n\x1a\nfav").unwrap();
+        let img1 = decode_image(b"\x89PNG\r\n\x1a\ntrack1").unwrap();
+        let img2 = decode_image(b"\x89PNG\r\n\x1a\ntrack2").unwrap();
         let url1 = "https://is1-ssl.mzstatic.com/art1.jpg".to_owned();
         let url2 = "https://is1-ssl.mzstatic.com/art2.jpg".to_owned();
 

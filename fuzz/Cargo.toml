@@ -1,0 +1,48 @@
+[package]
+name = "radio-slate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+radio-slate = { path = ".." }
+shoutkit-core = { path = "../crates/shoutkit-core" }
+
+# Standalone fuzz workspace so normal workspace `cargo test` builds stay fast
+# and do not require nightly libFuzzer instrumentation.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "icy_metadata"
+path = "fuzz_targets/icy_metadata.rs"
+doc = false
+
+[[bin]]
+name = "playlists"
+path = "fuzz_targets/playlists.rs"
+doc = false
+
+[[bin]]
+name = "urls_and_redact"
+path = "fuzz_targets/urls_and_redact.rs"
+doc = false
+
+[[bin]]
+name = "artwork_guard"
+path = "fuzz_targets/artwork_guard.rs"
+doc = false
+
+[[bin]]
+name = "mpv_observation"
+path = "fuzz_targets/mpv_observation.rs"
+doc = false
+
+[[bin]]
+name = "directory_json"
+path = "fuzz_targets/directory_json.rs"
+doc = false

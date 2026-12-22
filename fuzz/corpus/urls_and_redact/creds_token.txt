@@ -1,0 +1,1 @@
+http://user:secret@radio.example:8000/mount/deadbeef0123456789abcdef01234567/live.mp3?token=xyz#frag

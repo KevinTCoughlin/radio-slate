@@ -1,0 +1,106 @@
+name: Coverage
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: LLVM Coverage (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.100.1 with LLVM coverage tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup component add --toolchain 1.100.1 llvm-tools-preview
+          rustup default 1.100.1
+
+      - name: Cache Cargo dependencies and coverage build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-coverage
+
+      - name: Install Linux system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev pkg-config \
+            libxkbcommon-x11-dev libfontconfig-dev mesa-vulkan-drivers fonts-dejavu-core \
+            dbus-daemon desktop-file-utils
+
+      - name: Run instrumented workspace test suites
+        env:
+          RUSTFLAGS: "-C instrument-coverage"
+          LLVM_PROFILE_FILE: "${{ runner.temp }}/profraw/shoutkit-%p-%m.profraw"
+        run: |
+          mkdir -p "${{ runner.temp }}/profraw"
+          cargo test --workspace --locked --all-features -- --skip native_smoke
+
+      - name: Merge profraw and export LLVM coverage report
+        run: |
+          host_triple=$(rustc -vV | awk '/^host:/ { print $2 }')
+          llvm_bin="$(rustc --print sysroot)/lib/rustlib/${host_triple}/bin"
+          "$llvm_bin/llvm-profdata" merge -sparse "${{ runner.temp }}/profraw"/*.profraw \
+            -o "${{ runner.temp }}/shoutkit.profdata"
+
+          mapfile -t test_bins < <(
+            RUSTFLAGS="-C instrument-coverage" cargo test --no-run --workspace --locked --all-features --message-format=json \
+              | python3 -c 'import json,sys; [print(m["executable"]) for line in sys.stdin if line.strip().startswith("{") for m in [json.loads(line)] if m.get("reason")=="compiler-artifact" and m.get("profile",{}).get("test") and m.get("executable")]'
+          )
+          objects=()
+          for bin_path in "${test_bins[@]}"; do
+            objects+=("-object=$bin_path")
+          done
+
+          mkdir -p target/coverage
+          "$llvm_bin/llvm-cov" export \
+            --format=text \
+            --instr-profile="${{ runner.temp }}/shoutkit.profdata" \
+            --ignore-filename-regex='(/\.cargo/|/rustc/|/tests/|/fuzz/)' \
+            "${objects[@]}" > target/coverage/coverage.json
+          "$llvm_bin/llvm-cov" export \
+            --format=lcov \
+            --instr-profile="${{ runner.temp }}/shoutkit.profdata" \
+            --ignore-filename-regex='(/\.cargo/|/rustc/|/tests/|/fuzz/)' \
+            "${objects[@]}" > target/coverage/coverage.lcov
+
+      - name: Summarize coverage and enforce floor
+        if: always()
+        run: |
+          if [[ -s target/coverage/coverage.json ]]; then
+            python3 .github/scripts/coverage_summary.py target/coverage/coverage.json \
+              --min-pct 55 \
+              --min-core-pct 80 \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Coverage JSON report was not produced" >&2
+            exit 1
+          fi
+
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ github.sha }}
+          path: target/coverage/
+          if-no-files-found: warn
+          retention-days: 7
