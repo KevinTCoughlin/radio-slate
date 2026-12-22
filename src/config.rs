@@ -29,6 +29,29 @@ fn default_hide_titlebar() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Preferred color appearance for the desktop UI.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl AppearanceMode {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub volume_percent: u8,
@@ -43,6 +66,10 @@ pub struct AppConfig {
     pub window_glass: bool,
     #[serde(default = "default_hide_titlebar")]
     pub hide_titlebar: bool,
+    #[serde(default)]
+    pub appearance: AppearanceMode,
+    #[serde(default)]
+    pub include_prereleases: bool,
 }
 
 impl Default for AppConfig {
@@ -56,6 +83,8 @@ impl Default for AppConfig {
             equalizer_preset: EqualizerPreset::default(),
             window_glass: default_window_glass(),
             hide_titlebar: default_hide_titlebar(),
+            appearance: AppearanceMode::default(),
+            include_prereleases: false,
         }
     }
 }
@@ -237,7 +266,9 @@ impl FileStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, AppState, AudioTrackInfo, EqualizerPreset, FileStore, Station};
+    use super::{
+        AppConfig, AppState, AppearanceMode, AudioTrackInfo, EqualizerPreset, FileStore, Station,
+    };
     use std::{
         fs,
         path::PathBuf,
@@ -266,6 +297,8 @@ mod tests {
             equalizer_preset: EqualizerPreset::BassBoost,
             window_glass: true,
             hide_titlebar: false,
+            appearance: AppearanceMode::Dark,
+            include_prereleases: true,
         };
         let mut state = AppState {
             last_station_url: Some("https://example.test/last".to_string()),
@@ -304,5 +337,35 @@ mod tests {
 
         assert_eq!(config, AppConfig::default());
         assert_eq!(state, AppState::default());
+    }
+
+    #[test]
+    fn legacy_config_defaults_appearance_and_prereleases() {
+        let legacy_json = r#"{
+            "volume_percent": 55,
+            "default_station_url": "https://example.test/radio",
+            "tray_autoplay": false,
+            "tray_icon": "audio-x-generic"
+        }"#;
+        let parsed: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.volume_percent, 55);
+        assert_eq!(parsed.appearance, AppearanceMode::System);
+        assert!(!parsed.include_prereleases);
+    }
+
+    #[test]
+    fn appearance_mode_round_trips_lowercase_serde() {
+        for (mode, expected_json, expected_label) in [
+            (AppearanceMode::System, "\"system\"", "System"),
+            (AppearanceMode::Light, "\"light\"", "Light"),
+            (AppearanceMode::Dark, "\"dark\"", "Dark"),
+        ] {
+            assert!(AppearanceMode::ALL.contains(&mode));
+            assert_eq!(mode.label(), expected_label);
+            let encoded = serde_json::to_string(&mode).unwrap();
+            assert_eq!(encoded, expected_json);
+            let decoded: AppearanceMode = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, mode);
+        }
     }
 }

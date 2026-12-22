@@ -1,0 +1,462 @@
+//! Redacted diagnostics snapshot generation and file manager reveal helpers.
+
+use std::{
+    env,
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
+
+use anyhow::Context;
+
+use crate::{
+    config::AppConfig,
+    infrastructure::{
+        process::background_command,
+        redact::redact_url,
+        storage::{APP_DIR, config_root, state_root},
+        telemetry::{log_file_path, read_recent_logs},
+    },
+};
+
+/// Default tail size of recent logs included in a diagnostics report.
+pub const DEFAULT_DIAGNOSTIC_LOG_BYTES: usize = 16 * 1024;
+
+/// Inputs used to assemble a redacted support/diagnostics report.
+#[derive(Debug, Clone)]
+pub struct DiagnosticsContext {
+    pub app_name: String,
+    pub app_version: String,
+    pub config_path: Option<PathBuf>,
+    pub state_path: Option<PathBuf>,
+    pub log_path: Option<PathBuf>,
+    pub config: AppConfig,
+    pub library_count: usize,
+    pub recent_count: usize,
+    pub heard_count: usize,
+    pub playback_state: String,
+    pub current_station_name: Option<String>,
+    pub current_station_url: Option<String>,
+    pub last_error: Option<String>,
+    pub audio_backend_override: Option<String>,
+    pub recent_logs_override: Option<String>,
+    pub max_log_bytes: usize,
+}
+
+impl Default for DiagnosticsContext {
+    fn default() -> Self {
+        Self {
+            app_name: "ShoutKit".to_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            config_path: config_root()
+                .ok()
+                .map(|root| root.join(APP_DIR).join("config.json")),
+            state_path: state_root()
+                .ok()
+                .map(|root| root.join(APP_DIR).join("state.json")),
+            log_path: log_file_path(),
+            config: AppConfig::default(),
+            library_count: 0,
+            recent_count: 0,
+            heard_count: 0,
+            playback_state: "Idle".to_owned(),
+            current_station_name: None,
+            current_station_url: None,
+            last_error: None,
+            audio_backend_override: None,
+            recent_logs_override: None,
+            max_log_bytes: DEFAULT_DIAGNOSTIC_LOG_BYTES,
+        }
+    }
+}
+
+/// Build a plain-text, credential-redacted diagnostics report suitable for
+/// copying to the clipboard or attaching to a bug report.
+pub fn build_diagnostics_report(ctx: &DiagnosticsContext) -> String {
+    let mut out = String::new();
+    let os_label = os_version_detail().unwrap_or_else(|| env::consts::OS.to_owned());
+    let backend = ctx
+        .audio_backend_override
+        .clone()
+        .unwrap_or_else(detect_audio_backends);
+    let raw_logs = ctx
+        .recent_logs_override
+        .clone()
+        .unwrap_or_else(|| read_recent_logs(ctx.max_log_bytes));
+    let redacted_logs = sanitize_diagnostic_text(raw_logs.trim());
+
+    let _ = writeln!(out, "{} Diagnostics", ctx.app_name);
+    let _ = writeln!(out, "Version: {}", ctx.app_version);
+    let _ = writeln!(out, "OS: {os_label} ({})", env::consts::ARCH);
+    let _ = writeln!(out, "Audio Backend: {backend}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "Paths:");
+    let _ = writeln!(
+        out,
+        "  config: {}",
+        display_opt_path(ctx.config_path.as_deref())
+    );
+    let _ = writeln!(
+        out,
+        "  state: {}",
+        display_opt_path(ctx.state_path.as_deref())
+    );
+    let _ = writeln!(out, "  log: {}", display_opt_path(ctx.log_path.as_deref()));
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "Configuration:");
+    let _ = writeln!(out, "  volume_percent: {}", ctx.config.volume_percent);
+    let _ = writeln!(
+        out,
+        "  default_station_url: {}",
+        redact_url(&ctx.config.default_station_url)
+    );
+    let _ = writeln!(out, "  tray_autoplay: {}", ctx.config.tray_autoplay);
+    let _ = writeln!(
+        out,
+        "  fetch_album_artwork: {}",
+        ctx.config.fetch_album_artwork
+    );
+    let _ = writeln!(
+        out,
+        "  equalizer_preset: {}",
+        ctx.config.equalizer_preset.label()
+    );
+    let _ = writeln!(out, "  appearance: {}", ctx.config.appearance.label());
+    let _ = writeln!(out, "  window_glass: {}", ctx.config.window_glass);
+    let _ = writeln!(out, "  hide_titlebar: {}", ctx.config.hide_titlebar);
+    let _ = writeln!(
+        out,
+        "  include_prereleases: {}",
+        ctx.config.include_prereleases
+    );
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "Library:");
+    let _ = writeln!(out, "  stations: {}", ctx.library_count);
+    let _ = writeln!(out, "  recent_stations: {}", ctx.recent_count);
+    let _ = writeln!(out, "  heard_tracks: {}", ctx.heard_count);
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "Playback:");
+    let _ = writeln!(out, "  state: {}", ctx.playback_state);
+    if let Some(name) = ctx.current_station_name.as_deref() {
+        let _ = writeln!(out, "  station: {}", sanitize_diagnostic_text(name));
+    }
+    if let Some(url) = ctx.current_station_url.as_deref() {
+        let _ = writeln!(out, "  station_url: {}", redact_url(url));
+    }
+    let last_error = ctx
+        .last_error
+        .as_deref()
+        .map_or_else(|| "none".to_owned(), sanitize_diagnostic_text);
+    let _ = writeln!(out, "  last_error: {last_error}");
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "Recent Logs:");
+    if redacted_logs.is_empty() {
+        let _ = writeln!(out, "  (empty)");
+    } else {
+        for line in redacted_logs.lines() {
+            let _ = writeln!(out, "  {line}");
+        }
+    }
+
+    out
+}
+
+/// Sanitize arbitrary diagnostic/log text so embedded URL credentials,
+/// query tokens, secret path segments, and bearer tokens never leak.
+pub fn sanitize_diagnostic_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for chunk in text.split_inclusive('\n') {
+        let (line, newline) = chunk
+            .strip_suffix('\n')
+            .map_or((chunk, ""), |stripped| (stripped, "\n"));
+        out.push_str(&sanitize_line(line));
+        out.push_str(newline);
+    }
+    out
+}
+
+fn sanitize_line(line: &str) -> String {
+    let needle = "authorization:";
+    if let Some(idx) = line
+        .as_bytes()
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+        && line.is_char_boundary(idx + needle.len())
+    {
+        let prefix = &line[..idx + needle.len()];
+        return format!("{prefix} [redacted]");
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut first = true;
+    for token in line.split(' ') {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        out.push_str(&sanitize_token(token));
+    }
+    out
+}
+
+fn sanitize_token(token: &str) -> String {
+    if let Some(scheme_idx) = find_url_start(token) {
+        let prefix = &token[..scheme_idx];
+        let rest = &token[scheme_idx..];
+        let end = rest
+            .find([
+                '"', '\'', '<', '>', '(', ')', '[', ']', '\u{201c}', '\u{201d}', '\u{2018}',
+                '\u{2019}',
+            ])
+            .unwrap_or(rest.len());
+        let (raw_url, suffix) = rest.split_at(end);
+        let trimmed_url = raw_url.trim_end_matches(['.', ',']);
+        let trailing_punct = &raw_url[trimmed_url.len()..];
+        return format!(
+            "{prefix}{}{trailing_punct}{suffix}",
+            redact_url(trimmed_url)
+        );
+    }
+
+    if let Some((creds, host)) = token.rsplit_once('@')
+        && creds.contains(':')
+        && !host.is_empty()
+        && !creds.contains('/')
+    {
+        return format!("[redacted]@{host}");
+    }
+
+    token.to_owned()
+}
+
+fn find_url_start(token: &str) -> Option<usize> {
+    let marker_idx = token.find("://")?;
+    let before = &token[..marker_idx];
+    let scheme_start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+        .map_or(0, |(idx, c)| idx + c.len_utf8());
+    let scheme = &before[scheme_start..];
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then_some(scheme_start)
+}
+
+/// Reveal `path` in the native file manager (Finder on macOS, Explorer on
+/// Windows, `xdg-open` on the containing directory on Linux/other Unix).
+pub fn reveal_in_file_manager(path: &Path) -> anyhow::Result<()> {
+    let target = if path.exists() {
+        path
+    } else {
+        path.parent()
+            .filter(|parent| parent.exists())
+            .unwrap_or(path)
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        background_command("open")
+            .arg("-R")
+            .arg(target)
+            .spawn()
+            .with_context(|| format!("failed to reveal {} in Finder", target.display()))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = background_command("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{}", target.display()));
+        } else {
+            cmd.arg(target);
+        }
+        cmd.spawn()
+            .with_context(|| format!("failed to reveal {} in Explorer", target.display()))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let dir = if target.is_dir() {
+            target
+        } else {
+            target
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+        };
+        background_command("xdg-open")
+            .arg(dir)
+            .spawn()
+            .with_context(|| format!("failed to open {} with xdg-open", dir.display()))?;
+        Ok(())
+    }
+}
+
+fn display_opt_path(path: Option<&Path>) -> String {
+    path.map_or_else(|| "(unavailable)".to_owned(), |p| p.display().to_string())
+}
+
+fn detect_audio_backends() -> String {
+    let mpv = resolve_executable("mpv");
+    let ffplay = resolve_executable("ffplay");
+    match (mpv, ffplay) {
+        (Some(mpv_path), Some(ffplay_path)) => {
+            format!(
+                "mpv ({}), ffplay ({})",
+                mpv_path.display(),
+                ffplay_path.display()
+            )
+        }
+        (Some(mpv_path), None) => format!("mpv ({}), ffplay (not found)", mpv_path.display()),
+        (None, Some(ffplay_path)) => {
+            format!("mpv (not found), ffplay ({})", ffplay_path.display())
+        }
+        (None, None) => "none found (install mpv or ffplay)".to_owned(),
+    }
+}
+
+fn resolve_executable(name: &str) -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let path_var = env::var_os("PATH");
+    let macos_fallbacks = if cfg!(target_os = "macos") {
+        &["/opt/homebrew/bin", "/usr/local/bin"][..]
+    } else {
+        &[][..]
+    };
+    path_var
+        .as_deref()
+        .into_iter()
+        .flat_map(env::split_paths)
+        .chain(macos_fallbacks.iter().map(PathBuf::from))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(&file))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(target_os = "macos")]
+fn os_version_detail() -> Option<String> {
+    let output = background_command("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!version.is_empty()).then(|| format!("macOS {version}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_version_detail() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DiagnosticsContext, build_diagnostics_report, sanitize_diagnostic_text};
+    use crate::config::{AppConfig, AppearanceMode};
+    use std::path::PathBuf;
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_urls_and_credentials() {
+        let raw = "connecting to \"https://dj:supersecret@radio.example:8000/listen/a8f3k29dk3l0qp7z/live?token=abc#top\",\n“https://u:pw@utf8.example/live?k=1”\nİ Authorization: Bearer topsecret123\nfallback user:pw@stream.example\n";
+        let sanitized = sanitize_diagnostic_text(raw);
+
+        assert!(!sanitized.contains("supersecret"));
+        assert!(!sanitized.contains("token=abc"));
+        assert!(!sanitized.contains("a8f3k29dk3l0qp7z"));
+        assert!(!sanitized.contains("u:pw@"));
+        assert!(!sanitized.contains("k=1"));
+        assert!(!sanitized.contains("topsecret123"));
+        assert!(!sanitized.contains("user:pw@"));
+        assert!(sanitized.contains("\"https://radio.example:8000/listen/…/live\","));
+        assert!(sanitized.contains("“https://utf8.example/live”"));
+        assert!(sanitized.contains("Authorization: [redacted]"));
+        assert!(sanitized.contains("[redacted]@stream.example"));
+    }
+
+    #[test]
+    fn build_diagnostics_report_includes_sections_and_redacts_sensitive_fields() {
+        let ctx = DiagnosticsContext {
+            app_name: "ShoutKit".to_owned(),
+            app_version: "0.2.0".to_owned(),
+            config_path: Some(PathBuf::from("/tmp/config.json")),
+            state_path: Some(PathBuf::from("/tmp/state.json")),
+            log_path: Some(PathBuf::from("/tmp/shoutkit.log")),
+            config: AppConfig {
+                volume_percent: 65,
+                default_station_url: "https://alice:secret@example.test/stream?key=123".to_owned(),
+                appearance: AppearanceMode::Dark,
+                include_prereleases: true,
+                ..AppConfig::default()
+            },
+            library_count: 12,
+            recent_count: 4,
+            heard_count: 9,
+            playback_state: "Playing".to_owned(),
+            current_station_name: Some("KEXP".to_owned()),
+            current_station_url: Some("https://u:p@kexp.example/live?sig=xyz".to_owned()),
+            last_error: Some("failed opening https://u:p@bad.example/s?t=1".to_owned()),
+            audio_backend_override: Some("mpv (/opt/homebrew/bin/mpv)".to_owned()),
+            recent_logs_override: Some(
+                "WARN play url=https://bob:pass@cdn.example/live?token=999\n".to_owned(),
+            ),
+            max_log_bytes: 1024,
+        };
+
+        let report = build_diagnostics_report(&ctx);
+
+        assert!(report.contains("ShoutKit Diagnostics"));
+        assert!(report.contains("Version: 0.2.0"));
+        assert!(report.contains("Audio Backend: mpv (/opt/homebrew/bin/mpv)"));
+        assert!(report.contains("appearance: Dark"));
+        assert!(report.contains("include_prereleases: true"));
+        assert!(report.contains("stations: 12"));
+        assert!(report.contains("recent_stations: 4"));
+        assert!(report.contains("heard_tracks: 9"));
+        assert!(report.contains("state: Playing"));
+
+        for secret in [
+            "alice:secret",
+            "key=123",
+            "u:p@",
+            "sig=xyz",
+            "t=1",
+            "bob:pass",
+            "token=999",
+        ] {
+            assert!(
+                !report.contains(secret),
+                "leaked secret {secret:?} in:\n{report}"
+            );
+        }
+        assert!(report.contains("https://example.test/stream"));
+        assert!(report.contains("https://kexp.example/live"));
+        assert!(report.contains("https://bad.example/s"));
+        assert!(report.contains("https://cdn.example/live"));
+    }
+
+    #[test]
+    fn build_diagnostics_report_handles_empty_logs_and_no_error() {
+        let ctx = DiagnosticsContext {
+            audio_backend_override: Some("none found".to_owned()),
+            recent_logs_override: Some(String::new()),
+            ..DiagnosticsContext::default()
+        };
+        let report = build_diagnostics_report(&ctx);
+        assert!(report.contains("last_error: none"));
+        assert!(report.contains("(empty)"));
+    }
+}
