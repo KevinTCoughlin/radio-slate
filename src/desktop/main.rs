@@ -948,7 +948,12 @@ impl Desktop {
                 self.rows = rows;
                 self.prefetch_visible_favicons();
             }
-            Err(_) => {
+            Err(error) => {
+                tracing::warn!(
+                    mirror = self.search_mirror,
+                    %error,
+                    "radio browser request failed"
+                );
                 let next_mirror = self.search_mirror + 1;
                 if next_mirror < directory::MIRROR_COUNT
                     && let Some(query) = self.search_query.clone()
@@ -957,8 +962,10 @@ impl Desktop {
                     return;
                 }
                 self.search_query = None;
-                self.message =
-                    Some("Radio Browser unavailable. Check your connection and try again.".into());
+                self.message = Some(
+                    "Radio Browser unavailable. Check your connection or firewall and try again."
+                        .into(),
+                );
             }
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);

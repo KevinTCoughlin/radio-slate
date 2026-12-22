@@ -104,7 +104,15 @@ impl BoundedFetch {
         let Some(status) = self.child.try_wait()? else {
             return Ok(None);
         };
-        ensure!(status.success(), "HTTP fetch failed");
+        if !status.success() {
+            tracing::warn!(exit_code = ?status.code(), "bounded HTTP fetch failed");
+            anyhow::bail!(
+                "HTTP fetch failed (curl exit {})",
+                status
+                    .code()
+                    .map_or_else(|| "signal".to_owned(), |c| c.to_string())
+            );
+        }
         Ok(self.bytes.take())
     }
 }

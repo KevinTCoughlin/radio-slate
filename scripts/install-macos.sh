@@ -60,6 +60,7 @@ rm -rf "$dest"
 ditto "$stage/out/ShoutKit/ShoutKit.app" "$dest"
 plutil -replace CFBundleName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "ShoutKit GPUI" "$dest/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string "io.github.kevintcoughlin.shoutkit.gpui" "$dest/Contents/Info.plist"
 plutil -lint "$dest/Contents/Info.plist" >/dev/null
 xattr -cr "$dest" 2>/dev/null || true
 
