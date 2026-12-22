@@ -91,8 +91,19 @@ impl AutoGain {
             .last_update_ms
             .map_or(0.0, |prev| now_ms.saturating_sub(prev) as f32 / 1000.0);
         self.last_update_ms = Some(now_ms);
-        let loudest = levels.bands.iter().copied().fold(0.0_f32, f32::max);
-        self.reference = (self.reference - Self::DECAY_PER_SEC * elapsed_secs)
+        let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let loudest = levels
+            .bands
+            .iter()
+            .copied()
+            .map(sanitize)
+            .fold(0.0_f32, f32::max);
+        let base_reference = if self.reference.is_finite() {
+            self.reference
+        } else {
+            Self::MIN_REFERENCE
+        };
+        self.reference = (base_reference - Self::DECAY_PER_SEC * elapsed_secs)
             .max(loudest)
             .max(Self::MIN_REFERENCE);
         let inv = 1.0 / self.reference;
@@ -100,7 +111,7 @@ impl AutoGain {
             bands: levels
                 .bands
                 .iter()
-                .map(|&v| (v * inv).clamp(0.0, 1.0))
+                .map(|&v| (sanitize(v) * inv).clamp(0.0, 1.0))
                 .collect(),
         }
     }
@@ -147,6 +158,10 @@ impl AudioSpectrumAnalyzer {
         if frame_size < 8
             || !frame_size.is_power_of_two()
             || band_count == 0
+            || !min_freq.is_finite()
+            || !max_freq.is_finite()
+            || !floor_db.is_finite()
+            || !tilt_per_octave.is_finite()
             || min_freq <= 0.0
             || max_freq <= min_freq
             || floor_db >= 0.0
@@ -406,5 +421,41 @@ mod tests {
                 .len(),
             DEFAULT_BAND_COUNT
         );
+    }
+
+    #[test]
+    fn analyzer_rejects_non_finite_config_parameters() {
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, f32::NAN, 16_000.0, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, f32::NAN, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, f32::INFINITY, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, f32::NAN, 3.0).is_none());
+        assert!(
+            AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, f32::NEG_INFINITY, 3.0).is_none()
+        );
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::NAN).is_none());
+        assert!(
+            AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::INFINITY).is_none()
+        );
+    }
+
+    #[test]
+    fn auto_gain_sanitizes_non_finite_bands_without_poisoning_reference() {
+        let mut ag = AutoGain::new();
+        let bad = ag.apply(
+            &AudioLevels {
+                bands: vec![f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.15],
+            },
+            0,
+        );
+        assert!(bad.bands.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        assert_eq!(bad.bands[0], 0.0);
+        assert_eq!(bad.bands[1], 0.0);
+        assert_eq!(bad.bands[2], 0.0);
+        assert!((bad.bands[3] - 0.5).abs() < 1e-5);
+        assert!(ag.reference.is_finite());
+
+        // Subsequent normal frames must still scale normally instead of collapsing to 0.
+        let next = ag.apply(&AudioLevels { bands: vec![0.15] }, 100);
+        assert!((next.bands[0] - 0.5).abs() < 1e-5);
     }
 }
