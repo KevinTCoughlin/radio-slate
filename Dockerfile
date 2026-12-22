@@ -18,6 +18,7 @@ WORKDIR /src
 
 FROM development AS builder
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 COPY assets ./assets
 RUN cargo build --release --locked

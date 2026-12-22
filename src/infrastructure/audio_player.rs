@@ -103,6 +103,9 @@ pub trait AudioPlayback {
     /// Configure the active equalizer preset for subsequent stream launches.
     fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}
 
+    /// Configure the playback volume percentage (`0..=100`) for subsequent stream launches.
+    fn set_volume_percent(&self, _volume_percent: u8) {}
+
     /// Whether a player process is still running.
     ///
     /// Process-backed players reap an exited child with `try_wait` and return
@@ -119,6 +122,7 @@ pub struct HttpAudioPlayer {
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
     equalizer: Mutex<EqualizerPreset>,
+    volume_percent: Mutex<u8>,
 }
 
 impl HttpAudioPlayer {
@@ -135,6 +139,7 @@ impl Default for HttpAudioPlayer {
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
             equalizer: Mutex::new(EqualizerPreset::default()),
+            volume_percent: Mutex::new(70),
         }
     }
 }
@@ -244,8 +249,9 @@ const MAX_OUTPUT_LINE: u64 = 4096;
 /// `--no-terminal` would silence those too, so the
 /// terminal is kept from input with `--no-input-terminal` instead.
 ///
-/// [`NO_BACK_BUFFER`] keeps mpv from holding on to what it already played.
-fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
+/// [`BOUNDED_BACK_BUFFER`] bounds how much played audio mpv retains while keeping
+/// timed ICY/HLS metadata updates flowing across track transitions.
+fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<String> {
     let mut args = vec![
         "--no-video".to_owned(),
         "--really-quiet".to_owned(),
@@ -255,8 +261,8 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
             "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
         ),
         format!("--term-playing-msg={STARTED_MARKER}"),
-        NO_BACK_BUFFER.to_owned(),
-        "--volume=70".to_owned(),
+        BOUNDED_BACK_BUFFER.to_owned(),
+        format!("--volume={}", volume_percent.min(100)),
     ];
     if let Some(af) = mpv_audio_filter(equalizer) {
         args.push(format!("--af={af}"));
@@ -265,13 +271,12 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset) -> Vec<String> {
     args
 }
 
-/// mpv keeps the stream it already played, to seek back in: up to 50 MiB,
-/// plus whatever of the 150 MiB forward buffer a live stream leaves unused.
-/// Radio cannot seek, and on an endless stream that buffer only grows. On a
-/// 128 kbit/s stream mpv's memory went from 80 MB to 134 MB in 21 minutes,
-/// without levelling off. `0` turns it off (mpv 0.32 has the option). The
-/// forward buffer, which rides out network hiccups, is unchanged.
-const NO_BACK_BUFFER: &str = "--demuxer-max-back-bytes=0";
+/// mpv defaults to retaining up to 50 MiB of played stream history for seeking.
+/// Radio cannot seek, and on an endless stream that buffer grows memory over
+/// time. Setting `0` drops timed ICY `StreamTitle` updates after the initial
+/// track on mpv 0.42+, so we cap the back buffer to a small 1 MiB window
+/// instead while leaving the forward buffer unchanged for network hiccups.
+const BOUNDED_BACK_BUFFER: &str = "--demuxer-max-back-bytes=1M";
 
 /// Reads mpv's output until it ends, recording playback observations.
 /// Reading to the end keeps mpv from blocking on a full pipe.
@@ -334,13 +339,14 @@ type SharedObservation = Arc<Mutex<PlaybackObservation>>;
 fn spawn_player(
     url: &str,
     equalizer: EqualizerPreset,
+    volume_percent: u8,
 ) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
     let mpv = player_command("mpv").and_then(|mut command| {
         // Older mpv releases put status lines on stderr and the start marker
         // on stdout. A shared pipe keeps both in order for the reader.
         let (output, writer) = pipe()?;
         let child = command
-            .args(mpv_args(url, equalizer))
+            .args(mpv_args(url, equalizer, volume_percent))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -362,6 +368,7 @@ fn spawn_player(
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
                 let (output, writer) = pipe()?;
+                let volume = volume_percent.min(100).to_string();
                 let child = command
                     .args([
                         "-nodisp",
@@ -370,6 +377,8 @@ fn spawn_player(
                         "-nostats",
                         "-loglevel",
                         "info",
+                        "-volume",
+                        &volume,
                         url,
                     ])
                     .stdin(Stdio::null())
@@ -400,7 +409,8 @@ impl AudioPlayback for HttpAudioPlayer {
         self.stop_playback()?;
 
         let equalizer = *recover_lock(&self.equalizer);
-        let (child, observation) = spawn_player(&station.url, equalizer)?;
+        let volume_percent = *recover_lock(&self.volume_percent);
+        let (child, observation) = spawn_player(&station.url, equalizer, volume_percent)?;
         recover_lock(&self.active_child).replace(child);
         *recover_lock(&self.observation) = observation;
         recover_lock(&self.started).replace(Instant::now());
@@ -473,6 +483,10 @@ impl AudioPlayback for HttpAudioPlayer {
 
     fn set_equalizer_preset(&self, preset: EqualizerPreset) {
         *recover_lock(&self.equalizer) = preset;
+    }
+
+    fn set_volume_percent(&self, volume_percent: u8) {
+        *recover_lock(&self.volume_percent) = volume_percent.min(100);
     }
 }
 
@@ -702,7 +716,11 @@ mod tests {
 
     #[test]
     fn mpv_prints_start_and_position_to_its_pipe() {
-        let args = mpv_args("https://radio.example/live.mp3", EqualizerPreset::Normal);
+        let args = mpv_args(
+            "https://radio.example/live.mp3",
+            EqualizerPreset::Normal,
+            70,
+        );
         // `--no-terminal` would silence the marker too.
         assert!(!args.iter().any(|arg| arg == "--no-terminal"), "{args:?}");
         for expected in [
@@ -719,9 +737,10 @@ mod tests {
                 "{expected}: {args:?}"
             );
         }
-        // Played audio is not kept: an endless stream would grow it.
+        // Back buffer stays tightly bounded instead of `0` (which breaks live
+        // ICY track transitions in mpv) or the 50 MiB default.
         assert!(
-            args.iter().any(|arg| arg == "--demuxer-max-back-bytes=0"),
+            args.iter().any(|arg| arg == "--demuxer-max-back-bytes=1M"),
             "{args:?}"
         );
         // The marker is printed as is: no property expansion.
@@ -753,6 +772,43 @@ mod tests {
 
         obs.observe(format!("{TITLE_PREFIX}   \n").as_bytes(), now);
         assert_eq!(obs.current_title, None);
+    }
+
+    #[test]
+    fn observe_refreshes_live_title_across_track_transitions() {
+        let mut obs = PlaybackObservation::for_mpv("https://radio.example/live.mp3");
+        let start = Instant::now();
+        obs.observe(format!("{STARTED_MARKER}\n").as_bytes(), start);
+        obs.observe(format!("{POSITION_PREFIX}0.10\n").as_bytes(), start);
+        obs.observe(
+            format!("{TITLE_PREFIX}Radiohead - Weird Fishes\n").as_bytes(),
+            start,
+        );
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Radiohead - Weird Fishes")
+        );
+
+        let second = start + Duration::from_secs(180);
+        obs.observe(format!("{POSITION_PREFIX}180.10\n").as_bytes(), second);
+        obs.observe(
+            format!("{TITLE_PREFIX}Khruangbin - Time (You and I)\n").as_bytes(),
+            second,
+        );
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Khruangbin - Time (You and I)")
+        );
+
+        let third = second + Duration::from_secs(210);
+        obs.observe(
+            format!("\r\x1b[K{TITLE_PREFIX}Boards of Canada - Roygbiv\n").as_bytes(),
+            third,
+        );
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Boards of Canada - Roygbiv")
+        );
     }
 
     #[test]

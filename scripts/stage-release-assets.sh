@@ -23,7 +23,7 @@ verify_and_stage() (
 )
 
 verify_and_stage linux SHA256SUMS \
-    radio-slate-linux-x86_64.tar.gz shoutkit-linux-x86_64.tar.gz "radio-slate-$version.crate"
+    radio-slate-linux-x86_64.tar.gz shoutkit-linux-x86_64.tar.gz "shoutkit-core-$version.crate"
 
 for platform in macos windows; do
     archive="shoutkit-v$version-$platform-arm64.zip"

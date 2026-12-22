@@ -237,6 +237,10 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.player.set_equalizer_preset(preset);
     }
 
+    pub fn set_volume_percent(&self, volume_percent: u8) {
+        self.player.set_volume_percent(volume_percent);
+    }
+
     /// Play the selected station.
     ///
     /// A station whose URL names a playlist (`.pls`, `.m3u`, `.xspf`,

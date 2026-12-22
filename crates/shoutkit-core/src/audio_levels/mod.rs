@@ -1,0 +1,390 @@
+//! Live audio spectrum analyzer and meter ballistics matching
+//! `docs/audio-levels-spec.md` (Version 1, 2026-11-10) in ShoutKit iOS & Android.
+
+use std::f32::consts::TAU;
+
+pub const DEFAULT_BAND_COUNT: usize = 24;
+pub const DEFAULT_FRAME_SIZE: usize = 1024;
+pub const DEFAULT_MIN_FREQ_HZ: f32 = 40.0;
+pub const DEFAULT_MAX_FREQ_HZ: f32 = 16_000.0;
+pub const DEFAULT_FLOOR_DB: f32 = -60.0;
+pub const DEFAULT_TILT_DB_PER_OCTAVE: f32 = 3.0;
+pub const TILT_PIVOT_HZ: f32 = 1000.0;
+
+/// One normalized frame (`0.0..=1.0` per band, lowest frequency first).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioLevels {
+    pub bands: Vec<f32>,
+}
+
+impl AudioLevels {
+    pub fn silent(band_count: usize) -> Self {
+        Self {
+            bands: vec![0.0; band_count],
+        }
+    }
+
+    /// Fold `self.bands` into `count` compact groups by taking the maximum in
+    /// each group (for mini-player bars).
+    pub fn resampled(&self, count: usize) -> Self {
+        if count == 0 {
+            return Self { bands: Vec::new() };
+        }
+        if count >= self.bands.len() {
+            return self.clone();
+        }
+        let n = self.bands.len();
+        let bands = (0..count)
+            .map(|group| {
+                let lower = group * n / count;
+                let upper = ((group + 1) * n / count).max(lower + 1).min(n);
+                self.bands[lower..upper]
+                    .iter()
+                    .copied()
+                    .fold(0.0_f32, f32::max)
+            })
+            .collect();
+        Self { bands }
+    }
+}
+
+/// Smooth a frame against the previous published frame using spec ballistics:
+/// `next = prev + (raw - prev) * (raw > prev ? 0.7 : 0.18)`.
+pub fn smooth_levels(prev: &[f32], raw: &[f32]) -> Vec<f32> {
+    let len = prev.len().max(raw.len());
+    (0..len)
+        .map(|i| {
+            let p = prev.get(i).copied().unwrap_or(0.0);
+            let r = raw.get(i).copied().unwrap_or(0.0);
+            let coeff = if r > p { 0.7 } else { 0.18 };
+            p + (r - p) * coeff
+        })
+        .collect()
+}
+
+/// Display auto-gain reference tracker (`docs/audio-levels-spec.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoGain {
+    pub reference: f32,
+    last_update_ms: Option<u64>,
+}
+
+impl Default for AutoGain {
+    fn default() -> Self {
+        Self {
+            reference: Self::MIN_REFERENCE,
+            last_update_ms: None,
+        }
+    }
+}
+
+impl AutoGain {
+    pub const MIN_REFERENCE: f32 = 0.3;
+    pub const DECAY_PER_SEC: f32 = 0.15;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn apply(&mut self, levels: &AudioLevels, now_ms: u64) -> AudioLevels {
+        let elapsed_secs = self
+            .last_update_ms
+            .map_or(0.0, |prev| now_ms.saturating_sub(prev) as f32 / 1000.0);
+        self.last_update_ms = Some(now_ms);
+        let loudest = levels.bands.iter().copied().fold(0.0_f32, f32::max);
+        self.reference = (self.reference - Self::DECAY_PER_SEC * elapsed_secs)
+            .max(loudest)
+            .max(Self::MIN_REFERENCE);
+        let inv = 1.0 / self.reference;
+        AudioLevels {
+            bands: levels
+                .bands
+                .iter()
+                .map(|&v| (v * inv).clamp(0.0, 1.0))
+                .collect(),
+        }
+    }
+}
+
+/// Pure-Rust spectrum analyzer matching `AudioSpectrumAnalyzer` (`vDSP` periodic
+/// Hann window, forward complex DFT, log-spaced bands, +3 dB/oct tilt, -60 dB floor).
+#[derive(Debug, Clone)]
+pub struct AudioSpectrumAnalyzer {
+    frame_size: usize,
+    band_count: usize,
+    min_freq: f32,
+    max_freq: f32,
+    floor_db: f32,
+    window: Vec<f32>,
+    band_tilts: Vec<f32>,
+    cached_sample_rate_bits: Option<u32>,
+    band_bins: Vec<(usize, usize)>,
+}
+
+impl Default for AudioSpectrumAnalyzer {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_FRAME_SIZE,
+            DEFAULT_BAND_COUNT,
+            DEFAULT_MIN_FREQ_HZ,
+            DEFAULT_MAX_FREQ_HZ,
+            DEFAULT_FLOOR_DB,
+            DEFAULT_TILT_DB_PER_OCTAVE,
+        )
+        .unwrap_or_else(|| unreachable!("default analyzer constants are valid"))
+    }
+}
+
+impl AudioSpectrumAnalyzer {
+    pub fn new(
+        frame_size: usize,
+        band_count: usize,
+        min_freq: f32,
+        max_freq: f32,
+        floor_db: f32,
+        tilt_per_octave: f32,
+    ) -> Option<Self> {
+        if frame_size < 8
+            || !frame_size.is_power_of_two()
+            || band_count == 0
+            || min_freq <= 0.0
+            || max_freq <= min_freq
+            || floor_db >= 0.0
+        {
+            return None;
+        }
+        let window = (0..frame_size)
+            .map(|n| 0.5 - 0.5 * (TAU * n as f32 / frame_size as f32).cos())
+            .collect();
+        let ratio = max_freq / min_freq;
+        let band_tilts = (0..band_count)
+            .map(|band| {
+                let center = min_freq * ratio.powf((band as f32 + 0.5) / band_count as f32);
+                tilt_per_octave * (center / TILT_PIVOT_HZ).log2()
+            })
+            .collect();
+        Some(Self {
+            frame_size,
+            band_count,
+            min_freq,
+            max_freq,
+            floor_db,
+            window,
+            band_tilts,
+            cached_sample_rate_bits: None,
+            band_bins: Vec::new(),
+        })
+    }
+
+    pub fn levels_for_mono(&mut self, samples: &[f32], sample_rate: f32) -> Option<AudioLevels> {
+        if samples.is_empty() || !sample_rate.is_finite() || sample_rate <= 0.0 {
+            return None;
+        }
+        let sr_bits = sample_rate.to_bits();
+        if self.cached_sample_rate_bits != Some(sr_bits) {
+            self.band_bins = compute_band_bins(
+                self.band_count,
+                self.frame_size,
+                sample_rate,
+                self.min_freq,
+                self.max_freq,
+            );
+            self.cached_sample_rate_bits = Some(sr_bits);
+        }
+
+        let used = samples.len().min(self.frame_size);
+        let start = samples.len() - used;
+        let mut real = vec![0.0_f32; self.frame_size];
+        let mut imag = vec![0.0_f32; self.frame_size];
+        for i in 0..used {
+            real[i] = samples[start + i] * self.window[i];
+        }
+        fft_radix2(&mut real, &mut imag);
+
+        let normalization = 4.0 / self.frame_size as f32;
+        let bands = self
+            .band_bins
+            .iter()
+            .zip(&self.band_tilts)
+            .map(|(&(lo, hi), &tilt)| {
+                let mut peak = 0.0_f32;
+                for bin in lo..hi {
+                    let mag = real[bin].hypot(imag[bin]);
+                    if mag > peak {
+                        peak = mag;
+                    }
+                }
+                let scaled = (peak * normalization).max(f32::MIN_POSITIVE);
+                let db = 20.0 * scaled.log10() + tilt;
+                ((db - self.floor_db) / -self.floor_db).clamp(0.0, 1.0)
+            })
+            .collect();
+        Some(AudioLevels { bands })
+    }
+}
+
+fn compute_band_bins(
+    band_count: usize,
+    frame_size: usize,
+    sample_rate: f32,
+    min_freq: f32,
+    max_freq: f32,
+) -> Vec<(usize, usize)> {
+    let nyquist_bin = frame_size / 2;
+    let bin_width = sample_rate / frame_size as f32;
+    let ratio = max_freq / min_freq;
+    let bin_at_edge = |edge: usize| -> usize {
+        let freq = min_freq * ratio.powf(edge as f32 / band_count as f32);
+        ((freq / bin_width).round() as usize).clamp(1, nyquist_bin)
+    };
+    let mut ranges = Vec::with_capacity(band_count);
+    let mut lower = bin_at_edge(0);
+    for band in 0..band_count {
+        let start = lower.min(nyquist_bin - 1);
+        let end = bin_at_edge(band + 1).max(start + 1).min(nyquist_bin);
+        ranges.push((start, end));
+        lower = end;
+    }
+    ranges
+}
+
+/// In-place forward radix-2 Cooley-Tukey complex FFT (`real.len()` must be a power of 2).
+fn fft_radix2(real: &mut [f32], imag: &mut [f32]) {
+    let n = real.len();
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while (j & bit) != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            real.swap(i, j);
+            imag.swap(i, j);
+        }
+    }
+
+    let mut len = 2;
+    while len <= n {
+        let half = len / 2;
+        let angle = -TAU / len as f32;
+        for start in (0..n).step_by(len) {
+            for k in 0..half {
+                let theta = angle * k as f32;
+                let (sin_t, cos_t) = theta.sin_cos();
+                let a = start + k;
+                let b = a + half;
+                let tr = real[b] * cos_t - imag[b] * sin_t;
+                let ti = real[b] * sin_t + imag[b] * cos_t;
+                real[b] = real[a] - tr;
+                imag[b] = imag[a] - ti;
+                real[a] += tr;
+                imag[a] += ti;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GoldenFile {
+        tolerance: f32,
+        smoothing: SmoothingCase,
+        vectors: Vec<VectorCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct SmoothingCase {
+        inputs: Vec<f32>,
+        expected: Vec<f32>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VectorCase {
+        name: String,
+        sample_rate: f32,
+        frames: usize,
+        noise_amplitude: f32,
+        tones: Vec<Tone>,
+        expected: Vec<f32>,
+    }
+
+    #[derive(Deserialize)]
+    struct Tone {
+        frequency: f32,
+        amplitude: f32,
+    }
+
+    #[test]
+    fn matches_all_ios_android_golden_vectors() {
+        let raw = include_str!("tests/golden-vectors.json");
+        let golden: GoldenFile = serde_json::from_str(raw).unwrap();
+
+        let mut prev = vec![0.0_f32; 1];
+        for (&raw_in, &expected) in golden
+            .smoothing
+            .inputs
+            .iter()
+            .zip(&golden.smoothing.expected)
+        {
+            prev = smooth_levels(&prev, &[raw_in]);
+            assert!(
+                (prev[0] - expected).abs() < 1e-4,
+                "smoothing mismatch: got {} expected {}",
+                prev[0],
+                expected
+            );
+        }
+
+        let mut analyzer = AudioSpectrumAnalyzer::default();
+        for case in &golden.vectors {
+            let mut lcg: u32 = 1;
+            let mut samples = Vec::with_capacity(case.frames);
+            for n in 0..case.frames {
+                lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let u = (lcg as f64) / ((1u64 << 31) as f64) - 1.0;
+                let mut sum = (case.noise_amplitude as f64) * u;
+                for tone in &case.tones {
+                    let phase = std::f64::consts::TAU * (tone.frequency as f64) * (n as f64)
+                        / (case.sample_rate as f64);
+                    sum += (tone.amplitude as f64) * phase.sin();
+                }
+                samples.push(sum as f32);
+            }
+            let levels = analyzer
+                .levels_for_mono(&samples, case.sample_rate)
+                .unwrap();
+            assert_eq!(levels.bands.len(), case.expected.len(), "{}", case.name);
+            for (band, (&got, &want)) in levels.bands.iter().zip(&case.expected).enumerate() {
+                assert!(
+                    (got - want).abs() <= golden.tolerance,
+                    "{} band {band}: got {got}, expected {want}",
+                    case.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resamples_and_auto_gains() {
+        let levels = AudioLevels {
+            bands: (0..24).map(|i| i as f32 / 24.0).collect(),
+        };
+        let compact = levels.resampled(6);
+        assert_eq!(compact.bands.len(), 6);
+        assert!(compact.bands[5] > compact.bands[0]);
+
+        let mut ag = AutoGain::new();
+        let scaled = ag.apply(&AudioLevels { bands: vec![0.15] }, 0);
+        assert!((scaled.bands[0] - 0.5).abs() < 1e-5);
+    }
+}

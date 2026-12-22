@@ -7,144 +7,20 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    io::Read,
-    process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, TryRecvError},
-    },
+    sync::Arc,
 };
 
-use anyhow::{Result, ensure};
 use gpui::{Image, ImageFormat};
-use radio_slate::{
-    core::{
-        artwork::{AlbumArtCache, TrackKey, is_web_page, parse_response, search_url},
-        metadata::AudioTrackInfo,
-    },
-    infrastructure::process::curl_command,
+use radio_slate::core::{
+    artwork::{AlbumArtCache, TrackKey, is_web_page, parse_response, search_url},
+    metadata::AudioTrackInfo,
 };
 
-const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ITUNES_BYTES: usize = 256 * 1024;
+use super::http::{BoundedFetch, FetchPolicy};
+
 const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 const MAX_ATTEMPTED_URLS: usize = 512;
 const MAX_CONCURRENT_ROW_FETCHES: usize = 4;
-
-struct Fetch {
-    child: Child,
-    output: Receiver<Result<Vec<u8>>>,
-    bytes: Option<Vec<u8>>,
-}
-
-impl Fetch {
-    fn image(url: &str) -> Result<Self> {
-        let mut command = curl_command()?;
-        command
-            .args([
-                "--disable",
-                "--silent",
-                "--fail",
-                "--location",
-                "--max-redirs",
-                "5",
-                "--globoff",
-                "--proto",
-                "=https,http",
-                "--max-time",
-                "8",
-                "--max-filesize",
-            ])
-            .arg(MAX_IMAGE_BYTES.to_string())
-            .args([
-                "--user-agent",
-                concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
-            ])
-            .arg(url);
-        Self::spawn(command, MAX_IMAGE_BYTES)
-    }
-
-    fn itunes(url: &str) -> Result<Self> {
-        let mut command = curl_command()?;
-        command
-            .args([
-                "--disable",
-                "--silent",
-                "--fail",
-                "--globoff",
-                "--proto",
-                "=https",
-                "--max-time",
-                "8",
-                "--max-filesize",
-            ])
-            .arg(MAX_ITUNES_BYTES.to_string())
-            .args([
-                "--user-agent",
-                concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
-            ])
-            .arg(url);
-        Self::spawn(command, MAX_ITUNES_BYTES)
-    }
-
-    fn spawn(mut command: Command, max_bytes: usize) -> Result<Self> {
-        let (stdout, writer) = std::io::pipe()?;
-        let output = read_bounded(stdout, max_bytes)?;
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(writer)
-            .stderr(Stdio::null())
-            .spawn()?;
-        Ok(Self {
-            child,
-            output,
-            bytes: None,
-        })
-    }
-
-    fn poll(&mut self) -> Result<Option<Vec<u8>>> {
-        if self.bytes.is_none() {
-            match self.output.try_recv() {
-                Ok(result) => self.bytes = Some(result?),
-                Err(TryRecvError::Empty) => return Ok(None),
-                Err(TryRecvError::Disconnected) => anyhow::bail!("artwork reader stopped"),
-            }
-        }
-        let Some(status) = self.child.try_wait()? else {
-            return Ok(None);
-        };
-        ensure!(status.success(), "artwork request failed");
-        Ok(self.bytes.take())
-    }
-}
-
-impl Drop for Fetch {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn read_bounded(
-    stdout: impl Read + Send + 'static,
-    max_bytes: usize,
-) -> std::io::Result<Receiver<Result<Vec<u8>>>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("artwork-curl-output".into())
-        .spawn(move || {
-            let result = (|| {
-                let mut bytes = Vec::new();
-                stdout
-                    .take((max_bytes + 1) as u64)
-                    .read_to_end(&mut bytes)?;
-                ensure!(bytes.len() <= max_bytes, "artwork response too large");
-                Ok(bytes)
-            })();
-            let _ = tx.send(result);
-        })?;
-    Ok(rx)
-}
 
 /// Detect the image format from magic bytes, rejecting HTML documents first.
 /// For `.ico` containers, extracts the largest embedded PNG frame if present.
@@ -236,9 +112,9 @@ pub(crate) struct ArtworkManager {
     image_order: VecDeque<String>,
     attempted_urls: HashSet<String>,
     active_album_url: Option<String>,
-    pending_itunes: Option<(TrackKey, Fetch)>,
-    pending_deck_image: Option<(String, Fetch)>,
-    pending_row_images: Vec<(String, Fetch)>,
+    pending_itunes: Option<(TrackKey, BoundedFetch)>,
+    pending_deck_image: Option<(String, BoundedFetch)>,
+    pending_row_images: Vec<(String, BoundedFetch)>,
 }
 
 impl ArtworkManager {
@@ -300,7 +176,9 @@ impl ArtworkManager {
         let Some(url) = search_url(artist, title, None) else {
             return;
         };
-        self.pending_itunes = Fetch::itunes(url.as_str()).ok().map(|fetch| (key, fetch));
+        self.pending_itunes = BoundedFetch::start(url.as_str(), FetchPolicy::ITUNES_HTTPS)
+            .ok()
+            .map(|fetch| (key, fetch));
     }
 
     pub(crate) fn request_station_favicon(&mut self, url: &str) {
@@ -315,7 +193,7 @@ impl ArtworkManager {
             self.attempted_urls.clear();
         }
         self.attempted_urls.insert(url.to_owned());
-        if let Ok(fetch) = Fetch::image(url) {
+        if let Ok(fetch) = BoundedFetch::start(url, FetchPolicy::IMAGE) {
             self.pending_row_images.push((url.to_owned(), fetch));
         }
     }
@@ -398,7 +276,9 @@ impl ArtworkManager {
         {
             return;
         }
-        self.pending_deck_image = Fetch::image(&url).ok().map(|fetch| (url, fetch));
+        self.pending_deck_image = BoundedFetch::start(&url, FetchPolicy::IMAGE)
+            .ok()
+            .map(|fetch| (url, fetch));
     }
 
     fn insert_image(&mut self, url: String, image: Arc<Image>) -> Option<Arc<Image>> {
@@ -446,5 +326,57 @@ mod tests {
         let decoded_ico = decode_image(ico).unwrap();
         assert_eq!(decoded_ico.format(), ImageFormat::Png);
         assert_eq!(decoded_ico.bytes(), png_payload);
+    }
+
+    #[test]
+    fn request_album_art_refreshes_and_clears_across_tracks() {
+        use shoutkit_core::artwork::AlbumArt;
+
+        let mut mgr = ArtworkManager::default();
+        let favicon = "https://station.example/icon.png";
+        let fav_img = decode_image(b"\x89PNG\r\n\x1a\nfav".to_vec()).unwrap();
+        let img1 = decode_image(b"\x89PNG\r\n\x1a\ntrack1".to_vec()).unwrap();
+        let img2 = decode_image(b"\x89PNG\r\n\x1a\ntrack2".to_vec()).unwrap();
+        let url1 = "https://is1-ssl.mzstatic.com/art1.jpg".to_owned();
+        let url2 = "https://is1-ssl.mzstatic.com/art2.jpg".to_owned();
+
+        mgr.insert_image(favicon.to_owned(), Arc::clone(&fav_img));
+        mgr.insert_image(url1.clone(), Arc::clone(&img1));
+        mgr.insert_image(url2.clone(), Arc::clone(&img2));
+
+        let t1 = AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()));
+        let t2 = AudioTrackInfo::new(Some("Time (You and I)".into()), Some("Khruangbin".into()));
+        let t3 = AudioTrackInfo::new(Some("Unknown Track".into()), Some("Station".into()));
+
+        mgr.album_cache.insert(
+            TrackKey::of(t1.artist.as_deref(), t1.title.as_deref()).unwrap(),
+            Some(AlbumArt {
+                artwork_url: url1.clone(),
+                track_view_url: None,
+            }),
+        );
+        mgr.album_cache.insert(
+            TrackKey::of(t2.artist.as_deref(), t2.title.as_deref()).unwrap(),
+            Some(AlbumArt {
+                artwork_url: url2,
+                track_view_url: None,
+            }),
+        );
+        mgr.album_cache.insert(
+            TrackKey::of(t3.artist.as_deref(), t3.title.as_deref()).unwrap(),
+            None,
+        );
+
+        mgr.request_album_art(&t1);
+        assert_eq!(mgr.deck_image(Some(favicon)).unwrap().bytes(), img1.bytes());
+
+        mgr.request_album_art(&t2);
+        assert_eq!(mgr.deck_image(Some(favicon)).unwrap().bytes(), img2.bytes());
+
+        mgr.request_album_art(&t3);
+        assert_eq!(
+            mgr.deck_image(Some(favicon)).unwrap().bytes(),
+            fav_img.bytes()
+        );
     }
 }

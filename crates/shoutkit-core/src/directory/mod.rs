@@ -1,0 +1,177 @@
+//! Radio-Browser URL builders, mirror list, and response normalization shared
+//! across desktop and mobile clients.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+pub const RADIO_BROWSER_MIRRORS: &[&str] = &[
+    "all.api.radio-browser.info",
+    "de1.api.radio-browser.info",
+    "fi1.api.radio-browser.info",
+];
+
+pub const DEFAULT_GENRES: &[(&str, &str)] = &[
+    ("Jazz", "jazz"),
+    ("Classical", "classical"),
+    ("Electronic", "electronic"),
+    ("Rock", "rock"),
+    ("News", "news"),
+    ("Ambient", "ambient"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryStation {
+    pub station_uuid: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub genre: String,
+    pub favicon: Option<String>,
+    pub country_code: Option<String>,
+    pub bitrate: Option<u32>,
+}
+
+pub fn search_url(mirror_index: usize, name: &str, limit: usize) -> Option<Url> {
+    let host = RADIO_BROWSER_MIRRORS.get(mirror_index)?;
+    let mut endpoint = Url::parse(&format!("https://{host}/json/stations/search")).ok()?;
+    let limit_str = limit.clamp(1, 100).to_string();
+    endpoint.query_pairs_mut().extend_pairs([
+        ("name", name),
+        ("hidebroken", "true"),
+        ("order", "clickcount"),
+        ("reverse", "true"),
+        ("limit", limit_str.as_str()),
+    ]);
+    Some(endpoint)
+}
+
+pub fn by_tag_url(mirror_index: usize, tag: &str, limit: usize) -> Option<Url> {
+    let host = RADIO_BROWSER_MIRRORS.get(mirror_index)?;
+    let mut endpoint =
+        Url::parse(&format!("https://{host}/json/stations/bytagexact/{tag}")).ok()?;
+    let limit_str = limit.clamp(1, 100).to_string();
+    endpoint.query_pairs_mut().extend_pairs([
+        ("hidebroken", "true"),
+        ("order", "clickcount"),
+        ("reverse", "true"),
+        ("limit", limit_str.as_str()),
+    ]);
+    Some(endpoint)
+}
+
+pub fn top_clicks_url(mirror_index: usize, limit: usize) -> Option<Url> {
+    let host = RADIO_BROWSER_MIRRORS.get(mirror_index)?;
+    let limit_num = limit.clamp(1, 100);
+    Url::parse(&format!(
+        "https://{host}/json/stations/topclick/{limit_num}?hidebroken=true"
+    ))
+    .ok()
+}
+
+/// Sanitize a station or favicon HTTP/HTTPS URL (no control characters, no
+/// embedded credentials, must have a host).
+pub fn sanitize_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.has_host()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+pub fn parse_radio_browser_stations(
+    bytes: &[u8],
+    limit: usize,
+) -> Result<Vec<DirectoryStation>, serde_json::Error> {
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+    let mut seen = HashSet::new();
+    Ok(entries
+        .into_iter()
+        .filter_map(|item| {
+            let name = item["name"].as_str()?.trim();
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return None;
+            }
+            let raw_url = item["url_resolved"]
+                .as_str()
+                .filter(|url| !url.trim().is_empty())
+                .or_else(|| item["url"].as_str())?
+                .trim();
+            let url = sanitize_http_url(raw_url)?;
+            let parsed = Url::parse(&url).ok()?;
+            if !seen.insert(parsed) {
+                return None;
+            }
+            let genre = item["tags"]
+                .as_str()
+                .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
+                .filter(|s| !s.chars().any(char::is_control))
+                .unwrap_or("Radio")
+                .to_owned();
+            let favicon = item["favicon"].as_str().and_then(sanitize_http_url);
+            let station_uuid = item["stationuuid"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let country_code = item["countrycode"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| s.len() == 2 && s.chars().all(|c| c.is_ascii_alphabetic()))
+                .map(str::to_ascii_uppercase);
+            let bitrate = item["bitrate"]
+                .as_u64()
+                .and_then(|b| u32::try_from(b).ok())
+                .filter(|&b| b > 0);
+            Some(DirectoryStation {
+                station_uuid,
+                name: name.to_owned(),
+                url,
+                genre,
+                favicon,
+                country_code,
+                bitrate,
+            })
+        })
+        .take(limit)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_mirror_urls() {
+        let u = search_url(0, "kexp", 50).unwrap();
+        assert_eq!(u.host_str(), Some("all.api.radio-browser.info"));
+        assert!(by_tag_url(1, "jazz", 25).unwrap().as_str().contains("de1."));
+        assert!(top_clicks_url(3, 50).is_none());
+    }
+
+    #[test]
+    fn parses_stations_and_filters_unsafe_urls() {
+        let rows = parse_radio_browser_stations(
+            br#"[
+                {"stationuuid":"uuid-1","name":" KEXP ","tags":"indie,rock","url":"https://kexp.org/old","url_resolved":"https://kexp.streamguys1.com/kexp160.aac","favicon":"https://kexp.org/logo.png","countrycode":"us","bitrate":160},
+                {"name":"Copy","url":"https://kexp.streamguys1.com/kexp160.aac"},
+                {"name":"Bad","url":"file:///tmp/x"},
+                {"name":"Secret","url":"https://user:pass@host.test/live"}
+            ]"#,
+            50,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "KEXP");
+        assert_eq!(rows[0].country_code.as_deref(), Some("US"));
+        assert_eq!(rows[0].bitrate, Some(160));
+    }
+}

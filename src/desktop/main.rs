@@ -2,6 +2,7 @@
 
 mod artwork;
 mod directory;
+mod http;
 mod player;
 mod view;
 
@@ -13,8 +14,8 @@ use std::{
 
 use anyhow::Result;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Image, ImageFormat, ScrollStrategy, Task,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, ScrollStrategy,
+    Task, UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -212,7 +213,11 @@ impl Desktop {
             .flatten();
 
         let mut desktop = Self {
-            player: Player::with_equalizer(featured[0].clone(), config.equalizer_preset),
+            player: Player::with_options(
+                featured[0].clone(),
+                config.equalizer_preset,
+                config.volume_percent,
+            ),
             state: PlaybackState::Stopped,
             #[cfg(target_os = "linux")]
             mpris,
@@ -281,8 +286,9 @@ impl Desktop {
             if self
                 .app_state
                 .record_heard_track(track, &self.player.current.name)
+                && let Err(error) = self.store.save_state(&self.app_state)
             {
-                let _ = self.store.save_state(&self.app_state);
+                self.message = Some(format!("History save failed. {error}"));
             }
             if self.config.fetch_album_artwork {
                 self.artwork_manager.request_album_art(track);
@@ -336,7 +342,9 @@ impl Desktop {
     fn cycle_equalizer(&mut self, cx: &mut Context<Self>) {
         let next: EqualizerPreset = self.config.equalizer_preset.next();
         self.config.equalizer_preset = next;
-        let _ = self.store.save_config(&self.config);
+        if let Err(error) = self.store.save_config(&self.config) {
+            self.message = Some(format!("Settings save failed. {error}"));
+        }
         self.player.set_equalizer(next);
         if self.player.active() {
             let station = self.player.current.clone();
@@ -347,7 +355,9 @@ impl Desktop {
 
     fn toggle_album_artwork(&mut self, cx: &mut Context<Self>) {
         self.config.fetch_album_artwork = !self.config.fetch_album_artwork;
-        let _ = self.store.save_config(&self.config);
+        if let Err(error) = self.store.save_config(&self.config) {
+            self.message = Some(format!("Settings save failed. {error}"));
+        }
         if self.config.fetch_album_artwork
             && let Some(track) = &self.now_playing
         {
@@ -358,9 +368,41 @@ impl Desktop {
         cx.notify();
     }
 
+    fn clear_recents(&mut self, cx: &mut Context<Self>) {
+        match self.recent_view {
+            RecentView::Stations => self.app_state.recent_stations.clear(),
+            RecentView::Tracks => self.app_state.heard_tracks.clear(),
+        }
+        if let Err(error) = self.store.save_state(&self.app_state) {
+            self.message = Some(format!("History clear failed. {error}"));
+        } else {
+            self.message = None;
+        }
+        if self.tab == Tab::Recent {
+            self.filter(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn copy_heard_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.app_state.heard_tracks.get(index) else {
+            return;
+        };
+        let label = match &track.artist {
+            Some(artist) => format!("{artist} - {}", track.title),
+            None => track.title.clone(),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
+        self.message = Some(format!("Copied \"{label}\""));
+        cx.notify();
+    }
+
     fn record_recent(&mut self, station: &Station, cx: &mut Context<Self>) {
         self.app_state.record_recent_station(station.clone());
-        let _ = self.store.save_state(&self.app_state);
+        if let Err(error) = self.store.save_state(&self.app_state) {
+            self.message = Some(format!("History save failed. {error}"));
+        }
         if self.tab == Tab::Recent {
             self.filter(cx);
         }

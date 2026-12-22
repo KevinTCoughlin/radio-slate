@@ -11,6 +11,7 @@ pub mod playlist;
 pub mod process;
 pub mod redact;
 pub mod station_entries;
+pub mod storage;
 
 pub use audio_player::{AudioPlayback, HttpAudioPlayer, PlayerExit};
 pub use import_export::{

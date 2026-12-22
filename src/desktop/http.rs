@@ -1,0 +1,159 @@
+//! Shared bounded `curl` subprocess adapter for desktop directory & artwork fetches.
+//!
+//! Owns the child process and its pipe-reader thread, enforces strict timeouts,
+//! protocol restrictions, redirect limits, and maximum response byte caps, and
+//! guarantees kill + reap on cancel or drop.
+
+use std::{
+    io::Read,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
+};
+
+use anyhow::{Result, ensure};
+use radio_slate::infrastructure::process::curl_command;
+
+#[derive(Clone, Copy)]
+pub(crate) struct FetchPolicy {
+    pub max_bytes: usize,
+    pub timeout_secs: u64,
+    pub allow_http: bool,
+    pub follow_redirects: bool,
+}
+
+impl FetchPolicy {
+    pub(crate) const JSON_HTTPS: Self = Self {
+        max_bytes: 1024 * 1024,
+        timeout_secs: 8,
+        allow_http: false,
+        follow_redirects: false,
+    };
+
+    pub(crate) const ITUNES_HTTPS: Self = Self {
+        max_bytes: 256 * 1024,
+        timeout_secs: 8,
+        allow_http: false,
+        follow_redirects: false,
+    };
+
+    pub(crate) const IMAGE: Self = Self {
+        max_bytes: 2 * 1024 * 1024,
+        timeout_secs: 8,
+        allow_http: true,
+        follow_redirects: true,
+    };
+}
+
+/// Own the `curl` process, not just the async task waiting for its output.
+pub(crate) struct BoundedFetch {
+    child: Child,
+    output: Receiver<Result<Vec<u8>>>,
+    bytes: Option<Vec<u8>>,
+}
+
+impl BoundedFetch {
+    pub(crate) fn start(url: &str, policy: FetchPolicy) -> Result<Self> {
+        let mut command = curl_command()?;
+        command.args(["--disable", "--silent", "--fail", "--globoff"]);
+        if policy.follow_redirects {
+            command.args(["--location", "--max-redirs", "5"]);
+        }
+        command.args([
+            "--proto",
+            if policy.allow_http {
+                "=https,http"
+            } else {
+                "=https"
+            },
+            "--max-time",
+        ]);
+        command.arg(policy.timeout_secs.to_string());
+        command.arg("--max-filesize");
+        command.arg(policy.max_bytes.to_string());
+        command.args([
+            "--user-agent",
+            concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
+        ]);
+        command.arg(url);
+        Self::spawn(command, policy.max_bytes)
+    }
+
+    fn spawn(mut command: Command, max_bytes: usize) -> Result<Self> {
+        let (stdout, writer) = std::io::pipe()?;
+        let output = read_bounded(stdout, max_bytes)?;
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Self {
+            child,
+            output,
+            bytes: None,
+        })
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.bytes.is_none() {
+            match self.output.try_recv() {
+                Ok(result) => self.bytes = Some(result?),
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => anyhow::bail!("fetch reader stopped"),
+            }
+        }
+        let Some(status) = self.child.try_wait()? else {
+            return Ok(None);
+        };
+        ensure!(status.success(), "HTTP fetch failed");
+        Ok(self.bytes.take())
+    }
+}
+
+impl Drop for BoundedFetch {
+    fn drop(&mut self) {
+        // Child::drop neither terminates nor reaps the process.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Blocking pipe reads stay off the UI thread, and killing curl closes its
+/// writer. Read one extra byte to detect overflow without buffering the rest.
+pub(crate) fn read_bounded(
+    stdout: impl Read + Send + 'static,
+    max_bytes: usize,
+) -> std::io::Result<Receiver<Result<Vec<u8>>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("curl-bounded-output".into())
+        .spawn(move || {
+            let result = (|| {
+                let mut bytes = Vec::new();
+                stdout
+                    .take((max_bytes + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= max_bytes, "response exceeded byte cap");
+                Ok(bytes)
+            })();
+            let _ = tx.send(result);
+        })?;
+    Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn reader_rejects_oversized_output() -> Result<()> {
+        let input = std::io::repeat(b'a').take((FetchPolicy::JSON_HTTPS.max_bytes + 1) as u64);
+        assert!(
+            read_bounded(input, FetchPolicy::JSON_HTTPS.max_bytes)?
+                .recv_timeout(std::time::Duration::from_secs(5))?
+                .is_err()
+        );
+        Ok(())
+    }
+}

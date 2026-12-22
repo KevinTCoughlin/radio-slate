@@ -1,0 +1,354 @@
+//! UniFFI bindings exposing `shoutkit-core` to Swift (iOS/iPadOS/macOS/watchOS/tvOS)
+//! and Kotlin (Android/Wear OS/Android TV).
+
+use std::sync::Mutex;
+
+use shoutkit_core::{
+    artwork::{self, AlbumArt as CoreAlbumArt, AlbumArtCache as CoreAlbumArtCache, TrackKey},
+    audio_levels::{
+        AudioLevels as CoreAudioLevels, AudioSpectrumAnalyzer as CoreSpectrumAnalyzer,
+        AutoGain as CoreAutoGain, smooth_levels as core_smooth_levels,
+    },
+    directory::{self, DirectoryStation as CoreDirectoryStation},
+    metadata::{self, AudioTrackInfo as CoreAudioTrackInfo},
+    playback::{EqualizerPreset as CoreEqualizerPreset, SleepTimerMs, band_levels},
+};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AudioTrackInfo {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+}
+
+impl From<CoreAudioTrackInfo> for AudioTrackInfo {
+    fn from(value: CoreAudioTrackInfo) -> Self {
+        Self {
+            title: value.title,
+            artist: value.artist,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AlbumArt {
+    pub artwork_url: String,
+    pub track_view_url: Option<String>,
+}
+
+impl From<CoreAlbumArt> for AlbumArt {
+    fn from(value: CoreAlbumArt) -> Self {
+        Self {
+            artwork_url: value.artwork_url,
+            track_view_url: value.track_view_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DirectoryStation {
+    pub station_uuid: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub genre: String,
+    pub favicon: Option<String>,
+    pub country_code: Option<String>,
+    pub bitrate: Option<u32>,
+}
+
+impl From<CoreDirectoryStation> for DirectoryStation {
+    fn from(value: CoreDirectoryStation) -> Self {
+        Self {
+            station_uuid: value.station_uuid,
+            name: value.name,
+            url: value.url,
+            genre: value.genre,
+            favicon: value.favicon,
+            country_code: value.country_code,
+            bitrate: value.bitrate,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EqualizerPreset {
+    Normal,
+    BassBoost,
+    Vocal,
+    Treble,
+}
+
+impl From<EqualizerPreset> for CoreEqualizerPreset {
+    fn from(value: EqualizerPreset) -> Self {
+        match value {
+            EqualizerPreset::Normal => Self::Normal,
+            EqualizerPreset::BassBoost => Self::BassBoost,
+            EqualizerPreset::Vocal => Self::Vocal,
+            EqualizerPreset::Treble => Self::Treble,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum CacheLookupResult {
+    NotCached,
+    CachedMiss,
+    CachedHit { art: AlbumArt },
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum CoreFfiError {
+    #[error("invalid JSON payload: {message}")]
+    InvalidJson { message: String },
+}
+
+#[uniffi::export]
+pub fn parse_icy_track(raw_metadata: &str) -> AudioTrackInfo {
+    metadata::parse_track(raw_metadata).into()
+}
+
+#[uniffi::export]
+pub fn is_likely_song_title(info: AudioTrackInfo, station_name: &str) -> bool {
+    let core = CoreAudioTrackInfo::new(info.title, info.artist);
+    metadata::is_likely_song_title(&core, station_name)
+}
+
+#[uniffi::export]
+pub fn itunes_storefront(country: Option<String>) -> String {
+    artwork::storefront(country.as_deref())
+}
+
+#[uniffi::export]
+pub fn itunes_search_url(artist: &str, title: &str, country: Option<String>) -> Option<String> {
+    artwork::search_url(artist, title, country.as_deref()).map(|u| u.into())
+}
+
+#[uniffi::export]
+pub fn parse_itunes_response(bytes: &[u8]) -> Result<Option<AlbumArt>, CoreFfiError> {
+    artwork::parse_response(bytes)
+        .map(|opt| opt.map(Into::into))
+        .map_err(|err| CoreFfiError::InvalidJson {
+            message: err.to_string(),
+        })
+}
+
+#[uniffi::export]
+pub fn is_web_page_artwork(mime_type: Option<String>, head: &[u8]) -> bool {
+    artwork::is_web_page(mime_type.as_deref(), head)
+}
+
+#[uniffi::export]
+pub fn radio_browser_mirrors() -> Vec<String> {
+    directory::RADIO_BROWSER_MIRRORS
+        .iter()
+        .map(|&s| s.to_owned())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn radio_browser_search_url(mirror_index: u32, name: &str, limit: u32) -> Option<String> {
+    directory::search_url(mirror_index as usize, name, limit as usize).map(|u| u.into())
+}
+
+#[uniffi::export]
+pub fn radio_browser_by_tag_url(mirror_index: u32, tag: &str, limit: u32) -> Option<String> {
+    directory::by_tag_url(mirror_index as usize, tag, limit as usize).map(|u| u.into())
+}
+
+#[uniffi::export]
+pub fn radio_browser_top_clicks_url(mirror_index: u32, limit: u32) -> Option<String> {
+    directory::top_clicks_url(mirror_index as usize, limit as usize).map(|u| u.into())
+}
+
+#[uniffi::export]
+pub fn parse_radio_browser_stations(
+    bytes: &[u8],
+    limit: u32,
+) -> Result<Vec<DirectoryStation>, CoreFfiError> {
+    directory::parse_radio_browser_stations(bytes, limit as usize)
+        .map(|list| list.into_iter().map(Into::into).collect())
+        .map_err(|err| CoreFfiError::InvalidJson {
+            message: err.to_string(),
+        })
+}
+
+#[uniffi::export]
+pub fn equalizer_band_levels(
+    preset: EqualizerPreset,
+    band_count: u32,
+    min_gain: f32,
+    max_gain: f32,
+) -> Vec<f32> {
+    band_levels(preset.into(), band_count as usize, min_gain, max_gain)
+}
+
+#[uniffi::export]
+pub fn smooth_audio_levels(prev: Vec<f32>, raw: Vec<f32>) -> Vec<f32> {
+    core_smooth_levels(&prev, &raw)
+}
+
+#[derive(uniffi::Object)]
+pub struct AlbumArtCacheHandle {
+    inner: Mutex<CoreAlbumArtCache>,
+}
+
+#[uniffi::export]
+impl AlbumArtCacheHandle {
+    #[uniffi::constructor]
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            inner: Mutex::new(CoreAlbumArtCache::new(capacity as usize)),
+        }
+    }
+
+    pub fn lookup(&self, artist: Option<String>, title: Option<String>) -> CacheLookupResult {
+        let Some(key) = TrackKey::of(artist.as_deref(), title.as_deref()) else {
+            return CacheLookupResult::NotCached;
+        };
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.get(&key) {
+            None => CacheLookupResult::NotCached,
+            Some(None) => CacheLookupResult::CachedMiss,
+            Some(Some(art)) => CacheLookupResult::CachedHit { art: art.into() },
+        }
+    }
+
+    pub fn insert(&self, artist: Option<String>, title: Option<String>, art: Option<AlbumArt>) {
+        let Some(key) = TrackKey::of(artist.as_deref(), title.as_deref()) else {
+            return;
+        };
+        let core_art = art.map(|a| CoreAlbumArt {
+            artwork_url: a.artwork_url,
+            track_view_url: a.track_view_url,
+        });
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(key, core_art);
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct SleepTimerHandle {
+    inner: Mutex<SleepTimerMs>,
+}
+
+#[uniffi::export]
+impl SleepTimerHandle {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(SleepTimerMs::new()),
+        }
+    }
+
+    pub fn arm(&self, duration_ms: u64, now_ms: u64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .arm(duration_ms, now_ms);
+    }
+
+    pub fn cancel(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancel();
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_armed()
+    }
+
+    pub fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remaining_ms(now_ms)
+    }
+
+    pub fn poll_expired(&self, now_ms: u64) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .poll_expired(now_ms)
+    }
+}
+
+impl Default for SleepTimerHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct SpectrumAnalyzerHandle {
+    analyzer: Mutex<CoreSpectrumAnalyzer>,
+    auto_gain: Mutex<CoreAutoGain>,
+}
+
+#[uniffi::export]
+impl SpectrumAnalyzerHandle {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self {
+            analyzer: Mutex::new(CoreSpectrumAnalyzer::default()),
+            auto_gain: Mutex::new(CoreAutoGain::new()),
+        }
+    }
+
+    pub fn levels_for_mono(&self, samples: Vec<f32>, sample_rate: f32) -> Option<Vec<f32>> {
+        let mut analyzer = self
+            .analyzer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        analyzer
+            .levels_for_mono(&samples, sample_rate)
+            .map(|l| l.bands)
+    }
+
+    pub fn apply_auto_gain(&self, bands: Vec<f32>, now_ms: u64) -> Vec<f32> {
+        let mut ag = self
+            .auto_gain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ag.apply(&CoreAudioLevels { bands }, now_ms).bands
+    }
+}
+
+impl Default for SpectrumAnalyzerHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_wrappers_roundtrip_core_behavior() {
+        let track = parse_icy_track("StreamTitle='Radiohead - Weird Fishes';");
+        assert_eq!(track.artist.as_deref(), Some("Radiohead"));
+        assert_eq!(track.title.as_deref(), Some("Weird Fishes"));
+        assert!(is_likely_song_title(track, "KEXP"));
+
+        let timer = SleepTimerHandle::new();
+        timer.arm(60_000, 1_000);
+        assert_eq!(timer.remaining_ms(11_000), Some(50_000));
+        assert!(timer.poll_expired(61_000));
+
+        let analyzer = SpectrumAnalyzerHandle::new();
+        let silence = analyzer.levels_for_mono(vec![0.0; 1024], 44_100.0).unwrap();
+        assert_eq!(silence.len(), 24);
+        assert!(silence.iter().all(|&v| v == 0.0));
+    }
+}

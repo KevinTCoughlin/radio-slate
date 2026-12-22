@@ -1,0 +1,34 @@
+[package]
+name = "shoutkit-core-ffi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "UniFFI Swift and Kotlin bindings for shoutkit-core"
+readme = "../../README.md"
+license = "MIT"
+repository = "https://github.com/KevinTCoughlin/radio-slate"
+publish = false
+
+[lib]
+name = "shoutkit_core_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+default = []
+cli = ["uniffi/cli"]
+
+[dependencies]
+shoutkit-core = { version = "0.1.0", path = "../shoutkit-core" }
+thiserror = "2.0"
+uniffi = "0.33.0"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"

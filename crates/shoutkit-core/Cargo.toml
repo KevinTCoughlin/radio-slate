@@ -1,0 +1,23 @@
+[package]
+name = "shoutkit-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "Platform-neutral MIT core for ShoutKit (ICY metadata, artwork lookup, directory, audio levels, playback rules)"
+readme = "../../README.md"
+license = "MIT"
+repository = "https://github.com/KevinTCoughlin/radio-slate"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+url = "2.5"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"

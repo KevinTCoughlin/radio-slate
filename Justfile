@@ -14,7 +14,16 @@ test:
     cargo test
 
 package:
-    cargo package --locked
+    cargo package -p shoutkit-core --locked
+
+bootstrap:
+    bash scripts/bootstrap.sh
+
+build-apple-core:
+    bash scripts/build-apple-xcframework.sh
+
+build-android-core:
+    bash scripts/build-android-bindings.sh
 
 verify-release:
     rm -rf target/verify-release
@@ -61,8 +70,12 @@ clean:
 verify:
     cargo fmt --all --check
     shellcheck scripts/*.sh
-    cargo clippy --locked --all-targets --all-features -- -D warnings
-    cargo test --locked --all-features
+    cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+    cargo test -p shoutkit-core --locked
+    cargo test --workspace --locked --all-features
+
+lint-ci:
+    actionlint
 
 # Run without a desktop session, an audio device or a live station.
 smoke-desktop:

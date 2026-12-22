@@ -27,8 +27,9 @@ archive="shoutkit-v${version}-macos-arm64.zip"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/ShoutKit/ShoutKit.app/Contents"
-mkdir -p "$bundle/MacOS"
+mkdir -p "$bundle/MacOS" "$bundle/Resources"
 install -m755 "$binary" "$bundle/MacOS/shoutkit"
+install -m644 assets/ShoutKit.icns "$bundle/Resources/ShoutKit.icns"
 install -m644 LICENSE assets/LICENSE-{LUCIDE,APACHE} "$stage/ShoutKit/"
 install -m644 packaging/native/macos.txt "$stage/ShoutKit/START-HERE.txt"
 cat > "$bundle/Info.plist" <<EOF
@@ -39,6 +40,7 @@ cat > "$bundle/Info.plist" <<EOF
   <key>CFBundleName</key><string>ShoutKit</string>
   <key>CFBundleDisplayName</key><string>ShoutKit</string>
   <key>CFBundleExecutable</key><string>shoutkit</string>
+  <key>CFBundleIconFile</key><string>ShoutKit</string>
   <key>CFBundleIdentifier</key><string>io.github.kevintcoughlin.shoutkit</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$core</string>
@@ -55,6 +57,7 @@ ditto -x -k "$dest/$archive" "$stage/check"
 extracted="$stage/check/ShoutKit"
 plutil -lint "$extracted/ShoutKit.app/Contents/Info.plist"
 test -x "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
+test -s "$extracted/ShoutKit.app/Contents/Resources/ShoutKit.icns"
 cmp "$binary" "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
 for notice in LICENSE LICENSE-LUCIDE LICENSE-APACHE START-HERE.txt; do
     test -s "$extracted/$notice"
