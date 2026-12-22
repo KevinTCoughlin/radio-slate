@@ -48,8 +48,12 @@ pub fn search_url(mirror_index: usize, name: &str, limit: usize) -> Option<Url> 
 
 pub fn by_tag_url(mirror_index: usize, tag: &str, limit: usize) -> Option<Url> {
     let host = RADIO_BROWSER_MIRRORS.get(mirror_index)?;
-    let mut endpoint =
-        Url::parse(&format!("https://{host}/json/stations/bytagexact/{tag}")).ok()?;
+    let tag = tag.trim();
+    if tag.is_empty() || matches!(tag, "." | "..") {
+        return None;
+    }
+    let mut endpoint = Url::parse(&format!("https://{host}/json/stations/bytagexact")).ok()?;
+    endpoint.path_segments_mut().ok()?.push(tag);
     let limit_str = limit.clamp(1, 100).to_string();
     endpoint.query_pairs_mut().extend_pairs([
         ("hidebroken", "true"),
@@ -155,6 +159,49 @@ mod tests {
         assert_eq!(u.host_str(), Some("all.api.radio-browser.info"));
         assert!(by_tag_url(1, "jazz", 25).unwrap().as_str().contains("de1."));
         assert!(top_clicks_url(3, 50).is_none());
+    }
+
+    #[test]
+    fn by_tag_url_encodes_tag_as_single_path_segment() {
+        // Slash, query, fragment, percent, and traversal characters must stay
+        // encoded inside the single path segment after `/json/stations/bytagexact/`.
+        let slash = by_tag_url(0, "rock/pop", 25).unwrap();
+        assert_eq!(slash.path(), "/json/stations/bytagexact/rock%2Fpop");
+        assert_eq!(slash.fragment(), None);
+
+        let query = by_tag_url(0, "jazz?limit=999", 25).unwrap();
+        assert_eq!(query.path(), "/json/stations/bytagexact/jazz%3Flimit=999");
+        let pairs: Vec<_> = query.query_pairs().collect();
+        assert_eq!(pairs.len(), 4);
+        assert!(pairs.iter().any(|(k, v)| k == "limit" && v == "25"));
+
+        let fragment = by_tag_url(0, "r&b#1", 25).unwrap();
+        assert_eq!(fragment.path(), "/json/stations/bytagexact/r&b%231");
+        assert_eq!(fragment.fragment(), None);
+
+        let traversal = by_tag_url(0, "../../topclick/100", 25).unwrap();
+        assert!(
+            traversal.path().starts_with("/json/stations/bytagexact/"),
+            "path escaped bytagexact: {}",
+            traversal.path()
+        );
+        assert_eq!(
+            traversal.path_segments().unwrap().count(),
+            4,
+            "traversal tag split into extra segments: {}",
+            traversal.path()
+        );
+
+        let percent = by_tag_url(0, "100% rock", 25).unwrap();
+        assert_eq!(percent.path(), "/json/stations/bytagexact/100%25%20rock");
+
+        let backslash = by_tag_url(0, r"rock\pop", 25).unwrap();
+        assert_eq!(backslash.path(), "/json/stations/bytagexact/rock%5Cpop");
+
+        assert!(by_tag_url(0, "", 25).is_none());
+        assert!(by_tag_url(0, "   ", 25).is_none());
+        assert!(by_tag_url(0, ".", 25).is_none());
+        assert!(by_tag_url(0, "..", 25).is_none());
     }
 
     #[test]
