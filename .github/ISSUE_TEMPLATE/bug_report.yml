@@ -1,0 +1,80 @@
+name: Bug Report
+description: Report a crash, playback issue, or unexpected behavior in ShoutKit
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue with ShoutKit. If you are using the desktop app, you can generate a redacted report via **Help -> Export Diagnostics…** and paste it below.
+
+  - type: input
+    id: os-version
+    attributes:
+      label: OS / macOS version
+      description: "Example: macOS 15.3 (arm64), Fedora 42 (x86_64), Windows 11 (arm64)"
+      placeholder: macOS 15.x (arm64)
+    validations:
+      required: true
+
+  - type: input
+    id: app-version
+    attributes:
+      label: ShoutKit version
+      description: Version shown in ShoutKit -> About (or `shoutkit --version`).
+      placeholder: 0.2.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: acquisition-channel
+    attributes:
+      label: Acquisition channel
+      description: How did you install or build ShoutKit?
+      options:
+        - Release ZIP
+        - Nightly
+        - Local install-macos.sh
+        - Cargo / Source
+    validations:
+      required: true
+
+  - type: dropdown
+    id: audio-backend
+    attributes:
+      label: Audio backend
+      description: Which audio backend is ShoutKit using (visible in Diagnostics)?
+      options:
+        - mpv
+        - ffplay
+        - None
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction-steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe how to trigger the problem, step by step.
+      placeholder: |
+        1. Launch ShoutKit
+        2. Play station '...'
+        3. Observe '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: false
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report / log excerpt
+      description: Run **Help -> Export Diagnostics…** (credentials and URL query tokens are redacted automatically) and paste the relevant output below.
+      render: text
+    validations:
+      required: false

@@ -59,35 +59,57 @@ fn main() -> anyhow::Result<()> {
     let has_fonts = Rc::new(Cell::new(false));
     let reached_playing = exercised.clone();
     let fonts_loaded = has_fonts.clone();
-    app::run(path, vec![], vec![station], move |desktop, window, cx| {
-        fonts_loaded.set(!cx.text_system().all_font_names().is_empty());
-        let desktop = desktop.downgrade();
-        window.on_next_frame(move |window, cx| {
-            let handle = window.window_handle();
-            if desktop.update(cx, |this, cx| this.tune(0, cx)).is_err() {
-                return;
-            }
-            cx.spawn(async move |cx| {
-                let deadline = Instant::now() + Duration::from_secs(8);
-                while Instant::now() < deadline {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-                    if desktop
-                        .update(cx, |this, _| this.playing())
-                        .unwrap_or(false)
-                    {
-                        reached_playing.set(true);
-                        break;
-                    }
+    app::run_with_close_policy(
+        path,
+        vec![],
+        vec![station],
+        true,
+        move |desktop, window, cx| {
+            fonts_loaded.set(!cx.text_system().all_font_names().is_empty());
+            let desktop = desktop.downgrade();
+            window.on_next_frame(move |window, cx| {
+                let handle = window.window_handle();
+                if desktop
+                    .update(cx, |this, cx| {
+                        this.open_settings(
+                            crate::app::settings::SettingsView::Appearance,
+                            window,
+                            cx,
+                        );
+                        this.open_settings(
+                            crate::app::settings::SettingsView::Diagnostics,
+                            window,
+                            cx,
+                        );
+                        this.open_settings(crate::app::settings::SettingsView::About, window, cx);
+                        this.tune(0, cx);
+                    })
+                    .is_err()
+                {
+                    return;
                 }
-                // Exercise the real app's window-drop and quit flow. Do not
-                // stop playback explicitly here; the owning desktop must.
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            })
-            .detach();
-        });
-    });
+                cx.spawn(async move |cx| {
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    while Instant::now() < deadline {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                        if desktop
+                            .update(cx, |this, _| this.playing())
+                            .unwrap_or(false)
+                        {
+                            reached_playing.set(true);
+                            break;
+                        }
+                    }
+                    // Exercise the real app's window-drop and quit flow. Do not
+                    // stop playback explicitly here; the owning desktop must.
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                })
+                .detach();
+            });
+        },
+    );
     ensure!(
         has_fonts.get(),
         "the native text system reported no fonts (missing font-kit feature?)"
