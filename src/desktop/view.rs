@@ -1,4 +1,4 @@
-use super::{Desktop, RecentView, Tab, directory};
+use super::{Desktop, RecentView, Tab, directory, settings::SettingsView};
 use gpui::Focusable;
 use gpui::{
     AnimationExt, Context, Div, ElementId, FontWeight, KeyDownEvent, ObjectFit, Role,
@@ -8,26 +8,54 @@ use gpui_component::{Sizable, input::Input};
 use gpui_kit_assets::{IconName as Icon, icon_assets};
 use radio_slate::domain::PlaybackState;
 
-icon_assets!(pub Icons, [Radio, SkipBack, SkipForward, Play, Square, Bookmark, BookmarkCheck, Search, Close, AudioLines, WindowMinimize, WindowRestore, WindowMaximize, WindowClose]);
+icon_assets!(
+    pub Icons,
+    [
+        Radio,
+        SkipBack,
+        SkipForward,
+        Play,
+        Square,
+        Bookmark,
+        BookmarkCheck,
+        Search,
+        Close,
+        AudioLines,
+        Settings,
+        ArrowLeft,
+        ChevronRight,
+        ExternalLink,
+        FileText,
+        Globe,
+        Heart,
+        Bug,
+        Code,
+        WindowMinimize,
+        WindowRestore,
+        WindowMaximize,
+        WindowClose
+    ]
+);
 
-const TEXT: u32 = 0xf2f6f6;
-const MUTED: u32 = 0xa1afb8;
-const MINT: u32 = 0x87efd1;
-const BACK: u32 = 0x10151b;
-const PANEL: u32 = 0x172129;
-const HOVER: u32 = 0x26323d;
+pub(super) const TEXT: u32 = 0xf2f6f6;
+pub(super) const MUTED: u32 = 0xa1afb8;
+pub(super) const MINT: u32 = 0x87efd1;
+pub(super) const BACK: u32 = 0x10151b;
+pub(super) const PANEL: u32 = 0x172129;
+pub(super) const HOVER: u32 = 0x26323d;
+pub(super) const ACTIVE_BG: u32 = 0x1d3537;
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().items_center()
 }
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col()
 }
-fn icon(name: Icon, size: f32) -> impl IntoElement {
+pub(super) fn icon(name: Icon, size: f32) -> impl IntoElement {
     gpui_component::Icon::new(name).with_size(px(size))
 }
 
-fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
     row()
         .id(id)
         .role(Role::Button)
@@ -49,15 +77,21 @@ impl Desktop {
         };
         if shortcut {
             match key {
-                "q" | "w" => {
+                "w" => {
                     self.shutdown();
                     window.remove_window();
                 }
-                "f" => self.input.update(cx, |input, cx| input.focus(window, cx)),
+                "f" if self.tab != Tab::Settings => {
+                    self.input.update(cx, |input, cx| input.focus(window, cx));
+                }
                 _ => {}
             }
         } else if key == "escape" {
-            self.focus.focus(window, cx);
+            if self.tab == Tab::Settings && self.settings_view == SettingsView::Licenses {
+                self.open_settings(SettingsView::Main, window, cx);
+            } else {
+                self.focus.focus(window, cx);
+            }
         } else if !event.is_held && !self.input.focus_handle(cx).is_focused(window) {
             match key {
                 "space" => self.toggle(cx),
@@ -286,20 +320,38 @@ impl Desktop {
             Tab::Discover => 9.,
             Tab::Recent => 105.,
             Tab::Library => 201.,
+            Tab::Settings => 201.,
         };
+        let in_settings = self.tab == Tab::Settings;
         column()
             .gap_1()
             .child(
                 row()
-                    .child(tab(Tab::Discover, "Discover"))
-                    .child(tab(Tab::Recent, "Recent"))
-                    .child(tab(Tab::Library, "Library")),
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        row()
+                            .child(tab(Tab::Discover, "Discover"))
+                            .child(tab(Tab::Recent, "Recent"))
+                            .child(tab(Tab::Library, "Library")),
+                    )
+                    .child(
+                        button("Settings", "Settings")
+                            .size(px(36.))
+                            .when(in_settings, |b| b.bg(rgb(ACTIVE_BG)))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .text_color(rgb(if in_settings { MINT } else { MUTED }))
+                            .child(icon(Icon::Settings, 18.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(SettingsView::Main, window, cx);
+                            })),
+                    ),
             )
             .child(
                 div()
                     .h(px(3.))
                     .w(px(78.))
-                    .bg(rgb(MINT))
+                    .when(!in_settings, |m| m.bg(rgb(MINT)))
                     .rounded_full()
                     .with_spring(
                         "tab-marker",
@@ -570,6 +622,25 @@ impl Desktop {
     }
 
     fn browser(&self, cx: &Context<Self>) -> Div {
+        if self.tab == Tab::Settings {
+            return column()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .p_6()
+                .gap_3()
+                .child(self.tabs(cx))
+                .when_some(self.message.clone(), |s, message| {
+                    s.child(
+                        div()
+                            .px_2()
+                            .text_sm()
+                            .text_color(rgb(0xffba90))
+                            .child(message),
+                    )
+                })
+                .child(self.settings_panel(cx));
+        }
         let discover = self.tab == Tab::Discover;
         let showing_tracks = self.tab == Tab::Recent && self.recent_view == RecentView::Tracks;
         let caption = match self.tab {
@@ -578,6 +649,7 @@ impl Desktop {
             Tab::Recent => "Recently played",
             Tab::Discover if self.showing_results => self.active_genre.unwrap_or("Search results"),
             Tab::Discover => "Featured & popular",
+            Tab::Settings => "Settings",
         };
         let count = if showing_tracks {
             self.app_state.heard_tracks.len()

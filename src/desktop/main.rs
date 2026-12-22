@@ -4,6 +4,7 @@ mod artwork;
 mod directory;
 mod http;
 mod player;
+mod settings;
 mod view;
 
 use std::{
@@ -14,8 +15,9 @@ use std::{
 
 use anyhow::Result;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, ScrollStrategy,
-    Task, UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Global, Image, ImageFormat,
+    KeyBinding, ScrollHandle, ScrollStrategy, Task, UniformListScrollHandle, WeakEntity, Window,
+    WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -28,7 +30,10 @@ use radio_slate::{
         playback::{EqualizerPreset, SleepTimer},
     },
     domain::{PlaybackState, Station, StationRepository},
-    infrastructure::{HttpAudioPlayer, JsonStationRepository},
+    infrastructure::{
+        HttpAudioPlayer, JsonStationRepository,
+        import_export::{export_to_json, export_to_m3u},
+    },
 };
 #[cfg(target_os = "linux")]
 use radio_slate::{
@@ -37,12 +42,42 @@ use radio_slate::{
 };
 
 use player::Player;
+use settings::{
+    BUNDLED_LICENSES, ISSUES_URL, RADIO_BROWSER_URL, REPOSITORY_URL, SPONSORS_URL, SettingsView,
+    app_menus,
+};
+
+actions!(
+    shoutkit,
+    [
+        OpenSettings,
+        OpenAbout,
+        OpenLicenses,
+        TogglePlayback,
+        PreviousStation,
+        NextStation,
+        ShowDiscover,
+        ShowRecent,
+        ShowLibrary,
+        OpenSourceCode,
+        ReportIssue,
+        OpenRadioBrowser,
+        SupportShoutKit,
+        QuitApp,
+    ]
+);
+
+#[derive(Clone)]
+struct DesktopWindow(WeakEntity<Desktop>);
+
+impl Global for DesktopWindow {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Discover,
     Recent,
     Library,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,6 +131,10 @@ pub(crate) struct Desktop {
     popular_mirror: usize,
     active_genre: Option<&'static str>,
     recent_view: RecentView,
+    settings_view: SettingsView,
+    selected_license: usize,
+    settings_scroll: ScrollHandle,
+    license_scroll: ScrollHandle,
     showing_results: bool,
     message: Option<String>,
     default_artwork: Arc<Image>,
@@ -236,6 +275,10 @@ impl Desktop {
             popular_mirror: 0,
             active_genre: None,
             recent_view: RecentView::Stations,
+            settings_view: SettingsView::Main,
+            selected_license: 0,
+            settings_scroll: ScrollHandle::new(),
+            license_scroll: ScrollHandle::new(),
             showing_results: false,
             message: None,
             default_artwork: Arc::new(Image::from_bytes(
@@ -327,12 +370,16 @@ impl Desktop {
             60 => 90,
             _ => 0,
         };
-        self.sleep_minutes = next;
-        if next == 0 {
+        self.set_sleep_timer_minutes(next, cx);
+    }
+
+    pub(crate) fn set_sleep_timer_minutes(&mut self, minutes: u64, cx: &mut Context<Self>) {
+        self.sleep_minutes = minutes;
+        if minutes == 0 {
             self.sleep_timer.cancel();
             self.sleep_remaining_secs = None;
         } else {
-            let duration = Duration::from_secs(next * 60);
+            let duration = Duration::from_secs(minutes * 60);
             self.sleep_timer.arm(duration, Instant::now());
             self.sleep_remaining_secs = Some(duration.as_secs());
         }
@@ -340,12 +387,30 @@ impl Desktop {
     }
 
     fn cycle_equalizer(&mut self, cx: &mut Context<Self>) {
-        let next: EqualizerPreset = self.config.equalizer_preset.next();
-        self.config.equalizer_preset = next;
+        let next = self.config.equalizer_preset.next();
+        self.set_equalizer_preset(next, cx);
+    }
+
+    pub(crate) fn set_equalizer_preset(&mut self, preset: EqualizerPreset, cx: &mut Context<Self>) {
+        self.config.equalizer_preset = preset;
         if let Err(error) = self.store.save_config(&self.config) {
             self.message = Some(format!("Settings save failed. {error}"));
         }
-        self.player.set_equalizer(next);
+        self.player.set_equalizer(preset);
+        if self.player.active() {
+            let station = self.player.current.clone();
+            self.message = self.player.play(station).err().map(|e| e.to_string());
+        }
+        self.sync(cx);
+    }
+
+    pub(crate) fn set_volume_percent(&mut self, volume: u8, cx: &mut Context<Self>) {
+        let clamped = volume.min(100);
+        self.config.volume_percent = clamped;
+        if let Err(error) = self.store.save_config(&self.config) {
+            self.message = Some(format!("Settings save failed. {error}"));
+        }
+        self.player.set_volume_percent(clamped);
         if self.player.active() {
             let station = self.player.current.clone();
             self.message = self.player.play(station).err().map(|e| e.to_string());
@@ -383,6 +448,85 @@ impl Desktop {
         } else {
             cx.notify();
         }
+    }
+
+    pub(crate) fn clear_all_history(&mut self, cx: &mut Context<Self>) {
+        self.app_state.recent_stations.clear();
+        self.app_state.heard_tracks.clear();
+        if let Err(error) = self.store.save_state(&self.app_state) {
+            self.message = Some(format!("History clear failed. {error}"));
+        } else {
+            self.message = Some("Cleared recent stations and heard tracks.".to_owned());
+        }
+        if self.tab == Tab::Recent {
+            self.filter(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_settings(
+        &mut self,
+        view: SettingsView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab = Tab::Settings;
+        self.settings_view = view;
+        self.message = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn select_license(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < BUNDLED_LICENSES.len() {
+            self.selected_license = index;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_selected_license(&mut self, cx: &mut Context<Self>) {
+        let license = BUNDLED_LICENSES
+            .get(self.selected_license)
+            .unwrap_or(&BUNDLED_LICENSES[0]);
+        cx.write_to_clipboard(ClipboardItem::new_string(license.text.to_owned()));
+        self.message = Some(format!(
+            "Copied {} ({}) license.",
+            license.name, license.spdx
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn copy_library_m3u(&mut self, cx: &mut Context<Self>) {
+        let playlist = export_to_m3u(&self.library);
+        cx.write_to_clipboard(ClipboardItem::new_string(playlist));
+        self.message = Some(format!("Copied {} stations as M3U.", self.library.len()));
+        cx.notify();
+    }
+
+    pub(crate) fn copy_library_json(&mut self, cx: &mut Context<Self>) {
+        match export_to_json(&self.library) {
+            Ok(json) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(json));
+                self.message = Some(format!("Copied {} stations as JSON.", self.library.len()));
+            }
+            Err(error) => {
+                self.message = Some(format!("Export failed. {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn copy_data_folder(&mut self, cx: &mut Context<Self>) {
+        let target = self
+            .store
+            .config_dir()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.path.clone());
+        let label = target.display().to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
+        self.message = Some(format!("Copied path: {label}"));
+        cx.notify();
     }
 
     fn copy_heard_track(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -502,6 +646,10 @@ impl Desktop {
     }
 
     fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab == Tab::Settings {
+            self.open_settings(SettingsView::Main, window, cx);
+            return;
+        }
         self.tab = tab;
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -521,6 +669,7 @@ impl Desktop {
             Tab::Discover => &self.featured,
             Tab::Recent => &self.app_state.recent_stations,
             Tab::Library => &self.library,
+            Tab::Settings => return,
         };
         self.rows = source
             .iter()
@@ -752,6 +901,90 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn register_menu_actions(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-q", QuitApp, None),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-q", QuitApp, None),
+    ]);
+
+    let update_active = |cx: &mut App, f: fn(&mut Desktop, &mut Window, &mut Context<Desktop>)| {
+        let Some(entity) = cx
+            .try_global::<DesktopWindow>()
+            .and_then(|global| global.0.upgrade())
+        else {
+            return;
+        };
+        if let Some(window) = cx.windows().first().copied() {
+            let _ = window.update(cx, |_, window, cx| {
+                entity.update(cx, |desktop, cx| f(desktop, window, cx));
+            });
+        }
+    };
+
+    cx.on_action(move |_: &OpenSettings, cx| {
+        cx.activate(true);
+        update_active(cx, |desktop, window, cx| {
+            desktop.open_settings(SettingsView::Main, window, cx);
+        });
+    });
+    cx.on_action(move |_: &OpenAbout, cx| {
+        cx.activate(true);
+        update_active(cx, |desktop, window, cx| {
+            desktop.open_settings(SettingsView::Main, window, cx);
+            desktop.settings_scroll.scroll_to_bottom();
+        });
+    });
+    cx.on_action(move |_: &OpenLicenses, cx| {
+        cx.activate(true);
+        update_active(cx, |desktop, window, cx| {
+            desktop.open_settings(SettingsView::Licenses, window, cx);
+        });
+    });
+    cx.on_action(move |_: &ShowDiscover, cx| {
+        update_active(cx, |desktop, window, cx| {
+            desktop.switch(Tab::Discover, window, cx);
+        });
+    });
+    cx.on_action(move |_: &ShowRecent, cx| {
+        update_active(cx, |desktop, window, cx| {
+            desktop.switch(Tab::Recent, window, cx);
+        });
+    });
+    cx.on_action(move |_: &ShowLibrary, cx| {
+        update_active(cx, |desktop, window, cx| {
+            desktop.switch(Tab::Library, window, cx);
+        });
+    });
+    cx.on_action(move |_: &TogglePlayback, cx| {
+        update_active(cx, |desktop, _, cx| desktop.toggle(cx));
+    });
+    cx.on_action(move |_: &PreviousStation, cx| {
+        update_active(cx, |desktop, _, cx| desktop.step(false, cx));
+    });
+    cx.on_action(move |_: &NextStation, cx| {
+        update_active(cx, |desktop, _, cx| desktop.step(true, cx));
+    });
+    cx.on_action(|_: &OpenSourceCode, cx| cx.open_url(REPOSITORY_URL));
+    cx.on_action(|_: &ReportIssue, cx| cx.open_url(ISSUES_URL));
+    cx.on_action(|_: &OpenRadioBrowser, cx| cx.open_url(RADIO_BROWSER_URL));
+    cx.on_action(|_: &SupportShoutKit, cx| cx.open_url(SPONSORS_URL));
+    cx.on_action(|_: &QuitApp, cx| {
+        if let Some(entity) = cx
+            .try_global::<DesktopWindow>()
+            .and_then(|global| global.0.upgrade())
+        {
+            entity.update(cx, |desktop, _| desktop.shutdown());
+        }
+        cx.quit();
+    });
+}
+
 pub(crate) fn run(
     path: PathBuf,
     library: Vec<Station>,
@@ -763,6 +996,8 @@ pub(crate) fn run(
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            register_menu_actions(cx);
+            cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(960.), px(666.)), cx);
             #[cfg(target_os = "linux")]
@@ -779,6 +1014,7 @@ pub(crate) fn run(
                 move |window, cx| {
                     window.set_window_title("ShoutKit");
                     let desktop = cx.new(|cx| Desktop::new(path, library, featured, window, cx));
+                    cx.set_global(DesktopWindow(desktop.downgrade()));
                     let closing = desktop.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         let _ = closing.update(cx, |this, _| this.shutdown());

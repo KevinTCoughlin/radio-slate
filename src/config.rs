@@ -147,6 +147,10 @@ impl FileStore {
         }
     }
 
+    pub fn config_dir(&self) -> Option<&Path> {
+        self.config_path.parent()
+    }
+
     #[cfg(test)]
     fn with_paths(config_path: PathBuf, state_path: PathBuf) -> Self {
         let popular_cache_path = state_path.with_file_name("popular-cache.json");

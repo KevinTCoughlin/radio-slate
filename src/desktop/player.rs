@@ -45,6 +45,12 @@ impl<P: AudioPlayback + Default> Player<P> {
         self.service.set_equalizer_preset(preset);
     }
 
+    pub fn set_volume_percent(&mut self, volume_percent: u8) {
+        let clamped = volume_percent.min(100);
+        self.volume_percent = clamped;
+        self.service.set_volume_percent(clamped);
+    }
+
     pub fn state(&self) -> PlaybackState {
         self.service.presentation_state()
     }
