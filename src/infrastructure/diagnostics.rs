@@ -187,26 +187,39 @@ fn sanitize_line(line: &str) -> String {
         .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
         && line.is_char_boundary(idx + needle.len())
     {
-        let prefix = &line[..idx + needle.len()];
+        let prefix = sanitize_tokens(&line[..idx + needle.len()]);
         return format!("{prefix} [redacted]");
     }
 
-    let mut out = String::with_capacity(line.len());
-    let mut first = true;
-    for token in line.split(' ') {
-        if !first {
-            out.push(' ');
+    sanitize_tokens(line)
+}
+
+fn sanitize_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut token_start = 0;
+    for (idx, ch) in text.char_indices() {
+        if matches!(ch, ' ' | '\t') {
+            if token_start < idx {
+                out.push_str(&sanitize_token(&text[token_start..idx]));
+            }
+            out.push(ch);
+            token_start = idx + ch.len_utf8();
         }
-        first = false;
-        out.push_str(&sanitize_token(token));
+    }
+    if token_start < text.len() {
+        out.push_str(&sanitize_token(&text[token_start..]));
     }
     out
 }
 
 fn sanitize_token(token: &str) -> String {
-    if let Some(scheme_idx) = find_url_start(token) {
-        let prefix = &token[..scheme_idx];
-        let rest = &token[scheme_idx..];
+    let mut remaining = token;
+    let mut out = String::with_capacity(token.len());
+    let mut saw_url = false;
+    while let Some(scheme_idx) = find_url_start(remaining) {
+        saw_url = true;
+        let prefix = &remaining[..scheme_idx];
+        let rest = &remaining[scheme_idx..];
         let end = rest
             .find([
                 '"', '\'', '<', '>', '(', ')', '[', ']', '\u{201c}', '\u{201d}', '\u{2018}',
@@ -216,10 +229,14 @@ fn sanitize_token(token: &str) -> String {
         let (raw_url, suffix) = rest.split_at(end);
         let trimmed_url = raw_url.trim_end_matches(['.', ',']);
         let trailing_punct = &raw_url[trimmed_url.len()..];
-        return format!(
-            "{prefix}{}{trailing_punct}{suffix}",
-            redact_url(trimmed_url)
-        );
+        out.push_str(prefix);
+        out.push_str(&redact_url(trimmed_url));
+        out.push_str(trailing_punct);
+        remaining = suffix;
+    }
+    if saw_url {
+        out.push_str(remaining);
+        return out;
     }
 
     if let Some((creds, host)) = token.rsplit_once('@')
@@ -234,18 +251,22 @@ fn sanitize_token(token: &str) -> String {
 }
 
 fn find_url_start(token: &str) -> Option<usize> {
-    let marker_idx = token.find("://")?;
-    let before = &token[..marker_idx];
-    let scheme_start = before
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-        .map_or(0, |(idx, c)| idx + c.len_utf8());
-    let scheme = &before[scheme_start..];
-    let mut chars = scheme.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    valid.then_some(scheme_start)
+    for (marker_idx, _) in token.match_indices("://") {
+        let before = &token[..marker_idx];
+        let scheme_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |(idx, c)| idx + c.len_utf8());
+        let scheme = &before[scheme_start..];
+        let mut chars = scheme.chars();
+        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        if valid {
+            return Some(scheme_start);
+        }
+    }
+    None
 }
 
 /// Reveal `path` in the native file manager (Finder on macOS, Explorer on
@@ -385,6 +406,46 @@ mod tests {
         assert!(sanitized.contains("“https://utf8.example/live”"));
         assert!(sanitized.contains("Authorization: [redacted]"));
         assert!(sanitized.contains("[redacted]@stream.example"));
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_urls_before_authorization_and_multiple_urls_per_token() {
+        let with_auth =
+            "GET https://alice:secret@radio.example/live?token=abc Authorization: Bearer topsecret";
+        let sanitized_auth = sanitize_diagnostic_text(with_auth);
+        assert!(!sanitized_auth.contains("alice:secret"), "{sanitized_auth}");
+        assert!(!sanitized_auth.contains("token=abc"), "{sanitized_auth}");
+        assert!(!sanitized_auth.contains("topsecret"), "{sanitized_auth}");
+        assert_eq!(
+            sanitized_auth,
+            "GET https://radio.example/live Authorization: [redacted]"
+        );
+
+        let json_urls = r#"{"primary":"https://u1:pw1@a.example/live?k=1","backup":"https://u2:pw2@b.example/live?k=2"}"#;
+        let sanitized_json = sanitize_diagnostic_text(json_urls);
+        for secret in ["u1:pw1", "k=1", "u2:pw2", "k=2"] {
+            assert!(!sanitized_json.contains(secret), "{sanitized_json}");
+        }
+        assert_eq!(
+            sanitized_json,
+            r#"{"primary":"https://a.example/live","backup":"https://b.example/live"}"#
+        );
+
+        let after_invalid_scheme = r#"123://ignored"https://u3:pw3@c.example/live?sig=xyz""#;
+        let sanitized_scheme = sanitize_diagnostic_text(after_invalid_scheme);
+        assert!(!sanitized_scheme.contains("u3:pw3"), "{sanitized_scheme}");
+        assert!(!sanitized_scheme.contains("sig=xyz"), "{sanitized_scheme}");
+        assert_eq!(sanitized_scheme, r#"123://ignored"https://c.example/live""#);
+
+        let tabbed = "WARN\thttps://u4:pw4@d.example/live?t=9\tuser:pw5@e.example";
+        let sanitized_tabbed = sanitize_diagnostic_text(tabbed);
+        assert!(!sanitized_tabbed.contains("u4:pw4"), "{sanitized_tabbed}");
+        assert!(!sanitized_tabbed.contains("t=9"), "{sanitized_tabbed}");
+        assert!(!sanitized_tabbed.contains("user:pw5"), "{sanitized_tabbed}");
+        assert_eq!(
+            sanitized_tabbed,
+            "WARN\thttps://d.example/live\t[redacted]@e.example"
+        );
     }
 
     #[test]
