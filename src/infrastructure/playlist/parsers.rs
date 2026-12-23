@@ -380,9 +380,8 @@ fn has_pls_key_line(bytes: &[u8], start: usize) -> bool {
     false
 }
 
-/// Just past the `>` of the next `<location>` open tag at or after `start`:
-/// what `<location(?:\s[^>]{0,200})?>` matches, without rescanning from every
-/// `<location `.
+/// Just past the `>` of the next non-self-closing `<location>` open tag at or
+/// after `start`, without rescanning from every `<location `.
 fn next_location_open(bytes: &[u8], start: usize, tag_end: &mut NextByte) -> Option<usize> {
     let mut search = start;
     while let Some(open) = index_of(bytes, b"<location", search, bytes.len()) {
@@ -393,9 +392,14 @@ fn next_location_open(bytes: &[u8], start: usize, tag_end: &mut NextByte) -> Opt
             return Some(end + 1);
         }
         if is_space(bytes[after]) && end - (after + 1) <= MAX_LOCATION_ATTRIBUTES {
-            return Some(end + 1);
+            if bytes[end - 1] != b'/' {
+                return Some(end + 1);
+            }
+            // An empty element has no text or closing tag to scan for.
+            search = end + 1;
+        } else {
+            search = after;
         }
-        search = after;
     }
     None
 }

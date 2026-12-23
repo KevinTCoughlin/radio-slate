@@ -242,6 +242,25 @@ fn decodes_only_predefined_and_numeric_entities() {
 }
 
 #[test]
+fn skips_self_closing_xspf_locations_before_a_playable_track() {
+    for empty in [
+        "<location/>",
+        "<location />",
+        "<location xml:base=\"feeds/\"/>",
+    ] {
+        let playlist = format!(
+            "<playlist><trackList><track>{empty}</track>\
+             <track><location>https://radio.example/live</location></track></trackList></playlist>"
+        );
+        assert_eq!(
+            parse_xspf(&playlist),
+            ["https://radio.example/live"],
+            "{empty}"
+        );
+    }
+}
+
+#[test]
 fn stops_at_an_unclosed_location() {
     assert_eq!(
         parse_xspf("<trackList><location>http://a.example/1</location><location>x"),
