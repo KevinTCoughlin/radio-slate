@@ -246,6 +246,11 @@ mod tests {
             "javascript:alert(1)",
             "ftp://example.test/100x100bb.jpg",
             "https://user:pass@example.test/100x100bb.jpg",
+            "https://@example.test/100x100bb.jpg",
+            "https:///no-host/100x100bb.jpg",
+            "https:example.test/100x100bb.jpg",
+            r"https://example.test\@evil.test/100x100bb.jpg",
+            "https://example.test/100x100bb with spaces.jpg",
             "--output=/tmp/pwned",
             "https://example.test/100x100bb.jpg\nEvil: 1",
         ] {

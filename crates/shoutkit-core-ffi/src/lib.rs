@@ -390,5 +390,13 @@ mod tests {
         assert!(bad.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
         let next = analyzer.apply_auto_gain(vec![0.15], 100);
         assert!((next[0] - 0.5).abs() < 1e-5);
+
+        let smoothed = smooth_audio_levels(vec![f32::NAN, 0.5], vec![0.5, f32::INFINITY]);
+        assert!(
+            smoothed
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+            "FFI smooth_audio_levels must stay finite in 0..=1: {smoothed:?}"
+        );
     }
 }

@@ -215,34 +215,77 @@ fn sanitize_tokens(text: &str) -> String {
 fn sanitize_token(token: &str) -> String {
     let mut remaining = token;
     let mut out = String::with_capacity(token.len());
-    let mut saw_url = false;
     while let Some(scheme_idx) = find_url_start(remaining) {
-        saw_url = true;
         let prefix = &remaining[..scheme_idx];
         let rest = &remaining[scheme_idx..];
         let end = find_url_end(rest);
         let (raw_url, suffix) = rest.split_at(end);
         let trimmed_url = raw_url.trim_end_matches(['.', ',']);
         let trailing_punct = &raw_url[trimmed_url.len()..];
-        out.push_str(prefix);
+        out.push_str(&redact_bare_credentials(prefix));
         out.push_str(&redact_url(trimmed_url));
         out.push_str(trailing_punct);
         remaining = suffix;
     }
-    if saw_url {
-        out.push_str(remaining);
-        return out;
-    }
+    out.push_str(&redact_bare_credentials(remaining));
+    out
+}
 
-    if let Some((creds, host)) = token.rsplit_once('@')
-        && creds.contains(':')
+fn is_bare_credential_delimiter(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\''
+            | ','
+            | ';'
+            | '('
+            | ')'
+            | '{'
+            | '}'
+            | '<'
+            | '>'
+            | '/'
+            | '\\'
+            | '\u{201c}'
+            | '\u{201d}'
+            | '\u{2018}'
+            | '\u{2019}'
+    )
+}
+
+fn redact_bare_credentials(segment: &str) -> String {
+    if !segment.contains('@') {
+        return segment.to_owned();
+    }
+    let mut out = String::with_capacity(segment.len());
+    let mut chunk_start = 0;
+    for (idx, ch) in segment.char_indices() {
+        if is_bare_credential_delimiter(ch) {
+            if chunk_start < idx {
+                redact_bare_credential_chunk(&segment[chunk_start..idx], &mut out);
+            }
+            out.push(ch);
+            chunk_start = idx + ch.len_utf8();
+        }
+    }
+    if chunk_start < segment.len() {
+        redact_bare_credential_chunk(&segment[chunk_start..], &mut out);
+    }
+    out
+}
+
+fn redact_bare_credential_chunk(chunk: &str, out: &mut String) {
+    if let Some((before_at, host)) = chunk.rsplit_once('@')
         && !host.is_empty()
-        && !creds.contains('/')
+        && let Some(colon_idx) = before_at.find(':')
     {
-        return format!("[redacted]@{host}");
+        let user_part = &before_at[..colon_idx];
+        let prefix_end = user_part.rfind(['=', '[']).map_or(0, |idx| idx + 1);
+        out.push_str(&before_at[..prefix_end]);
+        out.push_str("[redacted]@");
+        out.push_str(host);
+        return;
     }
-
-    token.to_owned()
+    out.push_str(chunk);
 }
 
 fn find_url_end(rest: &str) -> usize {
@@ -509,6 +552,37 @@ mod tests {
             sanitized_markdown,
             "[https://a.example/live](https://b.example/live)"
         );
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_bare_credentials_in_mixed_tokens() {
+        let json_mixed =
+            r#"{"url":"https://a.example/live","proxy":"alice:supersecret@proxy.example:8080"}"#;
+        let sanitized_json = sanitize_diagnostic_text(json_mixed);
+        assert!(
+            !sanitized_json.contains("alice:supersecret"),
+            "{sanitized_json}"
+        );
+        assert!(sanitized_json.contains("https://a.example/live"));
+        assert!(sanitized_json.contains("[redacted]@proxy.example:8080"));
+
+        let path_and_creds = "path=/var/log/app,proxy=bob:topsecret@relay.example:3128";
+        let sanitized_path = sanitize_diagnostic_text(path_and_creds);
+        assert!(
+            !sanitized_path.contains("bob:topsecret"),
+            "{sanitized_path}"
+        );
+        assert!(sanitized_path.contains("path=/var/log/app,proxy=[redacted]@relay.example:3128"));
+
+        let multi_creds =
+            r#"{"a":"u1:pw1@h1.example","b":"u2:pw=2@[::1]:8080","email":"alice@example.com"}"#;
+        let sanitized_multi = sanitize_diagnostic_text(multi_creds);
+        for secret in ["u1:pw1", "u2:pw=2"] {
+            assert!(!sanitized_multi.contains(secret), "{sanitized_multi}");
+        }
+        assert!(sanitized_multi.contains("[redacted]@h1.example"));
+        assert!(sanitized_multi.contains("[redacted]@[::1]:8080"));
+        assert!(sanitized_multi.contains("\"email\":\"alice@example.com\""));
     }
 
     #[test]
