@@ -109,7 +109,9 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
 }
 
 fn contains_soup_marker(text: &str) -> bool {
-    text.contains("=\"") || text.contains("='")
+    text.split('=')
+        .skip(1)
+        .any(|value| value.trim_start().starts_with(['"', '\'']))
 }
 
 /// Tokenize a wire-format metadata block into lowercased-key fields.
@@ -291,6 +293,10 @@ mod tests {
         );
         assert_eq!(
             parse_track(r#"bad-key="value" - Song"#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"bad-key = "value" - Song"#),
             AudioTrackInfo::default()
         );
     }
