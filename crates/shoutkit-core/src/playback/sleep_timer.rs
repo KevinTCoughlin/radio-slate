@@ -75,9 +75,14 @@ impl SleepTimer {
         Self::default()
     }
 
-    /// Arm the timer to expire `duration` after `now`. A zero duration cancels.
+    /// Arm the timer to expire `duration` after `now`.
+    /// A zero duration or an unrepresentable deadline disarms the timer.
     pub fn arm(&mut self, duration: Duration, now: Instant) {
-        self.deadline = (!duration.is_zero()).then(|| now + duration);
+        self.deadline = if duration.is_zero() {
+            None
+        } else {
+            now.checked_add(duration)
+        };
     }
 
     pub fn cancel(&mut self) {
@@ -129,6 +134,19 @@ mod tests {
         assert!(timer.poll_expired(start + Duration::from_secs(900)));
         assert!(!timer.is_armed());
         assert!(!timer.poll_expired(start + Duration::from_secs(901)));
+    }
+
+    #[test]
+    fn unrepresentable_deadline_disarms_the_timer() {
+        let start = Instant::now();
+        let mut timer = SleepTimer::new();
+        let original_duration = Duration::from_secs(60);
+        timer.arm(original_duration, start);
+        assert!(timer.is_armed());
+
+        timer.arm(Duration::MAX, start);
+        assert_eq!(timer.remaining(start), None);
+        assert!(!timer.poll_expired(start + original_duration));
     }
 
     #[test]
