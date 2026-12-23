@@ -447,7 +447,11 @@ mod tests {
             },
             0,
         );
-        assert!(bad.bands.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        assert!(
+            bad.bands
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        );
         assert_eq!(bad.bands[0], 0.0);
         assert_eq!(bad.bands[1], 0.0);
         assert_eq!(bad.bands[2], 0.0);

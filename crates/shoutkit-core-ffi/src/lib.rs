@@ -376,7 +376,11 @@ mod tests {
     fn ffi_equalizer_and_auto_gain_handle_adversarial_floats() {
         let inverted = equalizer_band_levels(EqualizerPreset::BassBoost, 5, 12.0, -12.0);
         assert_eq!(inverted.len(), 5);
-        assert!(inverted.iter().all(|g| g.is_finite() && (-12.0..=12.0).contains(g)));
+        assert!(
+            inverted
+                .iter()
+                .all(|g| g.is_finite() && (-12.0..=12.0).contains(g))
+        );
 
         let nan_bounds = equalizer_band_levels(EqualizerPreset::Vocal, 5, f32::NAN, 12.0);
         assert_eq!(nan_bounds, vec![0.0; 5]);
