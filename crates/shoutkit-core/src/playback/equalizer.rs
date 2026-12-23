@@ -62,15 +62,25 @@ pub fn band_levels(
     if band_count == 0 {
         return Vec::new();
     }
+    if !min_gain.is_finite() || !max_gain.is_finite() {
+        return vec![0.0; band_count];
+    }
     let Some(curve) = preset.curve() else {
         return vec![0.0; band_count];
     };
-    let range = max_gain - min_gain;
+    let (lo, hi) = if min_gain <= max_gain {
+        (min_gain, max_gain)
+    } else {
+        (max_gain, min_gain)
+    };
+    let lo64 = f64::from(lo);
+    let range = f64::from(hi) - lo64;
     let denominator = band_count.saturating_sub(1).max(1) as f32;
     (0..band_count)
         .map(|band| {
             let position = band as f32 / denominator;
-            (min_gain + range * curve(position)).clamp(min_gain, max_gain)
+            let level = (lo64 + range * f64::from(curve(position))) as f32;
+            level.clamp(lo, hi)
         })
         .collect()
 }
@@ -127,5 +137,27 @@ mod tests {
         assert!(bass[0] > bass[4]);
         let treble = band_levels(EqualizerPreset::Treble, 5, -12.0, 12.0);
         assert!(treble[4] > treble[0]);
+    }
+
+    #[test]
+    fn inverted_or_non_finite_gain_bounds_never_panic_or_emit_non_finite() {
+        let inverted = band_levels(EqualizerPreset::BassBoost, 5, 12.0, -12.0);
+        let ordered = band_levels(EqualizerPreset::BassBoost, 5, -12.0, 12.0);
+        assert_eq!(inverted, ordered);
+
+        for (min_gain, max_gain) in [
+            (f32::NAN, 12.0),
+            (-12.0, f32::NAN),
+            (f32::NEG_INFINITY, 12.0),
+            (-12.0, f32::INFINITY),
+            (f32::INFINITY, f32::INFINITY),
+        ] {
+            let gains = band_levels(EqualizerPreset::Vocal, 5, min_gain, max_gain);
+            assert_eq!(gains, vec![0.0; 5]);
+        }
+
+        let wide = band_levels(EqualizerPreset::Treble, 5, -f32::MAX, f32::MAX);
+        assert_eq!(wide.len(), 5);
+        assert!(wide.iter().all(|g| g.is_finite()));
     }
 }
