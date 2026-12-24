@@ -3,7 +3,6 @@
 use std::{cmp::Ordering, fmt};
 
 use serde::Deserialize;
-use url::Url;
 
 /// GitHub Releases API endpoint for radio-slate / ShoutKit.
 pub const RELEASES_API_URL: &str =
@@ -192,27 +191,11 @@ pub fn evaluate_releases_json(
     })
 }
 
-fn validate_release_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return None;
-    }
-    let after_scheme = trimmed.strip_prefix("https://")?;
-    if after_scheme.is_empty() || after_scheme.starts_with('/') {
-        return None;
-    }
-    let parsed = Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "https"
-        || parsed.host_str().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return None;
-    }
-    Some(trimmed.to_owned())
+/// Validate an HTTPS release URL (no control characters, whitespace,
+/// backslashes, or embedded credentials; must have an explicit host).
+pub fn validate_release_url(raw: &str) -> Option<String> {
+    let sanitized = crate::core::directory::sanitize_http_url(raw)?;
+    sanitized.starts_with("https://").then_some(sanitized)
 }
 
 fn parse_ascii_u64(part: &str) -> Option<u64> {
@@ -424,6 +407,7 @@ mod tests {
             "https://example.test/release\0evil",
             "https://example.test/release with spaces",
             r"https://example.test\@evil.test/v9.3.0",
+            "https://@example.test/v9.2.0",
         ];
 
         for bad_url in bad_urls {

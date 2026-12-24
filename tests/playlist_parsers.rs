@@ -261,6 +261,43 @@ fn skips_self_closing_xspf_locations_before_a_playable_track() {
 }
 
 #[test]
+fn self_closing_tracklist_does_not_leak_playlist_location() {
+    for empty_tracklist in ["<trackList/>", "<trackList />", "<trackList></trackList>"] {
+        let playlist = format!(
+            "<playlist><location>https://radio.example/playlist.xspf</location>\
+             {empty_tracklist}</playlist>"
+        );
+        assert!(
+            parse_xspf(&playlist).is_empty(),
+            "{empty_tracklist} should not fall back to the playlist-level <location>"
+        );
+        assert!(
+            playlist_entries(&playlist, "https://radio.example/other.xspf")
+                .urls
+                .is_empty(),
+            "{empty_tracklist} should yield no playable entries"
+        );
+    }
+}
+
+#[test]
+fn trims_xspf_cdata_and_entity_whitespace_and_skips_blank_locations() {
+    let playlist = "<playlist><trackList>\
+        <track><location><![CDATA[   ]]></location></track>\
+        <track><location>&#x20;&#9;</location></track>\
+        <track><location><![CDATA[  https://radio.example/live?a=1&b=2  ]]></location></track>\
+        <track><location>&#x20;https://radio.example/backup?a=1&amp;b=2&#x20;</location></track>\
+        </trackList></playlist>";
+    assert_eq!(
+        parse_xspf(playlist),
+        [
+            "https://radio.example/live?a=1&b=2",
+            "https://radio.example/backup?a=1&b=2",
+        ]
+    );
+}
+
+#[test]
 fn stops_at_an_unclosed_location() {
     assert_eq!(
         parse_xspf("<trackList><location>http://a.example/1</location><location>x"),
@@ -698,10 +735,8 @@ proptest! {
         for parse in [parse_pls, parse_m3u, parse_xspf, parse_asx] {
             for entry in parse(&text) {
                 prop_assert!(!entry.is_empty());
+                prop_assert_eq!(entry.trim(), entry.as_str());
             }
-        }
-        for entry in parse_pls(&text).into_iter().chain(parse_m3u(&text)) {
-            prop_assert_eq!(entry.trim(), entry.as_str());
         }
         let _ = sniff_format(&text);
         let _ = is_hls(&text);

@@ -284,7 +284,7 @@ fn icon_chip_button(
 }
 
 fn is_safe_release_url(url: &str) -> bool {
-    url.starts_with("https://")
+    radio_slate::infrastructure::updates::validate_release_url(url).as_deref() == Some(url)
 }
 
 fn link_row(
@@ -1589,8 +1589,22 @@ mod tests {
         assert!(is_safe_release_url(
             "https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.2.0"
         ));
-        assert!(!is_safe_release_url("http://example.test/release"));
-        assert!(!is_safe_release_url("javascript:alert(1)"));
-        assert!(!is_safe_release_url("file:///tmp/evil"));
+        for bad in [
+            "http://example.test/release",
+            "javascript:alert(1)",
+            "file:///tmp/evil",
+            "https://user:pass@example.test/release",
+            "https://@example.test/release",
+            "https:///no-host/release",
+            "https://example.test/release with spaces",
+            "https://example.test/release\n--flag",
+            r"https://example.test\@evil.test/release",
+            " https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.2.0",
+        ] {
+            assert!(
+                !is_safe_release_url(bad),
+                "unsafe release URL must be rejected: {bad:?}"
+            );
+        }
     }
 }
