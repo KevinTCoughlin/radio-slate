@@ -204,19 +204,26 @@ pub fn sniff_format(text: &str) -> PlaylistFormat {
     if has_literal(bytes, head, b"#extm3u") && head + 7 <= head_end {
         return PlaylistFormat::M3u;
     }
-    if first_tag(bytes, b"<asx", head, head_end).is_some() {
+    // Like the XML parsers, ignore commented-out markup when choosing a format.
+    let xml = strip_xml_comments(&text[start..]);
+    let xml_head_end = xml
+        .char_indices()
+        .nth(SNIFF_LENGTH)
+        .map_or(xml.len(), |(offset, _)| offset);
+    let xml = xml.as_bytes();
+    if first_tag(xml, b"<asx", 0, xml_head_end).is_some() {
         return PlaylistFormat::Asx;
     }
-    if first_tag(bytes, b"<playlist", head, head_end).is_some() {
+    if first_tag(xml, b"<playlist", 0, xml_head_end).is_some() {
         return PlaylistFormat::Xspf;
     }
     if has_pls_key_line(bytes, start) {
         return PlaylistFormat::Pls;
     }
-    if next_asx_attributes(bytes, start).is_some() {
+    if next_asx_attributes(xml, 0).is_some() {
         return PlaylistFormat::Asx;
     }
-    if first_tag(bytes, b"<location", start, bytes.len()).is_some() {
+    if first_tag(xml, b"<location", 0, xml.len()).is_some() {
         return PlaylistFormat::Xspf;
     }
     PlaylistFormat::M3u
