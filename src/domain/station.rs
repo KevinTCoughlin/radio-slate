@@ -188,22 +188,10 @@ impl Station {
     }
 }
 
-/// Validate a station favicon URL: HTTP or HTTPS with a host, no whitespace in
-/// the host, no control characters, and no embedded credentials.
+/// Validate a station favicon URL: HTTP or HTTPS with a valid host, no
+/// control characters, whitespace, backslashes, or embedded credentials.
 pub fn sanitize_favicon_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return None;
-    }
-    let rest = strip_http_scheme(trimmed)?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    if authority.contains('@') || authority.chars().any(char::is_whitespace) {
-        return None;
-    }
-    if url_host(rest).is_empty() {
-        return None;
-    }
-    Some(trimmed.to_owned())
+    crate::core::directory::sanitize_http_url(raw)
 }
 
 /// Derive a station name from a stream URL: the last non-empty path segment
@@ -336,6 +324,35 @@ mod tests {
         assert_eq!(station.name, "A");
         assert_eq!(station.url, "http://a.test/x");
         assert_eq!(station.genre, "g");
+    }
+
+    #[test]
+    fn sanitize_favicon_url_rejects_backslashes_spaces_and_malformed_authorities() {
+        for bad in [
+            r"https://example.test\evil.test/icon.png",
+            "https://example.test/icon with spaces.png",
+            "https://[]/icon.png",
+            "https://example.test:notaport/icon.png",
+            "https://@example.test/icon.png",
+            "https://user:pass@example.test/icon.png",
+            "https:///no-host/icon.png",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(
+                super::sanitize_favicon_url(bad),
+                None,
+                "malformed favicon URL must be rejected: {bad:?}"
+            );
+        }
+
+        assert_eq!(
+            super::sanitize_favicon_url(" https://example.test/icon.png ").as_deref(),
+            Some("https://example.test/icon.png")
+        );
+        assert_eq!(
+            super::sanitize_favicon_url("http://[2001:db8::1]:8000/icon.png").as_deref(),
+            Some("http://[2001:db8::1]:8000/icon.png")
+        );
     }
 
     #[test]
