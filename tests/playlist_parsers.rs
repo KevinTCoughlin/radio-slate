@@ -281,6 +281,69 @@ fn self_closing_tracklist_does_not_leak_playlist_location() {
 }
 
 #[test]
+fn ignores_playlist_location_after_tracklist_end_or_self_closing_tracklist() {
+    let trailing_after_closed = "<playlist><trackList>\
+        <track><location>https://radio.example/live.mp3</location></track>\
+        </trackList><location>https://radio.example/playlist.xspf</location></playlist>";
+    assert_eq!(
+        parse_xspf(trailing_after_closed),
+        ["https://radio.example/live.mp3"]
+    );
+    assert_eq!(
+        playlist_entries(trailing_after_closed, "https://radio.example/other.xspf").urls,
+        ["https://radio.example/live.mp3"]
+    );
+
+    let trailing_after_spaced_close = "<playlist><trackList>\
+        <track><location>https://radio.example/live.mp3</location></track>\
+        </TRACKLIST \n><location>https://radio.example/playlist.xspf</location></playlist>";
+    assert_eq!(
+        parse_xspf(trailing_after_spaced_close),
+        ["https://radio.example/live.mp3"]
+    );
+
+    for empty_tracklist in [
+        "<trackList/>",
+        "<trackList />",
+        "<trackList xml:base=\"feeds/\"/>",
+        "<trackList></trackList>",
+    ] {
+        let playlist = format!(
+            "<playlist>{empty_tracklist}\
+             <location>https://radio.example/playlist.xspf</location></playlist>"
+        );
+        assert!(
+            parse_xspf(&playlist).is_empty(),
+            "{empty_tracklist} should not scan past the empty trackList into playlist <location>"
+        );
+        assert!(
+            playlist_entries(&playlist, "https://radio.example/other.xspf")
+                .urls
+                .is_empty(),
+            "{empty_tracklist} should yield no playable entries"
+        );
+    }
+
+    // An unclosed <location> inside <trackList> must not swallow </trackList>
+    // and match a trailing playlist-level </location>.
+    assert!(
+        parse_xspf(
+            "<playlist><trackList><track><location>https://radio.example/a</track>\
+         </trackList><location>https://radio.example/playlist.xspf</location></playlist>"
+        )
+        .is_empty()
+    );
+
+    // An unclosed <trackList ... open tag has no track list body.
+    assert!(
+        parse_xspf(
+            "<playlist><location>https://radio.example/playlist.xspf</location><trackList attr=\"x\""
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn trims_xspf_cdata_and_entity_whitespace_and_skips_blank_locations() {
     let playlist = "<playlist><trackList>\
         <track><location><![CDATA[   ]]></location></track>\
@@ -606,6 +669,7 @@ fn parse_a_mebibyte_of_adversarial_repeats_in_linear_time() {
             "<trackList><location>{}",
             "</location ".repeat(1024 * 1024 / 11)
         ),
+        format!("<trackList>{}", "</trackList ".repeat(1024 * 1024 / 12)),
     ] {
         let elapsed = slowest_parse(&text);
         assert!(
