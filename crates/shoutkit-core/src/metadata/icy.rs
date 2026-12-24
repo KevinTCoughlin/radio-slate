@@ -98,8 +98,8 @@ fn finalize(info: AudioTrackInfo, depth: usize) -> AudioTrackInfo {
     if let Some(nested) = info
         .title
         .as_deref()
-        .or(info.artist.as_deref())
         .filter(|s| fields(s).is_some())
+        .or_else(|| info.artist.as_deref().filter(|s| fields(s).is_some()))
     {
         return parse(nested, depth + 1);
     }
@@ -381,6 +381,26 @@ mod tests {
         assert_eq!(
             parse_track(r#"title="E=MC²",artist="Mariah Carey""#),
             AudioTrackInfo::new(Some("E=MC²".into()), Some("Mariah Carey".into()))
+        );
+    }
+
+    #[test]
+    fn inspects_nested_wire_blocks_in_artist_when_title_is_present() {
+        assert_eq!(
+            parse_track(r#"title="Live",artist="TrackId=123, length=00:00:00""#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title="Live",artist="text=Spot Block End, amgTrackId=9876543""#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track("TrackId=123, length=00:00:00 - Song"),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title="Live",artist="StreamTitle=Radiohead - Weird Fishes""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
         );
     }
 }
