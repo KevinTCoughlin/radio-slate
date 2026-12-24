@@ -75,7 +75,7 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            return AudioTrackInfo::new(title, artist);
+            return finalize(AudioTrackInfo::new(title, artist), depth);
         }
 
         // Recognized wire format (e.g. cue metadata with only TrackId/length),
@@ -83,29 +83,47 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
         return suppressed;
     }
 
-    let info = split_artist_title(raw_metadata);
-    let Some(title) = info.title.as_deref() else {
-        return info;
-    };
+    finalize(split_artist_title(raw_metadata), depth)
+}
 
-    // A leading " - " can hide a nested block from the tokenizer
-    // (e.g. `StreamTitle=' - text="Spot Block End" ...'`).
-    if fields(title).is_some() {
-        return parse(title, depth + 1);
+fn finalize(info: AudioTrackInfo, depth: usize) -> AudioTrackInfo {
+    let suppressed = AudioTrackInfo::default();
+    if info.is_empty() {
+        return suppressed;
     }
 
-    if info.artist.is_none() && AD_CUE_MARKERS.contains(&title.to_lowercase().as_str()) {
+    // A leading or trailing " - " (or an HLS title/artist field) can hide a
+    // nested block from the outer tokenizer
+    // (e.g. `StreamTitle=' - text="Spot Block End" ...'`).
+    if let Some(nested) = info
+        .title
+        .as_deref()
+        .or(info.artist.as_deref())
+        .filter(|s| fields(s).is_some())
+    {
+        return parse(nested, depth + 1);
+    }
+
+    if (info.artist.is_none() && info.title.as_deref().is_some_and(is_ad_cue_marker))
+        || (info.title.is_none() && info.artist.as_deref().is_some_and(is_ad_cue_marker))
+    {
         return suppressed;
     }
 
     // Last-resort guard for dialects the tokenizer cannot decompose:
     // `key="value"` / `key='value'` soup must never be displayed, while a bare
     // `=` stays allowed for legitimate titles like `"E=MC²"`.
-    if contains_soup_marker(title) || info.artist.as_deref().is_some_and(contains_soup_marker) {
+    if info.title.as_deref().is_some_and(contains_soup_marker)
+        || info.artist.as_deref().is_some_and(contains_soup_marker)
+    {
         return suppressed;
     }
 
     info
+}
+
+fn is_ad_cue_marker(text: &str) -> bool {
+    AD_CUE_MARKERS.contains(&text.to_lowercase().as_str())
 }
 
 fn contains_soup_marker(text: &str) -> bool {
@@ -306,6 +324,63 @@ mod tests {
         assert_eq!(
             parse_track(" - Orphan Title"),
             AudioTrackInfo::new(Some("Orphan Title".into()), None)
+        );
+    }
+
+    #[test]
+    fn suppresses_ad_cues_and_soup_with_trailing_separator() {
+        assert_eq!(
+            parse_track(r#"bad-key="value" - "#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"bad-key = 'value' - "#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"StreamTitle='TrackId="123" bad-key="456" - ';"#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(parse_track("Spot Block End - "), AudioTrackInfo::default());
+        assert_eq!(
+            parse_track("Radiohead - "),
+            AudioTrackInfo::new(None, Some("Radiohead".into()))
+        );
+    }
+
+    #[test]
+    fn suppresses_ad_cues_and_soup_in_hls_title_and_artist_fields() {
+        assert_eq!(
+            parse_track(r#"title="Spot Block End""#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title="Spot Block Start",artist="""#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"artist="Spot Block End""#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title='bad-key="value"',artist="Station""#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title="Song",artist='bad-key = "value"'"#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title='text="Spot Block End" amgTrackId="9876543"'"#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"artist='text="Spot Block End" amgTrackId="9876543"'"#),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track(r#"title="E=MC²",artist="Mariah Carey""#),
+            AudioTrackInfo::new(Some("E=MC²".into()), Some("Mariah Carey".into()))
         );
     }
 }
