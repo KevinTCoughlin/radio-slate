@@ -344,6 +344,34 @@ fn ignores_playlist_location_after_tracklist_end_or_self_closing_tracklist() {
 }
 
 #[test]
+fn playlist_without_tracklist_does_not_leak_playlist_location() {
+    for playlist in [
+        "<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">\
+         <title>Empty Station</title>\
+         <location>https://radio.example/playlist.xspf</location>\
+         </playlist>",
+        "<playlist>\
+         <location>https://radio.example/playlist.xspf</location>\
+         <!-- <trackList><track><location>https://radio.example/live.mp3</location></track></trackList> -->\
+         </playlist>",
+        "<PLAYLIST>\
+         <location>https://radio.example/other.xspf</location>\
+         </PLAYLIST>",
+    ] {
+        assert!(
+            parse_xspf(playlist).is_empty(),
+            "playlist without <trackList> must not return playlist-level <location>: {playlist}"
+        );
+        assert!(
+            playlist_entries(playlist, "https://radio.example/source.xspf")
+                .urls
+                .is_empty(),
+            "playlist without <trackList> must yield no playable entries: {playlist}"
+        );
+    }
+}
+
+#[test]
 fn trims_xspf_cdata_and_entity_whitespace_and_skips_blank_locations() {
     let playlist = "<playlist><trackList>\
         <track><location><![CDATA[   ]]></location></track>\

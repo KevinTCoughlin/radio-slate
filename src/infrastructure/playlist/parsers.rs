@@ -103,6 +103,9 @@ pub fn parse_xspf(text: &str) -> Vec<String> {
                 .map_or(bytes.len(), |(close_start, _)| close_start);
             (start, limit)
         }
+        // A <playlist> without a <trackList> has no tracks; do not fall back to
+        // scanning the playlist-level <location> element.
+        None if first_tag(bytes, b"<playlist", 0, bytes.len()).is_some() => return Vec::new(),
         None => (0, bytes.len()),
     };
     let slice = &bytes[..limit];
