@@ -136,6 +136,21 @@ fn reads_the_format_from_the_body_not_the_name() {
     assert_eq!(sniff_format("http://x"), PlaylistFormat::M3u);
 }
 
+#[test]
+fn ignores_commented_out_tags_when_detecting_xml_playlists() {
+    let xspf = "<?xml version='1.0'?>\n<!-- Example: <asx> -->\n\
+                <playlist><trackList><track><location>https://radio.example/live</location>\
+                </track></trackList></playlist>";
+    let expected = ["https://radio.example/live"];
+    assert_eq!(sniff_format(xspf), PlaylistFormat::Xspf);
+    assert_eq!(playlist_entries(xspf, BASE).urls, expected);
+
+    let fragment = "<!-- <ref href='https://old.example/live'/> -->\n\
+                    <location>https://radio.example/live</location>";
+    assert_eq!(sniff_format(fragment), PlaylistFormat::Xspf);
+    assert_eq!(playlist_entries(fragment, BASE).urls, expected);
+}
+
 // ── PLS ───────────────────────────────────────────────────────────────────────
 
 #[test]
