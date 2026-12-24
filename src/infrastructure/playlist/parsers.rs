@@ -282,12 +282,16 @@ fn index_of(bytes: &[u8], literal: &[u8], start: usize, end: usize) -> Option<us
     })
 }
 
-/// The first `name` followed by white space or `>`, in `[start, end)`.
+/// The first `name` followed by white space, `>`, or `/>`, in `[start, end)`.
 fn first_tag(bytes: &[u8], name: &[u8], start: usize, end: usize) -> Option<usize> {
     let mut search = start;
     while let Some(open) = index_of(bytes, name, search, end) {
         let after = open + name.len();
-        if after < end && (bytes[after] == b'>' || is_space(bytes[after])) {
+        if after < end
+            && (bytes[after] == b'>'
+                || is_space(bytes[after])
+                || (bytes[after] == b'/' && after + 1 < end && bytes[after + 1] == b'>'))
+        {
             return Some(open);
         }
         search = open + 1;
@@ -492,8 +496,8 @@ fn attribute_value(
     }
 }
 
-/// A `<location>`'s text: the inside of a CDATA section as it is, or anything
-/// else with its references decoded.
+/// A `<location>`'s text: the trimmed inside of a CDATA section as it is, or
+/// anything else with its references decoded and trimmed.
 fn unwrap_cdata(text: &str) -> String {
     let trimmed = text.trim();
     // Case-sensitive, as XML is.
@@ -501,8 +505,8 @@ fn unwrap_cdata(text: &str) -> String {
         .strip_prefix("<![CDATA[")
         .and_then(|inner| inner.strip_suffix("]]>"))
     {
-        Some(inner) => inner.to_string(),
-        None => decode_xml_text(trimmed),
+        Some(inner) => inner.trim().to_string(),
+        None => decode_xml_text(trimmed).trim().to_string(),
     }
 }
 
