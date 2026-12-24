@@ -89,12 +89,28 @@ pub fn parse_m3u(text: &str) -> Vec<String> {
 pub fn parse_xspf(text: &str) -> Vec<String> {
     let body = strip_xml_comments(text);
     let bytes = body.as_bytes();
-    let tracks = first_tag(bytes, b"<tracklist", 0, bytes.len());
-    let mut tag_end = NextByte::new(b'>', bytes.len());
+    let (mut cursor, limit) = match first_tag(bytes, b"<tracklist", 0, bytes.len()) {
+        Some(open) => {
+            let mut open_end = NextByte::new(b'>', bytes.len());
+            let Some(end) = open_end.index_from(bytes, open + b"<tracklist".len()) else {
+                return Vec::new();
+            };
+            if bytes[end - 1] == b'/' {
+                return Vec::new();
+            }
+            let start = end + 1;
+            let limit = next_close_tag(bytes, b"</tracklist", start)
+                .map_or(bytes.len(), |(close_start, _)| close_start);
+            (start, limit)
+        }
+        None => (0, bytes.len()),
+    };
+    let slice = &bytes[..limit];
+    let mut tag_end = NextByte::new(b'>', limit);
     let mut urls = Vec::new();
-    let mut cursor = tracks.unwrap_or(0);
-    while let Some(content_start) = next_location_open(bytes, cursor, &mut tag_end) {
-        let Some((close_start, close_end)) = next_location_close(bytes, content_start) else {
+    while let Some(content_start) = next_location_open(slice, cursor, &mut tag_end) {
+        let Some((close_start, close_end)) = next_close_tag(slice, b"</location", content_start)
+        else {
             break;
         };
         let url = unwrap_cdata(&body[content_start..close_start]);
@@ -408,15 +424,17 @@ fn next_location_open(bytes: &[u8], start: usize, tag_end: &mut NextByte) -> Opt
     None
 }
 
-/// The next `</location\s*>` at or after `start`, as its start and its end.
-fn next_location_close(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+/// The next closing `tag` (such as `</location` or `</tracklist`) followed by
+/// optional ASCII white space and `>`, at or after `start`, as its start and
+/// its end.
+fn next_close_tag(bytes: &[u8], tag: &[u8], start: usize) -> Option<(usize, usize)> {
     let mut search = start;
-    while let Some(close) = index_of(bytes, b"</location", search, bytes.len()) {
-        let end = skip_spaces(bytes, close + 10, bytes.len());
+    while let Some(close) = index_of(bytes, tag, search, bytes.len()) {
+        let end = skip_spaces(bytes, close + tag.len(), bytes.len());
         if end < bytes.len() && bytes[end] == b'>' {
             return Some((close, end + 1));
         }
-        search = close + 1;
+        search = end;
     }
     None
 }
