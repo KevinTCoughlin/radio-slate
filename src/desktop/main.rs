@@ -413,7 +413,7 @@ impl Desktop {
         .detach();
 
         let store = FileStore::from_env();
-        let config = store.load_config_or_default();
+        let (config, config_warning) = store.load_config_with_warning();
         let app_state = store.load_state_or_default();
         let is_dark = resolve_is_dark(config.appearance, window.appearance());
         let volume = cx.new(|_| {
@@ -537,6 +537,16 @@ impl Desktop {
             update_state: UpdateCheckState::Idle,
             update_fetch: None,
         };
+        if let Some(warning) = config_warning {
+            tracing::warn!(%warning, "using default settings");
+            desktop.set_operation_error(
+                "Read Your Settings",
+                "ShoutKit is using the default settings. Fix config.json in the data folder \
+                 and reopen ShoutKit. If you change a setting first, your file is kept as a \
+                 .bak copy.",
+                &warning,
+            );
+        }
         desktop.apply_window_appearance(window);
         desktop.apply_color_appearance(window, cx);
         desktop.prefetch_visible_favicons();

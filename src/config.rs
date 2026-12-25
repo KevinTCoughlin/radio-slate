@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     core::{metadata::AudioTrackInfo, playback::EqualizerPreset},
     domain::Station,
-    infrastructure::storage::{APP_DIR, atomic_write, config_root, state_root},
+    infrastructure::storage::{APP_DIR, atomic_write, config_root, move_aside, state_root},
 };
 
 pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
@@ -54,23 +54,19 @@ impl AppearanceMode {
     }
 }
 
+/// The user's settings. A key missing from the file has its default value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub volume_percent: u8,
     pub default_station_url: String,
     pub tray_autoplay: bool,
     pub tray_icon: String,
-    #[serde(default = "default_fetch_album_artwork")]
     pub fetch_album_artwork: bool,
-    #[serde(default)]
     pub equalizer_preset: EqualizerPreset,
-    #[serde(default = "default_window_glass")]
     pub window_glass: bool,
-    #[serde(default = "default_hide_titlebar")]
     pub hide_titlebar: bool,
-    #[serde(default)]
     pub appearance: AppearanceMode,
-    #[serde(default)]
     pub include_prereleases: bool,
 }
 
@@ -267,14 +263,39 @@ impl FileStore {
     }
 
     pub fn load_config_or_default(&self) -> AppConfig {
-        self.load_config().unwrap_or_else(|_| AppConfig::default())
+        self.load_config().unwrap_or_default()
+    }
+
+    /// The settings, or the defaults and the reason the file could not be used.
+    /// Callers show the reason, so settings never reset without a word.
+    pub fn load_config_with_warning(&self) -> (AppConfig, Option<String>) {
+        match self.load_config() {
+            Ok(config) => (config, None),
+            Err(error) => (AppConfig::default(), Some(format!("{error:#}"))),
+        }
     }
 
     pub fn load_state_or_default(&self) -> AppState {
         self.load_state().unwrap_or_default()
     }
 
+    /// Save the settings. A file that could not be loaded, such as one with a
+    /// typo from a hand edit, is first renamed to `config.json.bak` (or a
+    /// timestamped `.bak`), so it is never overwritten.
     pub fn save_config(&self, config: &AppConfig) -> anyhow::Result<()> {
+        if let Err(error) = self.load_config() {
+            let backup = move_aside(&self.config_path).with_context(|| {
+                format!(
+                    "failed backing up unreadable {}",
+                    self.config_path.display()
+                )
+            })?;
+            tracing::warn!(
+                error = format!("{error:#}"),
+                backup = %backup.display(),
+                "kept a copy of settings that could not be read"
+            );
+        }
         self.write_json(&self.config_path, config)
     }
 
@@ -289,7 +310,9 @@ impl FileStore {
 
         let raw = fs::read_to_string(&self.config_path)
             .with_context(|| format!("failed reading {}", self.config_path.display()))?;
-        let parsed = serde_json::from_str::<AppConfig>(&raw)
+        // Some editors add a byte order mark.
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let parsed = serde_json::from_str::<AppConfig>(raw)
             .with_context(|| format!("failed parsing {}", self.config_path.display()))?;
         Ok(parsed.sanitized())
     }
@@ -386,6 +409,70 @@ mod tests {
 
         assert_eq!(config, AppConfig::default());
         assert_eq!(state, AppState::default());
+    }
+
+    #[test]
+    fn partial_config_keeps_its_values_and_defaults_the_rest() {
+        let root = unique_path("partial");
+        fs::create_dir_all(&root).unwrap();
+        let store = FileStore::with_paths(root.join("config.json"), root.join("state.json"));
+        fs::write(
+            root.join("config.json"),
+            "\u{feff}{\"appearance\":\"dark\"}",
+        )
+        .unwrap();
+
+        let (config, warning) = store.load_config_with_warning();
+
+        assert_eq!(warning, None);
+        assert_eq!(
+            config,
+            AppConfig {
+                appearance: AppearanceMode::Dark,
+                ..AppConfig::default()
+            }
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saving_over_an_unreadable_config_backs_it_up() {
+        let root = unique_path("unreadable");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let backup = root.join("config.json.bak");
+        let store = FileStore::with_paths(path.clone(), root.join("state.json"));
+        let typo = r#"{"volume_percent":42,"appearance":"drak"}"#;
+        fs::write(&path, typo).unwrap();
+
+        let (config, warning) = store.load_config_with_warning();
+        assert_eq!(config, AppConfig::default());
+        assert!(warning.unwrap().contains("drak"));
+        // Loading leaves the file where the user can fix it.
+        assert_eq!(fs::read_to_string(&path).unwrap(), typo);
+        assert!(!backup.exists());
+
+        store.save_config(&config).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), typo);
+        assert_eq!(store.load_config().unwrap(), config);
+
+        // A second bad file does not replace the first backup.
+        fs::write(&path, "{").unwrap();
+        store.save_config(&config).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), typo);
+        let backups = fs::read_dir(&root)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".bak")
+            })
+            .count();
+        assert_eq!(backups, 2);
+
+        // Saving over a good file makes no backup.
+        store.save_config(&config).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
