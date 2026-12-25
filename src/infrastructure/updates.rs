@@ -1,6 +1,6 @@
 //! Lightweight GitHub Releases version parsing and update checking logic.
 
-use std::{cmp::Ordering, fmt};
+use std::{cmp::Ordering, fmt, path::PathBuf};
 
 use serde::Deserialize;
 use url::Url;
@@ -97,18 +97,36 @@ impl Ord for ReleaseVersion {
     }
 }
 
+/// Downloadable release archive matching the current platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    /// Lowercase 64-character hex SHA-256 digest when provided inline by the
+    /// GitHub Releases API (`digest: "sha256:..."`).
+    pub sha256: Option<String>,
+    /// HTTPS URL to a companion `.sha256` manifest when `sha256` is not inline.
+    pub sha256_url: Option<String>,
+}
+
 /// Metadata for a single qualifying GitHub Release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub tag_name: String,
-    pub version: ReleaseVersion,
+    /// Parsed semantic version when the release tag is semver; `None` for
+    /// rolling preview tags such as `nightly`.
+    pub version: Option<ReleaseVersion>,
     pub name: String,
     pub html_url: String,
     pub prerelease: bool,
+    pub nightly: bool,
     pub published_at: Option<String>,
+    /// Matching downloadable archive for the current OS and CPU architecture.
+    pub asset: Option<ReleaseAsset>,
 }
 
-/// UI-facing state of an update check.
+/// UI-facing state of an update check or in-app installation.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum UpdateCheckState {
     #[default]
@@ -121,9 +139,29 @@ pub enum UpdateCheckState {
         current: ReleaseVersion,
         latest: ReleaseInfo,
     },
+    Downloading {
+        latest: ReleaseInfo,
+    },
+    Installing {
+        latest: ReleaseInfo,
+    },
+    ReadyToRelaunch {
+        latest: ReleaseInfo,
+        relaunch_target: PathBuf,
+    },
     Failed {
         message: String,
     },
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,15 +176,20 @@ struct GitHubRelease {
     prerelease: bool,
     #[serde(default)]
     published_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
 }
 
 /// Parse a GitHub Releases API JSON array and determine whether a newer
 /// qualifying release exists relative to `current_version`.
 ///
-/// Draft releases, non-semver tags (such as `nightly`), and releases with
-/// invalid or non-HTTPS `html_url` values are skipped.
+/// Draft releases, unrecognized non-semver tags, and releases with invalid or
+/// non-HTTPS `html_url` values are skipped.
 /// Prereleases (marked either by GitHub's `prerelease` flag or by a semver
-/// prerelease suffix) are ignored unless `include_prereleases` is `true`.
+/// prerelease suffix) and the rolling `nightly` preview tag are ignored unless
+/// `include_prereleases` is `true`.
 pub fn evaluate_releases_json(
     raw_json: &str,
     current_version: &str,
@@ -157,39 +200,279 @@ pub fn evaluate_releases_json(
     let releases: Vec<GitHubRelease> = serde_json::from_str(raw_json)
         .map_err(|err| format!("Failed to parse releases response: {err}"))?;
 
-    let latest = releases
-        .into_iter()
-        .filter(|release| !release.draft)
-        .filter_map(|release| {
-            let version = ReleaseVersion::parse(&release.tag_name)?;
-            let html_url = validate_release_url(&release.html_url)?;
-            let is_prerelease = release.prerelease || version.is_prerelease();
-            if is_prerelease && !include_prereleases {
-                return None;
+    let mut latest_semver: Option<(ReleaseVersion, ReleaseInfo)> = None;
+    let mut current_published_at: Option<String> = None;
+    let mut latest_nightly: Option<ReleaseInfo> = None;
+
+    for release in releases {
+        if release.draft {
+            continue;
+        }
+        let Some(html_url) = validate_release_url(&release.html_url) else {
+            continue;
+        };
+        let display_name = release
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| release.tag_name.clone(), str::to_owned);
+
+        if is_nightly_tag(&release.tag_name) {
+            if !include_prereleases {
+                continue;
             }
-            let display_name = release
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| release.tag_name.clone(), str::to_owned);
-            Some(ReleaseInfo {
+            // GitHub preserves the original `published_at` when a rolling tag
+            // is edited in place via `gh release edit`; prefer the newer of
+            // `updated_at` and `published_at` so rolling nightlies reflect
+            // their latest publish time.
+            let effective_timestamp = latest_timestamp(
+                release.updated_at.as_deref(),
+                release.published_at.as_deref(),
+            )
+            .map(str::to_owned);
+            let candidate = ReleaseInfo {
                 tag_name: release.tag_name,
-                version,
+                version: None,
                 name: display_name,
                 html_url,
-                prerelease: is_prerelease,
-                published_at: release.published_at,
-            })
-        })
-        .max_by(|a, b| a.version.cmp(&b.version));
-
-    Ok(match latest {
-        Some(latest) if latest.version > current => {
-            UpdateCheckState::UpdateAvailable { current, latest }
+                prerelease: true,
+                nightly: true,
+                published_at: effective_timestamp,
+                asset: select_platform_asset(
+                    &release.assets,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                ),
+            };
+            let replace = match &latest_nightly {
+                None => true,
+                Some(existing) => is_newer_timestamp(
+                    candidate.published_at.as_deref(),
+                    existing.published_at.as_deref(),
+                ),
+            };
+            if replace {
+                latest_nightly = Some(candidate);
+            }
+            continue;
         }
-        _ => UpdateCheckState::UpToDate { current },
+
+        let Some(version) = ReleaseVersion::parse(&release.tag_name) else {
+            continue;
+        };
+        if version == current && release.published_at.is_some() {
+            current_published_at = release.published_at.clone();
+        }
+        let is_prerelease = release.prerelease || version.is_prerelease();
+        if is_prerelease && !include_prereleases {
+            continue;
+        }
+        let info = ReleaseInfo {
+            tag_name: release.tag_name,
+            version: Some(version.clone()),
+            name: display_name,
+            html_url,
+            prerelease: is_prerelease,
+            nightly: false,
+            published_at: release.published_at,
+            asset: select_platform_asset(
+                &release.assets,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ),
+        };
+        if latest_semver
+            .as_ref()
+            .is_none_or(|(best, _)| version > *best)
+        {
+            latest_semver = Some((version, info));
+        }
+    }
+
+    let current_matches_nightly = latest_nightly
+        .as_ref()
+        .is_some_and(|nightly| is_same_nightly_build(&current, &nightly.name));
+    if current_matches_nightly && current_published_at.is_none() {
+        current_published_at = latest_nightly
+            .as_ref()
+            .and_then(|nightly| nightly.published_at.clone());
+    }
+
+    let newer_semver = latest_semver.and_then(|(version, info)| {
+        if version <= current {
+            return None;
+        }
+        // Nightly builds use `<cargo_core>-nightly.<date>.<sha>`, which SemVer
+        // sorts below `<cargo_core>` even when built after that stable tag.
+        // If we know the installed nightly's publish timestamp and the semver
+        // release predates it, don't offer a downgrade.
+        if current_matches_nightly
+            && let (Some(semver_ts), Some(current_ts)) = (
+                info.published_at.as_deref(),
+                current_published_at.as_deref(),
+            )
+            && semver_ts <= current_ts
+        {
+            return None;
+        }
+        Some(info)
+    });
+
+    let qualifying_nightly = latest_nightly.filter(|nightly| {
+        if current_matches_nightly {
+            return false;
+        }
+        // If we know when the currently installed release was published and the
+        // rolling nightly predates it, don't downgrade to a stale nightly.
+        if let (Some(nightly_ts), Some(current_ts)) = (
+            nightly.published_at.as_deref(),
+            current_published_at.as_deref(),
+        ) && nightly_ts <= current_ts
+        {
+            return false;
+        }
+        true
+    });
+
+    let chosen = match (newer_semver, qualifying_nightly) {
+        (Some(semver), Some(nightly)) => {
+            if is_newer_timestamp(
+                nightly.published_at.as_deref(),
+                semver.published_at.as_deref(),
+            ) {
+                Some(nightly)
+            } else {
+                Some(semver)
+            }
+        }
+        (Some(semver), None) => Some(semver),
+        (None, Some(nightly)) => Some(nightly),
+        (None, None) => None,
+    };
+
+    Ok(match chosen {
+        Some(latest) => UpdateCheckState::UpdateAvailable { current, latest },
+        None => UpdateCheckState::UpToDate { current },
     })
+}
+
+fn is_nightly_tag(tag_name: &str) -> bool {
+    tag_name.trim().eq_ignore_ascii_case("nightly")
+}
+
+/// Compare two optional ISO-8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ`).
+/// Returns `true` only when both timestamps are present and `candidate > other`.
+fn is_newer_timestamp(candidate: Option<&str>, other: Option<&str>) -> bool {
+    match (candidate, other) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+fn latest_timestamp<'a>(a: Option<&'a str>, b: Option<&'a str>) -> Option<&'a str> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x >= y { x } else { y }),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+/// Detect whether `current` (e.g. `0.2.0-nightly.20261225.e447f3a`) matches
+/// the rolling nightly release title (`Nightly (20261225 · e447f3a)`).
+fn is_same_nightly_build(current: &ReleaseVersion, release_name: &str) -> bool {
+    let Some(pre) = current.prerelease.as_deref() else {
+        return false;
+    };
+    let mut parts = pre.split('.');
+    if parts.next() != Some("nightly") {
+        return false;
+    }
+    let Some(date) = parts.next() else {
+        return false;
+    };
+    let Some(sha) = parts.next() else {
+        return false;
+    };
+    !date.is_empty() && !sha.is_empty() && release_name.contains(date) && release_name.contains(sha)
+}
+
+/// Parse a standard `shasum -a 256` / `sha256sum` manifest (e.g. `<hex>  <filename>`)
+/// and return the lowercase 64-character hex digest for `expected_filename`.
+pub fn parse_sha256_manifest(manifest: &str, expected_filename: &str) -> Option<String> {
+    let target = expected_filename.trim();
+    if target.is_empty() {
+        return None;
+    }
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(file) = parts.next() else {
+            continue;
+        };
+        let normalized_file = file.trim_start_matches('*');
+        if normalized_file == target
+            && let Some(valid) = normalize_sha256_hex(hash)
+        {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+fn select_platform_asset(
+    assets: &[GitHubReleaseAsset],
+    os: &str,
+    arch: &str,
+) -> Option<ReleaseAsset> {
+    let matched = assets
+        .iter()
+        .find(|asset| matches_platform_asset(&asset.name, os, arch))?;
+    let download_url = validate_release_url(&matched.browser_download_url)?;
+    let sha256 = matched
+        .digest
+        .as_deref()
+        .and_then(|raw| raw.trim().strip_prefix("sha256:"))
+        .and_then(normalize_sha256_hex);
+    let sidecar_name = format!("{}.sha256", matched.name);
+    let sha256_url = assets
+        .iter()
+        .find(|asset| asset.name == sidecar_name || asset.name == "SHA256SUMS")
+        .and_then(|asset| validate_release_url(&asset.browser_download_url));
+
+    Some(ReleaseAsset {
+        name: matched.name.clone(),
+        download_url,
+        size_bytes: matched.size,
+        sha256,
+        sha256_url,
+    })
+}
+
+fn matches_platform_asset(name: &str, os: &str, arch: &str) -> bool {
+    match (os, arch) {
+        ("macos", "aarch64") => name.starts_with("shoutkit-") && name.ends_with("-macos-arm64.zip"),
+        ("linux", "x86_64") => name == "shoutkit-linux-x86_64.tar.gz",
+        ("windows", "aarch64") => {
+            name.starts_with("shoutkit-") && name.ends_with("-windows-arm64.zip")
+        }
+        _ => false,
+    }
+}
+
+fn normalize_sha256_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
 }
 
 fn validate_release_url(raw: &str) -> Option<String> {
@@ -406,5 +689,161 @@ mod tests {
                 current: ReleaseVersion::parse("0.2.0").unwrap(),
             }
         );
+    }
+
+    #[test]
+    fn evaluate_releases_offers_rolling_nightly_only_when_opted_in() {
+        let json = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261225 · e447f3a)", "html_url": "https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly", "prerelease": true, "published_at": "2026-12-25T06:17:00Z"},
+            {"tag_name": "v0.2.0", "name": "ShoutKit 0.2.0", "html_url": "https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.2.0", "prerelease": false, "published_at": "2026-12-22T12:00:00Z"}
+        ]"#;
+
+        // Opt-in disabled: rolling nightly is ignored.
+        assert_eq!(
+            evaluate_releases_json(json, "0.2.0", false).unwrap(),
+            UpdateCheckState::UpToDate {
+                current: ReleaseVersion::parse("0.2.0").unwrap(),
+            }
+        );
+
+        // Opt-in enabled: rolling nightly preview is offered.
+        match evaluate_releases_json(json, "0.2.0", true).unwrap() {
+            UpdateCheckState::UpdateAvailable { current, latest } => {
+                assert_eq!(current, ReleaseVersion::parse("0.2.0").unwrap());
+                assert_eq!(latest.tag_name, "nightly");
+                assert_eq!(latest.version, None);
+                assert_eq!(latest.name, "Nightly (20261225 · e447f3a)");
+                assert!(latest.prerelease);
+                assert!(latest.nightly);
+            }
+            other => panic!("expected nightly UpdateAvailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn evaluate_releases_handles_same_nightly_stale_nightly_and_newer_semver() {
+        let json = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261225 · e447f3a)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-25T06:17:00Z"},
+            {"tag_name": "v0.2.0", "name": "ShoutKit 0.2.0", "html_url": "https://example.test/0.2.0", "prerelease": false, "published_at": "2026-12-22T12:00:00Z"}
+        ]"#;
+
+        // Already running this exact nightly build: up to date.
+        assert_eq!(
+            evaluate_releases_json(json, "0.2.0-nightly.20261225.e447f3a", true).unwrap(),
+            UpdateCheckState::UpToDate {
+                current: ReleaseVersion::parse("0.2.0-nightly.20261225.e447f3a").unwrap(),
+            }
+        );
+
+        // Running an older nightly build: newer nightly is offered.
+        match evaluate_releases_json(json, "0.2.0-nightly.20261224.1111111", true).unwrap() {
+            UpdateCheckState::UpdateAvailable { latest, .. } => {
+                assert_eq!(latest.tag_name, "nightly");
+                assert!(latest.nightly);
+            }
+            other => panic!("expected newer nightly UpdateAvailable, got {other:?}"),
+        }
+
+        // Stale nightly older than installed stable release is not offered.
+        let stale_json = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261220 · 1111111)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-20T06:17:00Z"},
+            {"tag_name": "v0.2.0", "name": "ShoutKit 0.2.0", "html_url": "https://example.test/0.2.0", "prerelease": false, "published_at": "2026-12-22T12:00:00Z"}
+        ]"#;
+        assert_eq!(
+            evaluate_releases_json(stale_json, "0.2.0", true).unwrap(),
+            UpdateCheckState::UpToDate {
+                current: ReleaseVersion::parse("0.2.0").unwrap(),
+            }
+        );
+
+        // Newer nightly published after an older alpha wins when opted in.
+        let nightly_after_alpha = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261225 · e447f3a)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-25T06:17:00Z"},
+            {"tag_name": "v0.3.0-alpha.1", "name": "Alpha 1", "html_url": "https://example.test/alpha1", "prerelease": true, "published_at": "2026-12-01T00:00:00Z"}
+        ]"#;
+        match evaluate_releases_json(nightly_after_alpha, "0.2.0", true).unwrap() {
+            UpdateCheckState::UpdateAvailable { latest, .. } => {
+                assert_eq!(latest.tag_name, "nightly");
+                assert!(latest.nightly);
+            }
+            other => panic!("expected nightly UpdateAvailable, got {other:?}"),
+        }
+
+        // Rolling nightly edited in place keeps its original `published_at`
+        // while advancing `updated_at`; `updated_at` determines freshness.
+        let edited_nightly = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261227 · 8f22c84)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-23T06:42:17Z", "updated_at": "2026-12-27T06:48:49Z"},
+            {"tag_name": "v0.3.0", "name": "v0.3.0", "html_url": "https://example.test/0.3.0", "prerelease": false, "published_at": "2026-12-26T00:00:00Z"}
+        ]"#;
+        match evaluate_releases_json(edited_nightly, "0.3.0", true).unwrap() {
+            UpdateCheckState::UpdateAvailable { latest, .. } => {
+                assert_eq!(latest.tag_name, "nightly");
+                assert!(latest.nightly);
+                assert_eq!(latest.published_at.as_deref(), Some("2026-12-27T06:48:49Z"));
+            }
+            other => panic!("expected updated nightly UpdateAvailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn select_platform_asset_extracts_digest_and_sidecar_url() {
+        use super::{GitHubReleaseAsset, parse_sha256_manifest, select_platform_asset};
+
+        let digest = "a".repeat(64);
+        let assets = vec![
+            GitHubReleaseAsset {
+                name: "shoutkit-v0.2.0-nightly.20261225.8f22c84-macos-arm64.zip".to_owned(),
+                browser_download_url: "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-v0.2.0-nightly.20261225.8f22c84-macos-arm64.zip".to_owned(),
+                size: 12_345_678,
+                digest: Some(format!("sha256:{}", digest.to_uppercase())),
+            },
+            GitHubReleaseAsset {
+                name: "shoutkit-v0.2.0-nightly.20261225.8f22c84-macos-arm64.zip.sha256".to_owned(),
+                browser_download_url: "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-v0.2.0-nightly.20261225.8f22c84-macos-arm64.zip.sha256".to_owned(),
+                size: 120,
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: "shoutkit-linux-x86_64.tar.gz".to_owned(),
+                browser_download_url: "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-linux-x86_64.tar.gz".to_owned(),
+                size: 9_876_543,
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: "SHA256SUMS".to_owned(),
+                browser_download_url: "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/SHA256SUMS".to_owned(),
+                size: 512,
+                digest: None,
+            },
+        ];
+
+        let mac = select_platform_asset(&assets, "macos", "aarch64").unwrap();
+        assert_eq!(mac.sha256.as_deref(), Some(digest.as_str()));
+        assert!(mac.sha256_url.as_deref().unwrap().ends_with(".sha256"));
+        assert_eq!(mac.size_bytes, 12_345_678);
+
+        let linux = select_platform_asset(&assets, "linux", "x86_64").unwrap();
+        assert_eq!(linux.name, "shoutkit-linux-x86_64.tar.gz");
+        assert!(linux.sha256.is_none());
+        assert!(
+            linux
+                .sha256_url
+                .as_deref()
+                .unwrap()
+                .ends_with("/SHA256SUMS")
+        );
+
+        assert!(select_platform_asset(&assets, "freebsd", "x86_64").is_none());
+
+        let manifest = format!(
+            "{}  other.tar.gz\n{} *shoutkit-linux-x86_64.tar.gz\n",
+            "b".repeat(64),
+            digest.to_uppercase()
+        );
+        assert_eq!(
+            parse_sha256_manifest(&manifest, "shoutkit-linux-x86_64.tar.gz").as_deref(),
+            Some(digest.as_str())
+        );
+        assert!(parse_sha256_manifest(&manifest, "missing.tar.gz").is_none());
     }
 }

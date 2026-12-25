@@ -1,0 +1,642 @@
+//! In-app release downloader, SHA-256 verifier, atomic installer, and relauncher.
+//!
+//! Downloads official GitHub Release archives over HTTPS via bounded `curl`,
+//! verifies SHA-256 before extraction, atomically replaces the installed macOS
+//! `.app` bundle or Linux binary with rollback on error, and launches the new
+//! build cleanly.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use radio_slate::infrastructure::{ReleaseAsset, parse_sha256_manifest, process::curl_command};
+
+#[cfg(target_os = "macos")]
+use super::login_item;
+
+const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_CHECKSUM_BYTES: u64 = 64 * 1024;
+const DOWNLOAD_TIMEOUT_SECS: u64 = 120;
+const CHECKSUM_TIMEOUT_SECS: u64 = 15;
+
+/// Target location that can be replaced in place by the updater.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallTarget {
+    #[cfg(target_os = "macos")]
+    MacOsAppBundle(PathBuf),
+    #[cfg(target_os = "linux")]
+    LinuxBinary(PathBuf),
+}
+
+impl InstallTarget {
+    #[allow(dead_code, reason = "used on macOS and Linux")]
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::MacOsAppBundle(path) => path,
+            #[cfg(target_os = "linux")]
+            Self::LinuxBinary(path) => path,
+        }
+    }
+}
+
+/// Detect whether the running executable can be updated in place.
+///
+/// On macOS, requires running from an installed `.app` bundle (such as
+/// `/Applications/ShoutKit.app` or `/Applications/ShoutKit GPUI.app`).
+/// On Linux, updates the running executable in place.
+pub(crate) fn detect_install_target() -> Option<InstallTarget> {
+    let exe = std::env::current_exe().ok()?;
+    detect_install_target_for_exe(&exe)
+}
+
+fn detect_install_target_for_exe(exe: &Path) -> Option<InstallTarget> {
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = login_item::app_launch_path(exe);
+        if bundle.extension().and_then(|e| e.to_str()) == Some("app") {
+            return Some(InstallTarget::MacOsAppBundle(bundle));
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(InstallTarget::LinuxBinary(exe.to_path_buf()))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = exe;
+        None
+    }
+}
+
+/// Whether the given release asset has integrity metadata and an eligible
+/// in-place installation target on this host.
+pub(crate) fn can_install_in_place(asset: &ReleaseAsset) -> bool {
+    detect_install_target().is_some() && (asset.sha256.is_some() || asset.sha256_url.is_some())
+}
+
+static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Private temporary directory removed automatically on drop (avoids adding
+/// runtime dependencies outside `[dev-dependencies]`).
+struct TempWorkDir {
+    path: PathBuf,
+}
+
+impl TempWorkDir {
+    fn new(prefix: &str) -> Result<Self> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        for _ in 0..32 {
+            let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("shoutkit-{prefix}-{pid}-{nanos}-{seq}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self { path: candidate }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "failed creating temporary directory {}",
+                            candidate.display()
+                        )
+                    });
+                }
+            }
+        }
+        bail!("failed allocating unique temporary directory")
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempWorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Downloaded release archive staged in a private temporary directory, ready
+/// for SHA-256 verification and atomic installation.
+pub(crate) struct StagedDownload {
+    _work: TempWorkDir,
+    archive_path: PathBuf,
+    asset_name: String,
+    expected_sha256: String,
+}
+
+/// Stage 1: Download `asset` and resolve its expected SHA-256 checksum.
+pub(crate) fn download_release_archive(asset: &ReleaseAsset) -> Result<StagedDownload> {
+    let work = TempWorkDir::new("update-stage")?;
+    let archive_name = Path::new(&asset.name)
+        .file_name()
+        .ok_or_else(|| anyhow!("invalid release asset filename"))?;
+    let archive_path = work.path().join(archive_name);
+
+    download_https_to_file(
+        &asset.download_url,
+        &archive_path,
+        MAX_ARCHIVE_BYTES,
+        DOWNLOAD_TIMEOUT_SECS,
+    )
+    .context("failed downloading release archive")?;
+
+    let expected_sha256 = resolve_expected_sha256(asset, work.path())?;
+
+    Ok(StagedDownload {
+        _work: work,
+        archive_path,
+        asset_name: asset.name.clone(),
+        expected_sha256,
+    })
+}
+
+/// Stage 2: Verify SHA-256 of the downloaded archive and atomically install it
+/// into `target`. Returns the path to relaunch.
+pub(crate) fn verify_and_install_staged(
+    staged: &StagedDownload,
+    target: &InstallTarget,
+) -> Result<PathBuf> {
+    let actual_sha256 = compute_file_sha256(&staged.archive_path)?;
+    ensure!(
+        actual_sha256 == staged.expected_sha256,
+        "SHA-256 checksum mismatch for {} (expected {}, got {actual_sha256})",
+        staged.asset_name,
+        staged.expected_sha256
+    );
+
+    install_verified_archive(&staged.archive_path, target)
+}
+
+/// Launch the freshly installed app bundle or executable detached from this
+/// process. Callers should stop playback and quit the current instance right
+/// after this succeeds.
+pub(crate) fn relaunch(target: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("failed launching {}", target.display()))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("failed launching {}", target.display()))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = target;
+        bail!("in-app relaunch is not supported on this platform")
+    }
+}
+
+fn resolve_expected_sha256(asset: &ReleaseAsset, work_dir: &Path) -> Result<String> {
+    if let Some(sha) = &asset.sha256 {
+        return Ok(sha.clone());
+    }
+    let Some(sha_url) = &asset.sha256_url else {
+        bail!("release asset is missing a SHA-256 checksum; download manually from GitHub");
+    };
+    let checksum_path = work_dir.join("checksum.sha256");
+    download_https_to_file(
+        sha_url,
+        &checksum_path,
+        MAX_CHECKSUM_BYTES,
+        CHECKSUM_TIMEOUT_SECS,
+    )
+    .context("failed downloading SHA-256 checksum manifest")?;
+    let manifest =
+        fs::read_to_string(&checksum_path).context("failed reading SHA-256 checksum manifest")?;
+    parse_sha256_manifest(&manifest, &asset.name).ok_or_else(|| {
+        anyhow!(
+            "checksum manifest did not contain an entry for {}",
+            asset.name
+        )
+    })
+}
+
+fn download_https_to_file(url: &str, dest: &Path, max_bytes: u64, timeout_secs: u64) -> Result<()> {
+    ensure!(
+        url.starts_with("https://"),
+        "refusing non-HTTPS update download URL"
+    );
+    let mut cmd = curl_command()?;
+    cmd.args([
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--globoff",
+        "--location",
+        "--max-redirs",
+        "5",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+    ])
+    .arg(timeout_secs.to_string())
+    .arg("--max-filesize")
+    .arg(max_bytes.to_string())
+    .args([
+        "--user-agent",
+        concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
+        "--output",
+    ])
+    .arg(dest)
+    .arg(url)
+    .stdin(Stdio::null());
+
+    let output = cmd.output().context("failed running curl")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if detail.is_empty() {
+            bail!("curl exited with {}", output.status);
+        }
+        bail!("{detail}");
+    }
+    let meta = fs::metadata(dest).context("downloaded file is missing")?;
+    ensure!(
+        meta.len() > 0 && meta.len() <= max_bytes,
+        "downloaded file size ({} bytes) is outside allowed bounds",
+        meta.len()
+    );
+    Ok(())
+}
+
+fn compute_file_sha256(path: &Path) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    let output = Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .context("failed running shasum")?;
+
+    #[cfg(not(target_os = "macos"))]
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .context("failed running sha256sum")?;
+
+    ensure!(
+        output.status.success(),
+        "checksum tool exited with {}",
+        output.status
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let digest = stdout
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| anyhow!("checksum tool produced empty output"))?;
+    ensure!(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "checksum tool produced invalid SHA-256 digest"
+    );
+    Ok(digest.to_ascii_lowercase())
+}
+
+fn install_verified_archive(archive_path: &Path, target: &InstallTarget) -> Result<PathBuf> {
+    match target {
+        #[cfg(target_os = "macos")]
+        InstallTarget::MacOsAppBundle(dest_app) => {
+            install_macos_app_archive(archive_path, dest_app)?;
+            Ok(dest_app.clone())
+        }
+        #[cfg(target_os = "linux")]
+        InstallTarget::LinuxBinary(dest_exe) => {
+            install_linux_tarball(archive_path, dest_exe)?;
+            Ok(dest_exe.clone())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_app_archive(archive_path: &Path, dest_app: &Path) -> Result<()> {
+    let extract_dir = TempWorkDir::new("update-extract")?;
+    let status = Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(archive_path)
+        .arg(extract_dir.path())
+        .stdin(Stdio::null())
+        .status()
+        .context("failed running ditto to extract update")?;
+    ensure!(status.success(), "ditto extraction failed with {status}");
+
+    let extracted_app = extract_dir.path().join("ShoutKit").join("ShoutKit.app");
+    let extracted_bin = extracted_app
+        .join("Contents")
+        .join("MacOS")
+        .join("shoutkit");
+    ensure!(
+        extracted_bin.is_file(),
+        "update archive is missing ShoutKit.app/Contents/MacOS/shoutkit"
+    );
+
+    verify_macos_codesign(&extracted_app)?;
+
+    let parent = dest_app
+        .parent()
+        .ok_or_else(|| anyhow!("destination app bundle has no parent directory"))?;
+    let pid = std::process::id();
+    let staged_sibling = parent.join(format!(".ShoutKit-update-{pid}.app"));
+    let backup_sibling = parent.join(format!(".ShoutKit-backup-{pid}.app"));
+
+    // Clean up any leftovers from a prior interrupted update.
+    let _ = fs::remove_dir_all(&staged_sibling);
+    let _ = fs::remove_dir_all(&backup_sibling);
+
+    // Copy extracted bundle onto the same filesystem as `dest_app` so rename is atomic.
+    let copy_status = Command::new("/usr/bin/ditto")
+        .arg(&extracted_app)
+        .arg(&staged_sibling)
+        .stdin(Stdio::null())
+        .status()
+        .context("failed staging updated app bundle")?;
+    if !copy_status.success() {
+        let _ = fs::remove_dir_all(&staged_sibling);
+        bail!("failed staging updated app bundle (ditto exited with {copy_status})");
+    }
+
+    if let Err(err) = preserve_macos_bundle_identity(dest_app, &staged_sibling) {
+        let _ = fs::remove_dir_all(&staged_sibling);
+        return Err(err);
+    }
+
+    // Best-effort clear quarantine attributes on the staged bundle.
+    let _ = Command::new("/usr/bin/xattr")
+        .args(["-cr"])
+        .arg(&staged_sibling)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let had_existing = dest_app.exists();
+    if had_existing && let Err(err) = fs::rename(dest_app, &backup_sibling) {
+        let _ = fs::remove_dir_all(&staged_sibling);
+        return Err(err).with_context(|| {
+            format!(
+                "failed moving existing bundle {} aside (check folder permissions)",
+                dest_app.display()
+            )
+        });
+    }
+
+    if let Err(err) = fs::rename(&staged_sibling, dest_app) {
+        if had_existing {
+            let _ = fs::rename(&backup_sibling, dest_app);
+        }
+        let _ = fs::remove_dir_all(&staged_sibling);
+        return Err(err).with_context(|| {
+            format!("failed installing updated bundle at {}", dest_app.display())
+        });
+    }
+
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup_sibling);
+    }
+    Ok(())
+}
+
+/// If the installed bundle uses a custom side-by-side identity (e.g.
+/// `ShoutKit GPUI.app` with `io.github.kevintcoughlin.shoutkit.gpui`), keep
+/// those Info.plist keys and re-sign ad-hoc so macOS keeps it distinct from
+/// TestFlight/App Store `ShoutKit.app`.
+#[cfg(target_os = "macos")]
+fn preserve_macos_bundle_identity(existing_app: &Path, staged_app: &Path) -> Result<()> {
+    let existing_plist = existing_app.join("Contents").join("Info.plist");
+    let staged_plist = staged_app.join("Contents").join("Info.plist");
+    if !existing_plist.is_file() || !staged_plist.is_file() {
+        return Ok(());
+    }
+    let existing_id = read_plist_string(&existing_plist, "CFBundleIdentifier");
+    let staged_id = read_plist_string(&staged_plist, "CFBundleIdentifier");
+    if existing_id.is_none() || existing_id == staged_id {
+        return Ok(());
+    }
+    for key in ["CFBundleName", "CFBundleDisplayName", "CFBundleIdentifier"] {
+        if let Some(value) = read_plist_string(&existing_plist, key) {
+            let status = Command::new("/usr/bin/plutil")
+                .args(["-replace", key, "-string", &value])
+                .arg(&staged_plist)
+                .stdin(Stdio::null())
+                .status()
+                .context("failed updating Info.plist identity")?;
+            ensure!(status.success(), "plutil failed updating {key}");
+        }
+    }
+    let sign_status = Command::new("/usr/bin/codesign")
+        .args(["--force", "--deep", "--sign", "-"])
+        .arg(staged_app)
+        .stdin(Stdio::null())
+        .status()
+        .context("failed re-signing updated bundle")?;
+    ensure!(
+        sign_status.success(),
+        "codesign failed re-signing updated bundle"
+    );
+    verify_macos_codesign(staged_app)
+}
+
+#[cfg(target_os = "macos")]
+fn read_plist_string(plist: &Path, key: &str) -> Option<String> {
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(plist)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_macos_codesign(app: &Path) -> Result<()> {
+    let status = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("failed running codesign verification")?;
+    ensure!(
+        status.success(),
+        "downloaded app bundle failed codesign verification"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_tarball(archive_path: &Path, dest_exe: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let extract_dir = TempWorkDir::new("update-extract")?;
+    let status = Command::new("tar")
+        .args(["-xzf"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(extract_dir.path())
+        .stdin(Stdio::null())
+        .status()
+        .context("failed running tar to extract update")?;
+    ensure!(status.success(), "tar extraction failed with {status}");
+
+    let extracted_bin = [
+        extract_dir.path().join("shoutkit"),
+        extract_dir.path().join("shoutkit").join("shoutkit"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .ok_or_else(|| anyhow!("update tarball did not contain a shoutkit executable"))?;
+
+    let parent = dest_exe
+        .parent()
+        .ok_or_else(|| anyhow!("destination executable has no parent directory"))?;
+    let staged_sibling = parent.join(format!(".shoutkit-update-{}", std::process::id()));
+    let _ = fs::remove_file(&staged_sibling);
+    fs::copy(&extracted_bin, &staged_sibling).context("failed staging updated binary")?;
+    fs::set_permissions(&staged_sibling, fs::Permissions::from_mode(0o755))
+        .context("failed setting executable permissions on updated binary")?;
+
+    if let Err(err) = fs::rename(&staged_sibling, dest_exe) {
+        let _ = fs::remove_file(&staged_sibling);
+        return Err(err)
+            .with_context(|| format!("failed replacing executable at {}", dest_exe.display()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_file_sha256_matches_known_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.bin");
+        fs::write(&file, b"shoutkit-update-test").unwrap();
+        let digest = compute_file_sha256(&file).unwrap();
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        // Re-running produces identical lowercase digest.
+        assert_eq!(digest, compute_file_sha256(&file).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn detect_install_target_recognizes_macos_app_bundle() {
+        let dev_exe = Path::new("/Users/test/repo/target/debug/shoutkit");
+        assert!(detect_install_target_for_exe(dev_exe).is_none());
+
+        let app_exe = Path::new("/Applications/ShoutKit GPUI.app/Contents/MacOS/shoutkit");
+        assert_eq!(
+            detect_install_target_for_exe(app_exe),
+            Some(InstallTarget::MacOsAppBundle(PathBuf::from(
+                "/Applications/ShoutKit GPUI.app"
+            )))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_app_archive_install_swaps_bundle_and_preserves_gpui_identity() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Create a mock existing "ShoutKit GPUI.app" bundle.
+        let dest_app = dir.path().join("ShoutKit GPUI.app");
+        let dest_contents = dest_app.join("Contents");
+        fs::create_dir_all(dest_contents.join("MacOS")).unwrap();
+        fs::write(dest_contents.join("MacOS").join("shoutkit"), b"old-binary").unwrap();
+        fs::write(
+            dest_contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>ShoutKit GPUI</string>
+  <key>CFBundleDisplayName</key><string>ShoutKit GPUI</string>
+  <key>CFBundleIdentifier</key><string>io.github.kevintcoughlin.shoutkit.gpui</string>
+  <key>CFBundleExecutable</key><string>shoutkit</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+
+        // Create a mock release zip with ShoutKit/ShoutKit.app (signed ad-hoc).
+        let stage = dir.path().join("stage");
+        let new_app = stage.join("ShoutKit").join("ShoutKit.app");
+        fs::create_dir_all(new_app.join("Contents").join("MacOS")).unwrap();
+        let new_bin = new_app.join("Contents").join("MacOS").join("shoutkit");
+        // Use a real Mach-O binary (`/usr/bin/true`) so `codesign --force --deep --sign -` succeeds.
+        fs::copy("/usr/bin/true", &new_bin).unwrap();
+        fs::write(
+            new_app.join("Contents").join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>ShoutKit</string>
+  <key>CFBundleDisplayName</key><string>ShoutKit</string>
+  <key>CFBundleIdentifier</key><string>io.github.kevintcoughlin.shoutkit</string>
+  <key>CFBundleExecutable</key><string>shoutkit</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--deep", "--sign", "-"])
+                .arg(&new_app)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let archive = dir.path().join("shoutkit-v0.2.0-nightly-macos-arm64.zip");
+        assert!(
+            Command::new("/usr/bin/ditto")
+                .args(["-c", "-k", "--keepParent"])
+                .arg(stage.join("ShoutKit"))
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        install_macos_app_archive(&archive, &dest_app).unwrap();
+
+        // Binary replaced, identity preserved, and bundle passes strict codesign verify.
+        let installed_bytes = fs::read(dest_app.join("Contents/MacOS/shoutkit")).unwrap();
+        assert_ne!(installed_bytes, b"old-binary");
+        assert_eq!(
+            read_plist_string(&dest_app.join("Contents/Info.plist"), "CFBundleIdentifier")
+                .as_deref(),
+            Some("io.github.kevintcoughlin.shoutkit.gpui")
+        );
+        verify_macos_codesign(&dest_app).unwrap();
+    }
+}

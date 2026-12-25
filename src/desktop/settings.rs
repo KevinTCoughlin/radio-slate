@@ -9,6 +9,7 @@ use radio_slate::{
 
 #[cfg(target_os = "macos")]
 use super::login_item;
+use super::updater;
 use super::{
     CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
     MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
@@ -354,10 +355,17 @@ fn key_value_row(palette: Palette, key: &'static str, value: String) -> Div {
         )
 }
 
+pub(crate) fn current_app_version() -> &'static str {
+    option_env!("RELEASE_VERSION")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 pub(crate) fn version_label() -> String {
     format!(
         "{} ({} · {})",
-        env!("CARGO_PKG_VERSION"),
+        current_app_version(),
         std::env::consts::OS,
         std::env::consts::ARCH
     )
@@ -1116,13 +1124,24 @@ impl Desktop {
     fn settings_about_pane(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette();
         let include_pre = self.config.include_prereleases;
-        let checking = matches!(self.update_state, UpdateCheckState::Checking);
+        let busy = matches!(
+            self.update_state,
+            UpdateCheckState::Checking
+                | UpdateCheckState::Downloading { .. }
+                | UpdateCheckState::Installing { .. }
+        );
 
         let update_status: Div = match &self.update_state {
-            UpdateCheckState::Idle => div()
-                .text_xs()
-                .text_color(palette.muted)
-                .child("Check GitHub Releases for newer ShoutKit versions."),
+            UpdateCheckState::Idle => {
+                div()
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .child(if include_pre {
+                        "Check GitHub Releases for stable, pre-release, and nightly preview builds."
+                    } else {
+                        "Check GitHub Releases for newer stable ShoutKit versions."
+                    })
+            }
             UpdateCheckState::Checking => row()
                 .gap_2()
                 .text_color(palette.accent)
@@ -1137,6 +1156,89 @@ impl Desktop {
                         .text_color(palette.muted)
                         .child("Checking GitHub Releases…"),
                 ),
+            UpdateCheckState::Downloading { latest } => {
+                let size_hint = latest
+                    .asset
+                    .as_ref()
+                    .filter(|a| a.size_bytes > 0)
+                    .map_or_default(|a| {
+                        format!(" ({:.1} MB)", a.size_bytes as f64 / (1024.0 * 1024.0))
+                    });
+                row()
+                    .gap_2()
+                    .text_color(palette.accent)
+                    .child(
+                        Spinner::new()
+                            .with_size(px(14.))
+                            .color(palette.accent.into()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(format!("Downloading {}{size_hint}…", latest.name)),
+                    )
+            }
+            UpdateCheckState::Installing { latest } => row()
+                .gap_2()
+                .text_color(palette.accent)
+                .child(
+                    Spinner::new()
+                        .with_size(px(14.))
+                        .color(palette.accent.into()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(format!("Verifying SHA-256 & installing {}…", latest.name)),
+                ),
+            UpdateCheckState::ReadyToRelaunch { latest, .. } => {
+                row()
+                    .justify_between()
+                    .gap_3()
+                    .p_2p5()
+                    .rounded_lg()
+                    .bg(palette.info_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .text_color(palette.accent)
+                            .child(icon(Icon::Check, 15.))
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.accent)
+                                            .child(format!("Installed {}", latest.name)),
+                                    )
+                                    .child(div().text_xs().text_color(palette.muted).child(
+                                        "Relaunch ShoutKit to switch to the updated build.",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        icon_chip_button(
+                            palette,
+                            "relaunch-update",
+                            "Relaunch Now".to_owned(),
+                            Icon::RefreshCw,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.relaunch_after_update(cx);
+                        })),
+                    )
+            }
             UpdateCheckState::UpToDate { current } => row()
                 .gap_1p5()
                 .text_color(palette.accent)
@@ -1149,11 +1251,89 @@ impl Desktop {
                 ),
             UpdateCheckState::UpdateAvailable { current, latest } => {
                 let release_url = latest.html_url.clone();
-                let badge = if latest.prerelease {
+                let can_install = latest
+                    .asset
+                    .as_ref()
+                    .is_some_and(updater::can_install_in_place);
+                let badge = if latest.nightly {
+                    " (nightly preview)"
+                } else if latest.prerelease {
                     " (pre-release)"
                 } else {
                     ""
                 };
+                let target_label = if latest.nightly {
+                    latest
+                        .published_at
+                        .as_deref()
+                        .and_then(|ts| ts.get(..10))
+                        .map_or_else(
+                            || latest.tag_name.clone(),
+                            |date| format!("{} · {date}", latest.tag_name),
+                        )
+                } else {
+                    latest.tag_name.clone()
+                };
+                let mut actions = row().gap_2();
+                if can_install {
+                    actions = actions.child(
+                        icon_chip_button(
+                            palette,
+                            "install-update",
+                            "Install Update".to_owned(),
+                            Icon::Download,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.install_available_update(cx);
+                        })),
+                    );
+                }
+                if is_safe_release_url(&release_url) {
+                    actions = actions.child(
+                        chip_button(
+                            palette,
+                            "open-release",
+                            if can_install {
+                                "Release Notes"
+                            } else {
+                                "Open Release"
+                            }
+                            .to_owned(),
+                            !can_install,
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.open_url(&release_url);
+                        })),
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                let needs_bundle_hint = !can_install && !login_item::is_running_from_app_bundle();
+                #[cfg(not(target_os = "macos"))]
+                let needs_bundle_hint = false;
+
+                let mut details = column()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.accent)
+                            .child(format!("Update available: {}{badge}", latest.name)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(format!("Current: {current} → Latest: {target_label}")),
+                    );
+                if needs_bundle_hint {
+                    details = details.child(div().text_xs().text_color(palette.muted).child(
+                        "In-app install requires running from an installed ShoutKit.app bundle.",
+                    ));
+                }
                 row()
                     .justify_between()
                     .gap_3()
@@ -1162,30 +1342,8 @@ impl Desktop {
                     .bg(palette.info_bg)
                     .border_1()
                     .border_color(palette.border)
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.accent)
-                                    .child(format!("Update available: {}{badge}", latest.name)),
-                            )
-                            .child(div().text_xs().text_color(palette.muted).child(format!(
-                                "Current: {current} → Latest: {}",
-                                latest.tag_name
-                            ))),
-                    )
-                    .when(is_safe_release_url(&release_url), |r| {
-                        r.child(
-                            chip_button(palette, "open-release", "Open Release".to_owned(), true)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.open_url(&release_url);
-                                })),
-                        )
-                    })
+                    .child(details)
+                    .child(actions)
             }
             UpdateCheckState::Failed { message } => row()
                 .justify_between()
@@ -1228,8 +1386,8 @@ impl Desktop {
                                 icon_chip_button(
                                     palette,
                                     "check-updates",
-                                    if checking {
-                                        "Checking…"
+                                    if busy {
+                                        "Working…"
                                     } else {
                                         "Check for Updates…"
                                     }
@@ -1237,7 +1395,7 @@ impl Desktop {
                                     Icon::RefreshCw,
                                     false,
                                 )
-                                .when(checking, |b| b.opacity(0.6).cursor_default())
+                                .when(busy, |b| b.opacity(0.6).cursor_default())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.focus.focus(window, cx);
                                     this.check_for_updates(cx);
@@ -1265,7 +1423,7 @@ impl Desktop {
                                         div()
                                             .text_xs()
                                             .text_color(palette.muted)
-                                            .child("Offer alpha, beta, and release-candidate tags when checking for updates."),
+                                            .child("Offer nightly preview builds plus alpha, beta, and release-candidate tags when checking for updates."),
                                     ),
                             )
                             .child(
