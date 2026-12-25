@@ -6,11 +6,13 @@ use std::{
 };
 
 use crate::{
-    core::playback::{EqualizerPreset, mpv_audio_filter},
+    core::playback::{EqualizerPreset, ffplay_audio_filter, mpv_audio_filter},
     domain::{PlaybackError, Station},
 };
 
 use super::process::background_command;
+#[cfg(any(windows, target_os = "macos"))]
+use super::process::find_player;
 
 /// How a player process that was not stopped by radio-slate ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +273,26 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<St
     args
 }
 
+fn ffplay_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-nodisp",
+        "-autoexit",
+        "-vn",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-volume",
+    ]
+    .map(str::to_owned)
+    .into();
+    args.push(volume_percent.min(100).to_string());
+    if let Some(filter) = ffplay_audio_filter(equalizer) {
+        args.extend(["-af".to_owned(), filter]);
+    }
+    args.push(url.to_owned());
+    args
+}
+
 /// mpv defaults to retaining up to 50 MiB of played stream history for seeking.
 /// Radio cannot seek, and on an endless stream that buffer grows memory over
 /// time. Setting `0` drops timed ICY `StreamTitle` updates after the initial
@@ -339,36 +361,16 @@ pub fn observe_playback_output(
 }
 
 fn player_command(name: &str) -> std::io::Result<Command> {
-    // Finder does not inherit the interactive shell's PATH. On Windows, avoid
-    // Command's implicit current/executable-directory search and .cmd wrappers.
+    // On Windows, avoid Command's implicit current/executable-directory search
+    // and .cmd wrappers.
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let file = if cfg!(windows) {
-            format!("{name}.exe")
-        } else {
-            name.to_owned()
-        };
-        let path = std::env::var_os("PATH");
-        let fallback = if cfg!(target_os = "macos") {
-            Some("/opt/homebrew/bin")
-        } else {
-            None
-        };
-        let program = path
-            .as_deref()
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .chain(fallback.map(std::path::PathBuf::from))
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(&file))
-            .find(|path| path.is_file())
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("{file} not found on PATH"),
-                )
-            })?;
-        Ok(background_command(program))
+        find_player(name).map(background_command).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{name} not found on PATH"),
+            )
+        })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     Ok(background_command(name))
@@ -409,19 +411,8 @@ fn spawn_player(
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
                 let (output, writer) = pipe()?;
-                let volume = volume_percent.min(100).to_string();
                 let child = command
-                    .args([
-                        "-nodisp",
-                        "-autoexit",
-                        "-vn",
-                        "-nostats",
-                        "-loglevel",
-                        "info",
-                        "-volume",
-                        &volume,
-                        url,
-                    ])
+                    .args(ffplay_args(url, equalizer, volume_percent))
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(writer)
@@ -543,7 +534,8 @@ mod tests {
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
         EqualizerPreset, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
-        STARTED_MARKER, TITLE_PREFIX, classify_exit, mpv_args, recover_lock, watch_playback,
+        STARTED_MARKER, TITLE_PREFIX, classify_exit, ffplay_args, mpv_args, recover_lock,
+        watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -753,6 +745,19 @@ mod tests {
             let killed = std::process::ExitStatus::from_raw(9);
             assert_eq!(classify_exit(killed, long), PlayerExit::Interrupted);
         }
+    }
+
+    #[test]
+    fn ffplay_applies_volume_and_equalizer_before_the_url() {
+        let url = "https://radio.example/live.mp3";
+        let flat = ffplay_args(url, EqualizerPreset::Normal, 40);
+        assert!(!flat.contains(&"-af".to_owned()));
+        assert!(flat.windows(2).any(|pair| pair == ["-volume", "40"]));
+
+        let bass = ffplay_args(url, EqualizerPreset::BassBoost, 40);
+        let at = bass.iter().position(|arg| arg == "-af").unwrap();
+        assert!(bass[at + 1].starts_with("equalizer=f=60"));
+        assert_eq!(bass.last().unwrap(), url);
     }
 
     #[test]

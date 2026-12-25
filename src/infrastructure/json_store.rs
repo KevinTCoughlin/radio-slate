@@ -190,6 +190,16 @@ impl JsonStationRepository {
     /// Returns the id it was stored under, or an error if the library
     /// already holds this stream under the same id or a suffixed one.
     pub fn add(&mut self, station: Station) -> anyhow::Result<StationId> {
+        self.insert(self.stations.len(), station)
+    }
+
+    /// Like [`Self::add`], at `index` instead of the end. An index past the
+    /// end means the end.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::add`] does.
+    pub fn insert(&mut self, index: usize, station: Station) -> anyhow::Result<StationId> {
         let original_id = station.id.clone();
         let Some(station) = place_station(&self.stations, station) else {
             anyhow::bail!(
@@ -198,7 +208,8 @@ impl JsonStationRepository {
             );
         };
         let id = station.id.clone();
-        self.stations.push(station);
+        self.stations
+            .insert(index.min(self.stations.len()), station);
         self.save()?;
         Ok(id)
     }

@@ -4,8 +4,8 @@ pub mod playback_snapshot;
 pub mod stream_candidates;
 
 pub use alerts::{
-    AlertAction, AlertSeverity, DisplayableAlert, audio_backend_install_command,
-    classify_playback_error,
+    AlertAction, AlertSeverity, DisplayableAlert, HistoryScope, PLAYER_DOWNLOAD_URL,
+    audio_backend_install_command, classify_playback_error,
 };
 pub use playback_service::{PlaybackService, ReconnectPolicy};
 pub use playback_snapshot::PlaybackSnapshot;

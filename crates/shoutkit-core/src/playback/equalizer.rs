@@ -88,9 +88,10 @@ pub fn band_levels(
 /// Center frequencies (Hz) for the 5-band desktop equalizer filter.
 const BAND_FREQUENCIES_HZ: [u32; 5] = [60, 230, 910, 3600, 14000];
 
-/// Build an `mpv` `--af` lavfi equalizer filter string for `preset`, or `None`
-/// for [`EqualizerPreset::Normal`] so flat playback carries no filter overhead.
-pub fn mpv_audio_filter(preset: EqualizerPreset) -> Option<String> {
+/// Build an ffmpeg equalizer filter chain for `preset`, as `ffplay -af` takes
+/// it, or `None` for [`EqualizerPreset::Normal`] so flat playback carries no
+/// filter overhead.
+pub fn ffplay_audio_filter(preset: EqualizerPreset) -> Option<String> {
     if preset == EqualizerPreset::Normal {
         return None;
     }
@@ -100,7 +101,12 @@ pub fn mpv_audio_filter(preset: EqualizerPreset) -> Option<String> {
         .zip(gains)
         .map(|(freq, gain)| format!("equalizer=f={freq}:t=o:w=2:g={gain:.1}"))
         .collect();
-    Some(format!("lavfi=[{}]", stages.join(",")))
+    Some(stages.join(","))
+}
+
+/// The same chain wrapped for `mpv --af`.
+pub fn mpv_audio_filter(preset: EqualizerPreset) -> Option<String> {
+    ffplay_audio_filter(preset).map(|chain| format!("lavfi=[{chain}]"))
 }
 
 #[cfg(test)]

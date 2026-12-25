@@ -45,10 +45,13 @@ impl<P: AudioPlayback + Default> Player<P> {
         self.service.set_equalizer_preset(preset);
     }
 
-    pub fn set_volume_percent(&mut self, volume_percent: u8) {
+    /// Returns whether the volume changed.
+    pub fn set_volume_percent(&mut self, volume_percent: u8) -> bool {
         let clamped = volume_percent.min(100);
+        let changed = self.volume_percent != clamped;
         self.volume_percent = clamped;
         self.service.set_volume_percent(clamped);
+        changed
     }
 
     pub fn state(&self) -> PlaybackState {

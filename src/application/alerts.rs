@@ -10,12 +10,21 @@ pub enum AlertSeverity {
     Info,
 }
 
+/// Which part of the listening history a clear request covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryScope {
+    RecentStations,
+    HeardTracks,
+    All,
+}
+
 /// Action buttons associated with a [`DisplayableAlert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertAction {
     Retry,
     CopyDetails,
     CopyInstallCommand,
+    OpenPlayerDownload,
     OpenLoginItemsSettings,
     RevealDataFolder,
     ExportDiagnostics,
@@ -31,6 +40,7 @@ impl AlertAction {
             Self::Retry => "Retry",
             Self::CopyDetails => "Copy Details",
             Self::CopyInstallCommand => "Copy Install Command",
+            Self::OpenPlayerDownload => "Get mpv",
             Self::OpenLoginItemsSettings => "Open Login Items Settings",
             Self::RevealDataFolder => "Reveal Data Folder",
             Self::ExportDiagnostics => "Export Diagnostics",
@@ -46,16 +56,47 @@ impl AlertAction {
     }
 }
 
-/// Recommended platform command for installing the `mpv` audio backend.
+/// Where to get mpv without a package manager.
+pub const PLAYER_DOWNLOAD_URL: &str = "https://mpv.io/installation/";
+
+/// The command that installs the `mpv` audio backend here, when it is known.
 #[must_use]
-pub fn audio_backend_install_command() -> &'static str {
+pub fn audio_backend_install_command() -> Option<&'static str> {
     if cfg!(target_os = "macos") {
-        "brew install mpv"
+        Some("brew install mpv")
     } else if cfg!(windows) {
-        "winget install --id=shinchiro.mpv -e"
+        Some("winget install --id=shinchiro.mpv -e")
+    } else if std::path::Path::new("/run/ostree-booted").exists() {
+        // Silverblue, Bazzite and the like: the system is read-only to dnf.
+        None
     } else {
-        "sudo apt install mpv"
+        let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        linux_install_command(&os_release)
     }
+}
+
+/// Pick the package manager from the `ID` and `ID_LIKE` of an os-release file.
+fn linux_install_command(os_release: &str) -> Option<&'static str> {
+    let field = |key: &str| {
+        os_release
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map_or_default(|value| value.trim_matches(['"', '\'']).to_ascii_lowercase())
+    };
+    let (id, like) = (field("ID"), field("ID_LIKE"));
+    // SteamOS is Arch with a read-only system, where pacman does not stick.
+    if id == "steamos" {
+        return None;
+    }
+    std::iter::once(id.as_str())
+        .chain(like.split_whitespace())
+        .find_map(|name| match name {
+            "fedora" | "rhel" => Some("sudo dnf install mpv"),
+            "debian" | "ubuntu" => Some("sudo apt install mpv"),
+            "arch" => Some("sudo pacman -S mpv"),
+            "suse" | "opensuse" => Some("sudo zypper install mpv"),
+            _ => None,
+        })
 }
 
 /// Typed alerts presented by the application layer with decoupled title,
@@ -79,7 +120,15 @@ pub enum DisplayableAlert {
         operation: String,
         details: String,
     },
+    /// Something other than saving ShoutKit's own data went wrong.
+    OperationFailed {
+        operation: String,
+        suggestion: String,
+        details: String,
+    },
     ConfirmClearHistory {
+        scope: HistoryScope,
+        recent_count: usize,
         heard_count: usize,
     },
     Notice {
@@ -88,17 +137,27 @@ pub enum DisplayableAlert {
     },
 }
 
+fn count_label(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
 impl DisplayableAlert {
     /// Short heading for the alert.
     #[must_use]
     pub fn title(&self) -> String {
         match self {
-            Self::MissingAudioBackend { .. } => "Audio Backend Not Found".to_owned(),
+            Self::MissingAudioBackend { .. } => "ShoutKit Needs mpv to Play Audio".to_owned(),
             Self::PlaybackFailed { .. } => "Playback Failed".to_owned(),
             Self::DirectoryUnavailable { .. } => "Station Directory Unavailable".to_owned(),
             Self::LoginItemNeedsApproval { .. } => "Login Item Needs Approval".to_owned(),
             Self::StorageFailed { .. } => "Could Not Save Data".to_owned(),
-            Self::ConfirmClearHistory { .. } => "Clear Listening History?".to_owned(),
+            Self::OperationFailed { operation, .. } => format!("Could Not {operation}"),
+            Self::ConfirmClearHistory { scope, .. } => match scope {
+                HistoryScope::RecentStations => "Clear recent stations?",
+                HistoryScope::HeardTracks => "Clear heard tracks?",
+                HistoryScope::All => "Clear all listening history?",
+            }
+            .to_owned(),
             Self::Notice { title, .. } => title.clone(),
         }
     }
@@ -108,7 +167,8 @@ impl DisplayableAlert {
     pub fn message(&self) -> String {
         match self {
             Self::MissingAudioBackend { .. } => {
-                "ShoutKit needs mpv (recommended) or ffplay to play radio streams.".to_owned()
+                "mpv is a free player that ShoutKit uses for sound. It isn't installed yet."
+                    .to_owned()
             }
             Self::PlaybackFailed { station_name, .. } => {
                 format!("Could not play \"{station_name}\".")
@@ -117,20 +177,26 @@ impl DisplayableAlert {
                 "The station directory could not be reached right now.".to_owned()
             }
             Self::LoginItemNeedsApproval { .. } => {
-                "The operating system requires approval before ShoutKit can launch at login."
-                    .to_owned()
+                "macOS needs your approval before ShoutKit can open at login.".to_owned()
             }
             Self::StorageFailed { operation, .. } => {
-                format!("Failed to {operation}.")
+                format!("ShoutKit could not {operation}.")
             }
-            Self::ConfirmClearHistory { heard_count } => match *heard_count {
-                0 => "Your listening history is already empty.".to_owned(),
-                1 => "This will permanently remove 1 heard track from your listening history."
-                    .to_owned(),
-                count => format!(
-                    "This will permanently remove {count} heard tracks from your listening history."
-                ),
-            },
+            Self::OperationFailed { suggestion, .. } => suggestion.clone(),
+            Self::ConfirmClearHistory {
+                scope,
+                recent_count,
+                heard_count,
+            } => {
+                let stations = count_label(*recent_count, "recent station");
+                let tracks = count_label(*heard_count, "heard track");
+                let removed = match scope {
+                    HistoryScope::RecentStations => stations,
+                    HistoryScope::HeardTracks => tracks,
+                    HistoryScope::All => format!("{stations} and {tracks}"),
+                };
+                format!("This removes {removed} from this device. It can't be undone.")
+            }
             Self::Notice { message, .. } => message.clone(),
         }
     }
@@ -139,20 +205,30 @@ impl DisplayableAlert {
     #[must_use]
     pub fn recovery_suggestion(&self) -> Option<String> {
         match self {
-            Self::MissingAudioBackend { .. } => Some(format!(
-                "Install mpv by running `{}` and then retry playback.",
-                audio_backend_install_command()
-            )),
+            Self::MissingAudioBackend { .. } => {
+                let install = audio_backend_install_command().map_or_else(
+                    || "Install mpv with your software center or package manager".to_owned(),
+                    |command| format!("Run “{command}” in a terminal, or download mpv"),
+                );
+                // A running Windows app does not see a changed PATH.
+                Some(if cfg!(windows) {
+                    format!(
+                        "{install} and add its folder to PATH. Then quit and reopen ShoutKit."
+                    )
+                } else {
+                    format!("{install}. Then press Retry.")
+                })
+            }
             Self::PlaybackFailed { details, .. } => {
                 let lower = details.to_ascii_lowercase();
                 if lower.contains("401") || lower.contains("403") {
                     Some(
-                        "The stream rejected the connection. Check whether the station requires a subscription or updated URL."
+                        "The stream rejected the connection. The station may need a subscription. Try another one."
                             .to_owned(),
                     )
                 } else if lower.contains("404") || lower.contains("not found") {
                     Some(
-                        "The stream endpoint may have moved. Try editing or replacing the station URL."
+                        "This station's stream may have moved. Search for the station again, or try another one."
                             .to_owned(),
                     )
                 } else if lower.contains("timeout") || lower.contains("timed out") {
@@ -172,14 +248,16 @@ impl DisplayableAlert {
                     .to_owned(),
             ),
             Self::LoginItemNeedsApproval { .. } => Some(
-                "Open System Settings > General > Login Items and allow ShoutKit to run in the background."
+                "Open System Settings > General > Login Items and allow ShoutKit."
                     .to_owned(),
             ),
             Self::StorageFailed { .. } => Some(
                 "Check that the data folder is writable and has free disk space, then try again."
                     .to_owned(),
             ),
-            Self::ConfirmClearHistory { .. } | Self::Notice { .. } => None,
+            Self::OperationFailed { .. }
+            | Self::ConfirmClearHistory { .. }
+            | Self::Notice { .. } => None,
         }
     }
 
@@ -189,7 +267,8 @@ impl DisplayableAlert {
         match self {
             Self::MissingAudioBackend { .. }
             | Self::PlaybackFailed { .. }
-            | Self::StorageFailed { .. } => AlertSeverity::Error,
+            | Self::StorageFailed { .. }
+            | Self::OperationFailed { .. } => AlertSeverity::Error,
             Self::DirectoryUnavailable { .. }
             | Self::LoginItemNeedsApproval { .. }
             | Self::ConfirmClearHistory { .. } => AlertSeverity::Warning,
@@ -201,12 +280,15 @@ impl DisplayableAlert {
     #[must_use]
     pub fn actions(&self) -> Vec<AlertAction> {
         match self {
-            Self::MissingAudioBackend { .. } => vec![
-                AlertAction::CopyInstallCommand,
-                AlertAction::CopyDetails,
-                AlertAction::ExportDiagnostics,
-                AlertAction::Dismiss,
-            ],
+            Self::MissingAudioBackend { .. } => audio_backend_install_command()
+                .map(|_| AlertAction::CopyInstallCommand)
+                .into_iter()
+                .chain([
+                    AlertAction::OpenPlayerDownload,
+                    AlertAction::Retry,
+                    AlertAction::Dismiss,
+                ])
+                .collect(),
             Self::PlaybackFailed { .. } => vec![
                 AlertAction::Retry,
                 AlertAction::CopyDetails,
@@ -229,6 +311,11 @@ impl DisplayableAlert {
                 AlertAction::CopyDetails,
                 AlertAction::Dismiss,
             ],
+            Self::OperationFailed { .. } => vec![
+                AlertAction::CopyDetails,
+                AlertAction::ExportDiagnostics,
+                AlertAction::Dismiss,
+            ],
             Self::ConfirmClearHistory { .. } => {
                 vec![AlertAction::ConfirmClearHistory, AlertAction::Dismiss]
             }
@@ -241,7 +328,10 @@ impl DisplayableAlert {
     pub fn copyable_details(&self) -> Option<String> {
         match self {
             Self::MissingAudioBackend { details } => {
-                let mut text = format!("Install command: {}", audio_backend_install_command());
+                let mut text = format!(
+                    "Install command: {}",
+                    audio_backend_install_command().unwrap_or("unknown for this system")
+                );
                 if let Some(raw) = details.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     text.push('\n');
                     text.push_str(&sanitize_diagnostic_text(raw));
@@ -271,7 +361,10 @@ impl DisplayableAlert {
                     None => base.to_owned(),
                 })
             }
-            Self::StorageFailed { operation, details } => Some(format!(
+            Self::StorageFailed { operation, details }
+            | Self::OperationFailed {
+                operation, details, ..
+            } => Some(format!(
                 "Operation: {operation}\nDetails: {}",
                 sanitize_diagnostic_text(details.trim())
             )),
@@ -309,8 +402,8 @@ pub fn classify_playback_error(station_name: &str, details: &str) -> Displayable
 #[cfg(test)]
 mod tests {
     use super::{
-        AlertAction, AlertSeverity, DisplayableAlert, audio_backend_install_command,
-        classify_playback_error,
+        AlertAction, AlertSeverity, DisplayableAlert, HistoryScope, audio_backend_install_command,
+        classify_playback_error, linux_install_command,
     };
 
     #[test]
@@ -324,10 +417,30 @@ mod tests {
             DisplayableAlert::MissingAudioBackend { .. }
         ));
         assert_eq!(alert.severity(), AlertSeverity::Error);
-        assert!(alert.actions().contains(&AlertAction::CopyInstallCommand));
-        assert!(alert.actions().contains(&AlertAction::ExportDiagnostics));
-        let details = alert.copyable_details().unwrap();
-        assert!(details.contains(audio_backend_install_command()));
+        assert_eq!(
+            alert.actions().contains(&AlertAction::CopyInstallCommand),
+            audio_backend_install_command().is_some()
+        );
+        assert!(alert.actions().contains(&AlertAction::OpenPlayerDownload));
+        assert!(alert.actions().contains(&AlertAction::Retry));
+        assert!(alert.copyable_details().unwrap().contains("not found"));
+    }
+
+    #[test]
+    fn linux_install_command_follows_the_distribution() {
+        let command = linux_install_command;
+        assert_eq!(command("ID=fedora\n"), Some("sudo dnf install mpv"));
+        assert_eq!(
+            command("NAME=Pop\nID=pop\nID_LIKE=\"ubuntu debian\"\n"),
+            Some("sudo apt install mpv")
+        );
+        assert_eq!(command("ID=arch\n"), Some("sudo pacman -S mpv"));
+        assert_eq!(
+            command("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n"),
+            Some("sudo zypper install mpv")
+        );
+        assert_eq!(command("ID=steamos\nID_LIKE=arch\n"), None);
+        assert_eq!(command(""), None);
     }
 
     #[test]
@@ -377,12 +490,34 @@ mod tests {
         assert_eq!(storage.severity(), AlertSeverity::Error);
         assert!(storage.actions().contains(&AlertAction::RevealDataFolder));
 
-        let confirm = DisplayableAlert::ConfirmClearHistory { heard_count: 5 };
+        let confirm = DisplayableAlert::ConfirmClearHistory {
+            scope: HistoryScope::All,
+            recent_count: 1,
+            heard_count: 5,
+        };
         assert_eq!(confirm.severity(), AlertSeverity::Warning);
-        assert!(confirm.message().contains("5 heard tracks"));
+        assert!(
+            confirm
+                .message()
+                .contains("1 recent station and 5 heard tracks")
+        );
+        let tracks_only = DisplayableAlert::ConfirmClearHistory {
+            scope: HistoryScope::HeardTracks,
+            recent_count: 1,
+            heard_count: 5,
+        };
+        assert!(!tracks_only.message().contains("station"));
         assert!(confirm.recovery_suggestion().is_none());
         assert!(confirm.copyable_details().is_none());
         assert!(AlertAction::ConfirmClearHistory.is_destructive());
+
+        let import = DisplayableAlert::OperationFailed {
+            operation: "Import Stations".to_owned(),
+            suggestion: "Choose another file.".to_owned(),
+            details: "https://user:secret@radio.example".to_owned(),
+        };
+        assert_eq!(import.title(), "Could Not Import Stations");
+        assert!(!import.copyable_details().unwrap().contains("secret"));
 
         let notice = DisplayableAlert::Notice {
             title: "Updated".to_owned(),

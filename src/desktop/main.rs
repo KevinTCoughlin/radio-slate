@@ -26,10 +26,12 @@ use gpui::{
 use gpui_component::{
     Root, Theme, ThemeMode,
     input::{InputEvent, InputState},
+    slider::{SliderEvent, SliderState},
 };
 use radio_slate::{
     application::{
-        AlertAction, DisplayableAlert, audio_backend_install_command, classify_playback_error,
+        AlertAction, DisplayableAlert, HistoryScope, PLAYER_DOWNLOAD_URL,
+        audio_backend_install_command, classify_playback_error,
     },
     config::{AppConfig, AppState, AppearanceMode, FileStore, PopularCache},
     core::{
@@ -39,7 +41,8 @@ use radio_slate::{
     domain::{PlaybackState, Station, StationRepository},
     infrastructure::{
         DiagnosticsContext, HttpAudioPlayer, JsonStationRepository, RELEASES_API_URL,
-        UpdateCheckState, build_diagnostics_report, evaluate_releases_json,
+        UpdateCheckState, build_diagnostics_report, detect_audio_backends, evaluate_releases_json,
+        has_audio_player,
         import_export::{export_to_json, export_to_m3u, export_to_path, import_from_path},
         init_tracing, log_file_path, reveal_in_file_manager, sanitize_diagnostic_text,
     },
@@ -76,6 +79,7 @@ actions!(
         TogglePlayback,
         PreviousStation,
         NextStation,
+        ToggleSaved,
         ShowDiscover,
         ShowRecent,
         ShowLibrary,
@@ -111,6 +115,16 @@ enum Tab {
     Settings,
 }
 
+impl Tab {
+    fn search_hint(self) -> &'static str {
+        match self {
+            Self::Discover | Self::Settings => "Search stations",
+            Self::Recent => "Filter recent stations",
+            Self::Library => "Filter your library",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RecentView {
     Stations,
@@ -121,6 +135,10 @@ enum RecentView {
 enum SearchQuery {
     Name(String),
     Genre(&'static str),
+}
+
+fn station_count(count: usize) -> String {
+    format!("{count} station{}", if count == 1 { "" } else { "s" })
 }
 
 fn now_unix_secs() -> u64 {
@@ -152,6 +170,19 @@ fn theme_mode(is_dark: bool) -> ThemeMode {
     }
 }
 
+/// Switch the component theme, with the search field's outline and focus ring
+/// dark or light enough to find.
+fn apply_theme(is_dark: bool, window: Option<&mut Window>, cx: &mut App) {
+    Theme::change(theme_mode(is_dark), window, cx);
+    let palette = view::Palette::for_appearance(is_dark, false);
+    Theme::update(cx, |theme| {
+        theme.ring = palette.accent.into();
+        if !is_dark {
+            theme.input = gpui::rgb(0x007d_8f9b).into();
+        }
+    });
+}
+
 fn resolve_is_dark(mode: AppearanceMode, window_appearance: WindowAppearance) -> bool {
     match mode {
         AppearanceMode::System => is_dark_appearance(window_appearance),
@@ -166,6 +197,33 @@ fn window_appearance_override(mode: AppearanceMode) -> Option<WindowAppearance> 
         AppearanceMode::Light => Some(WindowAppearance::Light),
         AppearanceMode::Dark => Some(WindowAppearance::Dark),
     }
+}
+
+/// How long a passing notice stays up.
+const TOAST_TIME: Duration = Duration::from_secs(4);
+/// Long enough to press Undo.
+const UNDO_TIME: Duration = Duration::from_secs(8);
+/// Sound changes restart the stream, so wait for the last of a burst.
+const SOUND_SETTLE_TIME: Duration = Duration::from_millis(400);
+
+/// Where Unmute goes when the last volume is not known: nobody likes a shock.
+const QUIET_VOLUME: u8 = 30;
+
+/// A passing notice drawn over the page, so it never moves what is under it.
+struct Toast {
+    message: String,
+    until: Instant,
+    /// A library entry just removed and where it was, to put back on Undo.
+    removed: Option<(usize, Station)>,
+}
+
+/// A Discover search set aside while another tab is showing.
+struct SavedSearch {
+    text: String,
+    genre: Option<&'static str>,
+    rows: Vec<Station>,
+    /// Still loading, or failed, so ask again on return.
+    unfinished: Option<SearchQuery>,
 }
 
 enum DirectorySearch {
@@ -190,9 +248,21 @@ pub(crate) struct Desktop {
     library: Vec<Station>,
     featured: Vec<Station>,
     rows: Vec<Station>,
+    /// The list the current station was chosen from, which Previous and Next
+    /// follow whatever is on screen.
+    play_queue: Vec<Station>,
+    saved_search: Option<SavedSearch>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
+    /// The station or track list, which is one Tab stop with a row cursor.
+    list_focus: FocusHandle,
+    list_cursor: usize,
+    /// Cancel, in a question about deleting something.
+    cancel_focus: FocusHandle,
     input: Entity<InputState>,
+    volume: Entity<SliderState>,
+    audible_volume: u8,
+    sound_change_due: Option<Instant>,
     search: Option<DirectorySearch>,
     search_query: Option<SearchQuery>,
     last_failed_query: Option<SearchQuery>,
@@ -207,6 +277,7 @@ pub(crate) struct Desktop {
     license_scroll: ScrollHandle,
     showing_results: bool,
     alert: Option<DisplayableAlert>,
+    toast: Option<Toast>,
     last_error: Option<String>,
     default_artwork: Arc<Image>,
     artwork_manager: artwork::ArtworkManager,
@@ -220,6 +291,8 @@ pub(crate) struct Desktop {
     sleep_minutes: u64,
     sleep_remaining_secs: Option<u64>,
     launch_at_login: bool,
+    /// Which players were found when Diagnostics opened.
+    player_label: String,
     update_state: UpdateCheckState,
     update_fetch: Option<UpdateFetch>,
 }
@@ -240,7 +313,8 @@ impl Desktop {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Station name"));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(Tab::Discover.search_hint()));
         cx.subscribe_in(
             &input,
             window,
@@ -257,7 +331,7 @@ impl Desktop {
                 let next_dark = is_dark_appearance(window.appearance());
                 if this.is_dark != next_dark {
                     this.is_dark = next_dark;
-                    Theme::change(theme_mode(next_dark), Some(window), cx);
+                    apply_theme(next_dark, Some(window), cx);
                     cx.notify();
                 }
             }
@@ -307,6 +381,8 @@ impl Desktop {
                         }
                         this.sync_track(cx);
                         this.poll_sleep_timer(cx);
+                        this.poll_sound_change(cx);
+                        this.poll_toast(cx);
                         #[cfg(target_os = "linux")]
                         for command in rx.try_iter() {
                             this.command(command, cx);
@@ -327,11 +403,40 @@ impl Desktop {
             async {}
         })
         .detach();
+        // The control with the focus can go away: a tab changes, a question is
+        // answered, a list empties. Without this, no key would reach us again.
+        cx.on_focus_lost(window, |this, window, cx| {
+            this.focus.focus(window, cx);
+            window.defer(cx, |window, _| window.refresh());
+        })
+        .detach();
 
         let store = FileStore::from_env();
         let config = store.load_config_or_default();
         let app_state = store.load_state_or_default();
         let is_dark = resolve_is_dark(config.appearance, window.appearance());
+        let volume = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .step(5.)
+                .default_value(f32::from(config.volume_percent))
+        });
+        cx.subscribe_in(
+            &volume,
+            window,
+            |this, _, event: &SliderEvent, window, cx| match event {
+                SliderEvent::Change(value) => {
+                    this.config.volume_percent = slider_percent(value.end());
+                    cx.notify();
+                }
+                SliderEvent::Release(value) => {
+                    this.settle_focus(window, cx);
+                    this.set_volume_percent(slider_percent(value.end()), cx);
+                }
+            },
+        )
+        .detach();
         let mut featured = featured;
         let cached_popular = if featured.len() > 1 {
             store.load_popular_cache()
@@ -352,12 +457,23 @@ impl Desktop {
             })
             .flatten();
 
+        // Pick up where the last session left off, without playing.
+        let cued = app_state
+            .last_station_url
+            .as_ref()
+            .and_then(|url| {
+                app_state
+                    .recent_stations
+                    .iter()
+                    .chain(&library)
+                    .chain(&featured)
+                    .find(|station| &station.url == url)
+            })
+            .unwrap_or(&featured[0])
+            .clone();
+
         let mut desktop = Self {
-            player: Player::with_options(
-                featured[0].clone(),
-                config.equalizer_preset,
-                config.volume_percent,
-            ),
+            player: Player::with_options(cued, config.equalizer_preset, config.volume_percent),
             state: PlaybackState::Stopped,
             #[cfg(target_os = "linux")]
             mpris,
@@ -367,10 +483,21 @@ impl Desktop {
             path,
             library,
             rows: featured.clone(),
+            play_queue: featured.clone(),
+            saved_search: None,
             featured,
             scroll: UniformListScrollHandle::new(),
             focus,
+            list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            list_cursor: 0,
+            cancel_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             input,
+            volume,
+            audible_volume: match config.volume_percent {
+                0 => QUIET_VOLUME,
+                volume => volume,
+            },
+            sound_change_due: None,
             search: None,
             search_query: None,
             last_failed_query: None,
@@ -385,6 +512,7 @@ impl Desktop {
             license_scroll: ScrollHandle::new(),
             showing_results: false,
             alert: None,
+            toast: None,
             last_error: None,
             default_artwork: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
@@ -401,20 +529,57 @@ impl Desktop {
             sleep_minutes: 0,
             sleep_remaining_secs: None,
             launch_at_login: login_item::is_enabled(),
+            player_label: String::new(),
             update_state: UpdateCheckState::Idle,
             update_fetch: None,
         };
         desktop.apply_window_appearance(window);
         desktop.apply_color_appearance(window, cx);
         desktop.prefetch_visible_favicons();
+        // Say what is missing before the first Play, not after it fails.
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { has_audio_player() })
+                .await;
+            if !found {
+                let _ = this.update(cx, |this, cx| {
+                    if this.alert.is_none() {
+                        this.alert = Some(DisplayableAlert::MissingAudioBackend { details: None });
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         desktop
     }
 
-    fn set_notice(&mut self, title: impl Into<String>, message: impl Into<String>) {
-        self.alert = Some(DisplayableAlert::Notice {
-            title: title.into(),
+    fn set_notice(&mut self, message: impl Into<String>) {
+        self.toast = Some(Toast {
             message: message.into(),
+            until: Instant::now() + TOAST_TIME,
+            removed: None,
         });
+    }
+
+    fn poll_toast(&mut self, cx: &mut Context<Self>) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| Instant::now() >= toast.until)
+        {
+            self.toast = None;
+            cx.notify();
+        }
+    }
+
+    /// Give the player keys back after a click. Someone working from the
+    /// keyboard keeps their place instead.
+    pub(crate) fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.last_input_was_keyboard() {
+            self.focus.focus(window, cx);
+        }
     }
 
     fn set_last_error(&mut self, raw: impl AsRef<str>) {
@@ -428,6 +593,53 @@ impl Desktop {
             operation: operation.to_owned(),
             details,
         });
+    }
+
+    /// For failures that have nothing to do with ShoutKit's own data.
+    fn set_operation_error(
+        &mut self,
+        operation: &str,
+        suggestion: &str,
+        error: &dyn std::fmt::Display,
+    ) {
+        let details = error.to_string();
+        self.set_last_error(format!("{operation}: {details}"));
+        self.alert = Some(DisplayableAlert::OperationFailed {
+            operation: operation.to_owned(),
+            suggestion: suggestion.to_owned(),
+            details,
+        });
+    }
+
+    fn undo_removal(&mut self, cx: &mut Context<Self>) {
+        if let Some((index, station)) = self.toast.take().and_then(|toast| toast.removed) {
+            match restore_to_library(&self.path, index, station) {
+                Ok(library) => self.set_library(library, cx),
+                Err(error) => self.set_storage_error("update library", &error),
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_library(&mut self, library: Vec<Station>, cx: &mut Context<Self>) {
+        self.library = library;
+        if self.tab == Tab::Library {
+            self.rows = self.matching_rows(cx);
+            self.list_cursor = self.list_cursor.min(self.rows.len().saturating_sub(1));
+        }
+        self.clear_transient_alert();
+    }
+
+    fn toggle_mute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let volume = if self.config.volume_percent == 0 {
+            self.audible_volume
+        } else {
+            0
+        };
+        self.volume.update(cx, |slider, cx| {
+            slider.set_value(f32::from(volume), window, cx);
+        });
+        self.set_volume_percent(volume, cx);
     }
 
     fn record_playback_error(&mut self, details: &str) {
@@ -457,7 +669,7 @@ impl Desktop {
     fn apply_color_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_window_appearance(window_appearance_override(self.config.appearance));
         self.is_dark = resolve_is_dark(self.config.appearance, window.appearance());
-        Theme::change(theme_mode(self.is_dark), Some(window), cx);
+        apply_theme(self.is_dark, Some(window), cx);
     }
 
     pub(crate) fn set_appearance_mode(
@@ -551,7 +763,11 @@ impl Desktop {
         if self.sleep_timer.poll_expired(now) {
             self.sleep_minutes = 0;
             self.sleep_remaining_secs = None;
-            self.set_playing(false, cx);
+            if self.player.active() {
+                self.set_notice("The sleep timer stopped playback.");
+                self.set_playing(false, cx);
+            }
+            cx.notify();
             return;
         }
         let remaining = self.sleep_timer.remaining(now).map(|d| d.as_secs());
@@ -595,25 +811,51 @@ impl Desktop {
         self.set_equalizer_preset(next, cx);
     }
 
+    /// Restart once a burst of volume or equalizer changes is over.
+    fn restart_when_settled(&mut self) {
+        self.sound_change_due = self
+            .player
+            .active()
+            .then(|| Instant::now() + SOUND_SETTLE_TIME);
+    }
+
+    fn poll_sound_change(&mut self, cx: &mut Context<Self>) {
+        if self
+            .sound_change_due
+            .is_some_and(|due| Instant::now() >= due)
+        {
+            self.sound_change_due = None;
+            self.restart_active_playback();
+            self.sync(cx);
+        }
+    }
+
     pub(crate) fn set_equalizer_preset(&mut self, preset: EqualizerPreset, cx: &mut Context<Self>) {
+        if self.config.equalizer_preset == preset {
+            return;
+        }
         self.config.equalizer_preset = preset;
         if let Err(error) = self.store.save_config(&self.config) {
             self.set_storage_error("save settings", &error);
         }
         self.player.set_equalizer(preset);
-        self.restart_active_playback();
-        self.sync(cx);
+        self.restart_when_settled();
+        cx.notify();
     }
 
     pub(crate) fn set_volume_percent(&mut self, volume: u8, cx: &mut Context<Self>) {
         let clamped = volume.min(100);
         self.config.volume_percent = clamped;
+        if clamped > 0 {
+            self.audible_volume = clamped;
+        }
         if let Err(error) = self.store.save_config(&self.config) {
             self.set_storage_error("save settings", &error);
         }
-        self.player.set_volume_percent(clamped);
-        self.restart_active_playback();
-        self.sync(cx);
+        if self.player.set_volume_percent(clamped) {
+            self.restart_when_settled();
+        }
+        cx.notify();
     }
 
     fn toggle_album_artwork(&mut self, cx: &mut Context<Self>) {
@@ -643,44 +885,51 @@ impl Desktop {
         cx.notify();
     }
 
-    fn clear_recents(&mut self, cx: &mut Context<Self>) {
-        match self.recent_view {
-            RecentView::Stations => {
-                self.app_state.recent_stations.clear();
-                if let Err(error) = self.store.save_state(&self.app_state) {
-                    self.set_storage_error("clear recent stations", &error);
-                } else {
-                    self.alert = None;
-                }
-                if self.tab == Tab::Recent {
-                    self.filter(cx);
-                } else {
-                    cx.notify();
-                }
-            }
-            RecentView::Tracks => {
-                self.request_clear_all_history(cx);
-            }
-        }
+    fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_clear_history(
+            match self.recent_view {
+                RecentView::Stations => HistoryScope::RecentStations,
+                RecentView::Tracks => HistoryScope::HeardTracks,
+            },
+            window,
+            cx,
+        );
     }
 
-    pub(crate) fn request_clear_all_history(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn request_clear_history(
+        &mut self,
+        scope: HistoryScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.alert = Some(DisplayableAlert::ConfirmClearHistory {
+            scope,
+            recent_count: self.app_state.recent_stations.len(),
             heard_count: self.app_state.heard_tracks.len(),
         });
+        if window.last_input_was_keyboard() {
+            self.cancel_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
-    fn execute_clear_all_history(&mut self, cx: &mut Context<Self>) {
-        self.app_state.recent_stations.clear();
-        self.app_state.heard_tracks.clear();
+    fn clear_history(&mut self, scope: HistoryScope, cx: &mut Context<Self>) {
+        if scope != HistoryScope::HeardTracks {
+            self.app_state.recent_stations.clear();
+            self.app_state.last_station_url = None;
+        }
+        if scope != HistoryScope::RecentStations {
+            self.app_state.heard_tracks.clear();
+        }
         if let Err(error) = self.store.save_state(&self.app_state) {
             self.set_storage_error("clear history", &error);
         } else {
-            self.set_notice(
-                "History Cleared",
-                "Removed recent stations and heard tracks.",
-            );
+            self.alert = None;
+            self.set_notice(match scope {
+                HistoryScope::RecentStations => "Removed your recent stations.",
+                HistoryScope::HeardTracks => "Removed your heard tracks.",
+                HistoryScope::All => "Removed your recent stations and heard tracks.",
+            });
         }
         if self.tab == Tab::Recent {
             self.filter(cx);
@@ -694,14 +943,6 @@ impl Desktop {
         match login_item::set_enabled(next) {
             Ok(enabled) => {
                 self.launch_at_login = enabled;
-                self.set_notice(
-                    "Launch on Login Updated",
-                    if enabled {
-                        "ShoutKit will open at login."
-                    } else {
-                        "Launch on login disabled."
-                    },
-                );
             }
             Err(error) => {
                 tracing::warn!(%error, "launch-at-login update failed");
@@ -712,7 +953,11 @@ impl Desktop {
                         details: Some(error.to_string()),
                     });
                 } else {
-                    self.set_storage_error("update launch on login", &error);
+                    self.set_operation_error(
+                        "Change Open at Login",
+                        "Check your system's startup settings.",
+                        &error,
+                    );
                 }
             }
         }
@@ -725,11 +970,27 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Moving between settings tabs leaves the pressed tab on screen; every
+        // other way in or out removes whatever had the focus.
+        let between_tabs = self.tab == Tab::Settings
+            && self.settings_view != SettingsView::Licenses
+            && view != SettingsView::Licenses;
+        self.set_search_aside(cx);
+        if self.tab != Tab::Settings {
+            self.clear_transient_alert();
+        }
+        if view == SettingsView::Diagnostics {
+            self.player_label = detect_audio_backends();
+        }
         self.tab = Tab::Settings;
         self.settings_view = view;
         self.launch_at_login = login_item::is_enabled();
         self.settings_scroll.scroll_to_item(0);
-        self.focus.focus(window, cx);
+        if between_tabs {
+            self.settle_focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -745,20 +1006,17 @@ impl Desktop {
             .get(self.selected_license)
             .unwrap_or(&BUNDLED_LICENSES[0]);
         cx.write_to_clipboard(ClipboardItem::new_string(license.text.to_owned()));
-        self.set_notice(
-            "License Copied",
-            format!("Copied {} ({}) license.", license.name, license.spdx),
-        );
+        self.set_notice(format!("Copied the {} license.", license.spdx));
         cx.notify();
     }
 
     pub(crate) fn copy_library_m3u(&mut self, cx: &mut Context<Self>) {
         let playlist = export_to_m3u(&self.library);
         cx.write_to_clipboard(ClipboardItem::new_string(playlist));
-        self.set_notice(
-            "Playlist Copied",
-            format!("Copied {} stations as M3U.", self.library.len()),
-        );
+        self.set_notice(format!(
+            "Copied {} as an M3U playlist.",
+            station_count(self.library.len())
+        ));
         cx.notify();
     }
 
@@ -766,13 +1024,17 @@ impl Desktop {
         match export_to_json(&self.library) {
             Ok(json) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(json));
-                self.set_notice(
-                    "Backup Copied",
-                    format!("Copied {} stations as JSON.", self.library.len()),
-                );
+                self.set_notice(format!(
+                    "Copied {} as JSON.",
+                    station_count(self.library.len())
+                ));
             }
             Err(error) => {
-                self.set_storage_error("export library as JSON", &error);
+                self.set_operation_error(
+                    "Copy the Library",
+                    "Try saving a backup instead.",
+                    &error,
+                );
             }
         }
         cx.notify();
@@ -783,9 +1045,8 @@ impl Desktop {
             .store
             .config_dir()
             .map_or_else(|| self.path.clone(), PathBuf::from);
-        let label = target.display().to_string();
-        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
-        self.set_notice("Path Copied", format!("Copied path: {label}"));
+        cx.write_to_clipboard(ClipboardItem::new_string(target.display().to_string()));
+        self.set_notice("Copied the data folder path.");
         cx.notify();
     }
 
@@ -796,14 +1057,18 @@ impl Desktop {
             .map_or_else(|| self.path.clone(), PathBuf::from);
         if let Err(error) = reveal_in_file_manager(&target) {
             tracing::warn!(%error, path = %target.display(), "failed to reveal data folder");
-            self.set_storage_error("reveal data folder", &error);
+            self.set_operation_error(
+                "Open the Data Folder",
+                "Copy its path and open it yourself.",
+                &error,
+            );
             cx.notify();
         }
     }
 
     pub(crate) fn reveal_log_file(&mut self, cx: &mut Context<Self>) {
         let Some(log_path) = log_file_path() else {
-            self.set_notice("Log File Unavailable", "Logging is currently stderr only.");
+            self.set_notice("There is no log file yet.");
             cx.notify();
             return;
         };
@@ -816,7 +1081,11 @@ impl Desktop {
         };
         if let Err(error) = reveal_in_file_manager(&target) {
             tracing::warn!(%error, path = %target.display(), "failed to reveal log file");
-            self.set_storage_error("reveal log file", &error);
+            self.set_operation_error(
+                "Open the Log File",
+                "Its location is in Settings, under Diagnostics.",
+                &error,
+            );
             cx.notify();
         }
     }
@@ -847,10 +1116,7 @@ impl Desktop {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(report));
-                this.set_notice(
-                    "Diagnostics Copied",
-                    "Copied redacted diagnostics report to the clipboard.",
-                );
+                this.set_notice("Copied the diagnostics report.");
                 cx.notify();
             });
         })
@@ -882,14 +1148,15 @@ impl Desktop {
                 match result {
                     Ok(()) => {
                         tracing::info!(file = %display_name, "exported diagnostics report");
-                        this.set_notice(
-                            "Diagnostics Exported",
-                            format!("Saved redacted report to {display_name}."),
-                        );
+                        this.set_notice(format!("Saved the diagnostics report to {display_name}."));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "diagnostics export failed");
-                        this.set_storage_error("export diagnostics", &error);
+                        this.set_operation_error(
+                            "Export Diagnostics",
+                            "Choose another folder and try again.",
+                            &error,
+                        );
                     }
                 }
                 cx.notify();
@@ -993,31 +1260,34 @@ impl Desktop {
                     .and_then(DisplayableAlert::copyable_details)
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(details));
-                    self.set_notice("Details Copied", "Copied sanitized error details.");
+                    self.set_notice("Copied the error details.");
                     cx.notify();
                 }
             }
             AlertAction::CopyInstallCommand => {
-                let cmd = audio_backend_install_command();
-                cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_owned()));
-                self.set_notice("Install Command Copied", format!("Run: {cmd}"));
-                cx.notify();
+                if let Some(command) = audio_backend_install_command() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()));
+                    self.set_notice(format!("Copied “{command}”."));
+                    cx.notify();
+                }
             }
+            AlertAction::OpenPlayerDownload => cx.open_url(PLAYER_DOWNLOAD_URL),
             AlertAction::OpenLoginItemsSettings => {
                 #[cfg(target_os = "macos")]
                 cx.open_url(login_item::LOGIN_ITEMS_SETTINGS_URL);
                 #[cfg(not(target_os = "macos"))]
                 {
-                    self.set_notice(
-                        "Login Items",
-                        "Open your system startup settings to allow ShoutKit.",
-                    );
+                    self.set_notice("Open your system startup settings to allow ShoutKit.");
                     cx.notify();
                 }
             }
             AlertAction::RevealDataFolder => self.reveal_data_folder(cx),
             AlertAction::ExportDiagnostics => self.export_diagnostics_dialog(window, cx),
-            AlertAction::ConfirmClearHistory => self.execute_clear_all_history(cx),
+            AlertAction::ConfirmClearHistory => {
+                if let Some(DisplayableAlert::ConfirmClearHistory { scope, .. }) = self.alert {
+                    self.clear_history(scope, cx);
+                }
+            }
             AlertAction::Dismiss => {
                 self.alert = None;
                 cx.notify();
@@ -1053,11 +1323,15 @@ impl Desktop {
                             this.filter(cx);
                         }
                         tracing::info!(added, parsed, skipped, "imported station library file");
-                        this.set_notice("Import Complete", status);
+                        this.set_notice(status);
                     }
                     Err(error) => {
                         tracing::warn!(%error, "library import failed");
-                        this.set_storage_error("import stations", &error);
+                        this.set_operation_error(
+                            "Import Stations",
+                            "Choose a PLS, M3U or JSON file with radio stations in it.",
+                            &error,
+                        );
                     }
                 }
                 cx.notify();
@@ -1090,14 +1364,18 @@ impl Desktop {
                 match result {
                     Ok(()) => {
                         tracing::info!(count, "exported station library backup");
-                        this.set_notice(
-                            "Backup Saved",
-                            format!("Saved {count} stations to {display_name}."),
-                        );
+                        this.set_notice(format!(
+                            "Saved {} to {display_name}.",
+                            station_count(count)
+                        ));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "library backup failed");
-                        this.set_storage_error("save station backup", &error);
+                        this.set_operation_error(
+                            "Save the Backup",
+                            "Choose another folder and try again.",
+                            &error,
+                        );
                     }
                 }
                 cx.notify();
@@ -1115,7 +1393,7 @@ impl Desktop {
             None => track.title.clone(),
         };
         cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
-        self.set_notice("Track Copied", format!("Copied \"{label}\""));
+        self.set_notice(format!("Copied “{label}”."));
         cx.notify();
     }
 
@@ -1124,7 +1402,9 @@ impl Desktop {
         if let Err(error) = self.store.save_state(&self.app_state) {
             self.set_storage_error("save recent stations", &error);
         }
-        if self.tab == Tab::Recent {
+        // Leave the visible order alone: moving the station to the top here
+        // would make Next bounce between the two newest stations.
+        if self.tab == Tab::Recent && !self.rows.iter().any(|s| s.url == station.url) {
             self.filter(cx);
         }
     }
@@ -1215,6 +1495,7 @@ impl Desktop {
     }
 
     fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        self.sound_change_due = None;
         let result = if playing {
             let station = self.player.current.clone();
             let res = self.player.play(station.clone());
@@ -1223,6 +1504,8 @@ impl Desktop {
             }
             res
         } else {
+            // A timer left running would cut off whatever plays next.
+            self.set_sleep_timer_minutes(0, cx);
             self.last_raw_track = None;
             self.now_playing = None;
             self.artwork_manager.clear_album_art();
@@ -1236,10 +1519,17 @@ impl Desktop {
         self.sync(cx);
     }
 
+    /// Play a row of the list on screen, which Previous and Next then follow.
     pub(crate) fn tune(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(station) = self.rows.get(index).cloned() else {
             return;
         };
+        self.play_queue.clone_from(&self.rows);
+        self.play_station(&station, cx);
+    }
+
+    fn play_station(&mut self, station: &Station, cx: &mut Context<Self>) {
+        self.sound_change_due = None;
         self.last_raw_track = None;
         self.now_playing = None;
         self.artwork_manager.clear_album_art();
@@ -1248,12 +1538,17 @@ impl Desktop {
         }
         let result = self.player.play(station.clone());
         if result.is_ok() {
-            self.record_recent(&station, cx);
+            self.record_recent(station, cx);
             self.alert = None;
         } else if let Err(error) = result {
             self.record_playback_error(&error.to_string());
         }
-        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        if !self.showing_tracks()
+            && let Some(row) = self.rows.iter().position(|s| s.url == station.url)
+        {
+            self.list_cursor = row;
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         self.sync(cx);
     }
 
@@ -1267,8 +1562,9 @@ impl Desktop {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(i) = self.player.adjacent(&self.rows, forward) {
-            self.tune(i, cx);
+        if let Some(i) = self.player.adjacent(&self.play_queue, forward) {
+            let station = self.play_queue[i].clone();
+            self.play_station(&station, cx);
         }
     }
 
@@ -1277,17 +1573,59 @@ impl Desktop {
             self.open_settings(SettingsView::General, window, cx);
             return;
         }
+        self.settle_focus(window, cx);
+        if tab == self.tab {
+            return;
+        }
+        self.set_search_aside(cx);
         self.tab = tab;
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.focus.focus(window, cx);
-        self.filter(cx);
+        self.clear_transient_alert();
+        let saved = (tab == Tab::Discover)
+            .then(|| self.saved_search.take())
+            .flatten();
+        let text = saved.as_ref().map_or("", |s| s.text.as_str()).to_owned();
+        self.input.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.set_placeholder(tab.search_hint(), window, cx);
+        });
+        let Some(saved) = saved else {
+            self.filter(cx);
+            return;
+        };
+        self.active_genre = saved.genre;
+        self.showing_results = true;
+        self.rows = saved.rows;
+        self.list_cursor = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if let Some(query) = saved.unfinished {
+            self.start_directory_query(&query, 0, cx);
+        }
+        cx.notify();
+    }
+
+    /// Keep Discover's results for the way back, and stop loading into a list
+    /// that is no longer on screen.
+    fn set_search_aside(&mut self, cx: &Context<Self>) {
+        if self.tab != Tab::Discover || !self.showing_results {
+            return;
+        }
+        self.search = None;
+        let unfinished = self.search_query.take().or(self.last_failed_query.take());
+        self.saved_search = Some(SavedSearch {
+            text: self.input.read(cx).value().to_string(),
+            genre: self.active_genre,
+            rows: self.rows.clone(),
+            unfinished,
+        });
     }
 
     fn clear_transient_alert(&mut self) {
         if matches!(
             self.alert,
-            Some(DisplayableAlert::DirectoryUnavailable { .. } | DisplayableAlert::Notice { .. })
+            Some(
+                DisplayableAlert::DirectoryUnavailable { .. }
+                    | DisplayableAlert::ConfirmClearHistory { .. }
+            )
         ) {
             self.alert = None;
         }
@@ -1301,23 +1639,28 @@ impl Desktop {
         self.active_genre = None;
         self.showing_results = false;
         self.clear_transient_alert();
+        self.rows = self.matching_rows(cx);
+        self.list_cursor = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.prefetch_visible_favicons();
+        cx.notify();
+    }
+
+    fn matching_rows(&self, cx: &Context<Self>) -> Vec<Station> {
         let text = self.input.read(cx).value().trim().to_lowercase();
         let source = match self.tab {
             Tab::Discover => &self.featured,
             Tab::Recent => &self.app_state.recent_stations,
             Tab::Library => &self.library,
-            Tab::Settings => return,
+            Tab::Settings => return self.rows.clone(),
         };
-        self.rows = source
+        source
             .iter()
             .filter(|s| {
                 s.name.to_lowercase().contains(&text) || s.genre.to_lowercase().contains(&text)
             })
             .cloned()
-            .collect();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.prefetch_visible_favicons();
-        cx.notify();
+            .collect()
     }
 
     fn select_genre(
@@ -1326,8 +1669,12 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.focus.focus(window, cx);
-        if self.active_genre == genre && (genre.is_none() || self.showing_results) {
+        self.settle_focus(window, cx);
+        let unchanged = match genre {
+            Some(_) => self.active_genre == genre && self.showing_results,
+            None => !self.showing_results && self.input.read(cx).value().is_empty(),
+        };
+        if unchanged && self.last_failed_query.is_none() {
             return;
         }
         self.input
@@ -1345,6 +1692,7 @@ impl Desktop {
             return;
         }
         self.recent_view = view;
+        self.list_cursor = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -1355,7 +1703,6 @@ impl Desktop {
             self.input.update(cx, |input, cx| input.focus(window, cx));
             return;
         }
-        self.focus.focus(window, cx);
         if self.tab != Tab::Discover || self.search.is_some() {
             return;
         }
@@ -1381,6 +1728,7 @@ impl Desktop {
     ) {
         self.showing_results = true;
         self.rows.clear();
+        self.list_cursor = 0;
         self.clear_transient_alert();
         self.search_query = Some(query.clone());
         self.last_failed_query = None;
@@ -1498,7 +1846,11 @@ impl Desktop {
             fetched_unix_secs: now_unix_secs(),
             stations: popular.clone(),
         });
+        let queue_is_featured = self.play_queue == self.featured;
         merge_stations(&mut self.featured, popular);
+        if queue_is_featured {
+            self.play_queue.clone_from(&self.featured);
+        }
         if self.tab == Tab::Discover
             && !self.showing_results
             && self.search.is_none()
@@ -1510,20 +1862,76 @@ impl Desktop {
         }
     }
 
+    fn is_saved(&self, station: &Station) -> bool {
+        self.library.iter().any(|s| s.url == station.url)
+    }
+
     fn save(&mut self, station: Station, cx: &mut Context<Self>) {
-        let saved = self.library.iter().any(|s| s.url == station.url);
+        let saved = self.is_saved(&station);
         match change_library(&self.path, station, !saved) {
-            Ok(library) => {
-                self.library = library;
-                if self.tab == Tab::Library {
-                    self.filter(cx);
-                }
-                self.clear_transient_alert();
+            Ok((library, removed)) => {
+                self.set_library(library, cx);
+                self.toast = removed.map(|removed| Toast {
+                    message: format!("Removed {} from your library.", removed.1.name),
+                    until: Instant::now() + UNDO_TIME,
+                    removed: Some(removed),
+                });
             }
             Err(error) => self.set_storage_error("update library", &error),
         }
         cx.notify();
     }
+
+    /// The row under the list cursor while the list has the focus, else the
+    /// station on the deck.
+    fn toggle_saved(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let in_list = self.list_focus.is_focused(window) && !self.showing_tracks();
+        let station = in_list
+            .then(|| self.rows.get(self.list_cursor).cloned())
+            .flatten()
+            .unwrap_or_else(|| self.player.current.clone());
+        self.save(station, cx);
+    }
+
+    fn showing_tracks(&self) -> bool {
+        self.tab == Tab::Recent && self.recent_view == RecentView::Tracks
+    }
+
+    fn list_len(&self) -> usize {
+        if self.showing_tracks() {
+            self.app_state.heard_tracks.len()
+        } else {
+            self.rows.len()
+        }
+    }
+
+    fn move_list_cursor(&mut self, to: usize, cx: &mut Context<Self>) {
+        self.list_cursor = to.min(self.list_len().saturating_sub(1));
+        self.scroll
+            .scroll_to_item(self.list_cursor, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// What clicking the row does: copy a track, or play or stop a station.
+    fn activate_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.list_cursor = index;
+        if self.showing_tracks() {
+            self.copy_heard_track(index, cx);
+        } else if self
+            .rows
+            .get(index)
+            .is_some_and(|s| self.player.active() && s.url == self.player.current.url)
+        {
+            self.set_playing(false, cx);
+        } else {
+            self.tune(index, cx);
+        }
+    }
+}
+
+fn slider_percent(value: f32) -> u8 {
+    // In range and rounded, so the cast cannot truncate.
+    value.round().clamp(0., 100.) as u8
 }
 
 struct LibraryImportSummary {
@@ -1536,21 +1944,19 @@ struct LibraryImportSummary {
 impl LibraryImportSummary {
     fn status_message(&self) -> String {
         if self.added > 0 {
+            let added = station_count(self.added);
             if self.skipped > 0 {
                 format!(
-                    "Imported {} new stations ({} invalid entries skipped).",
-                    self.added, self.skipped
+                    "Added {added}. Skipped {} that could not be read.",
+                    self.skipped
                 )
             } else {
-                format!("Imported {} new stations into Library.", self.added)
+                format!("Added {added} to your library.")
             }
         } else if self.parsed > 0 {
-            format!(
-                "All {} stations from file are already in Library.",
-                self.parsed
-            )
+            "Every station in that file is already in your library.".to_owned()
         } else {
-            "No valid stations found in selected file.".to_owned()
+            "That file has no stations ShoutKit can play.".to_owned()
         }
     }
 }
@@ -1573,17 +1979,39 @@ fn import_stations_into_store(
 }
 
 // Reopen before edits so CLI imports since launch survive a bookmark change.
-fn change_library(path: &std::path::Path, station: Station, save: bool) -> Result<Vec<Station>> {
+/// The library afterwards, and the entry a removal took out of it with its
+/// place. That entry can differ from `station`, which only shares its stream.
+type LibraryChange = (Vec<Station>, Option<(usize, Station)>);
+
+fn change_library(path: &std::path::Path, station: Station, save: bool) -> Result<LibraryChange> {
     let mut repo = JsonStationRepository::open(path)?;
-    let existing = repo.list().into_iter().find(|s| s.url == station.url);
+    let existing = repo
+        .list()
+        .into_iter()
+        .enumerate()
+        .find(|(_, s)| s.url == station.url);
+    let mut removed = None;
     match (save, existing) {
         (true, None) => {
             repo.add(station)?;
         }
         (false, Some(entry)) => {
-            repo.remove(&entry.id)?;
+            repo.remove(&entry.1.id)?;
+            removed = Some(entry);
         }
         _ => {}
+    }
+    Ok((repo.list(), removed))
+}
+
+fn restore_to_library(
+    path: &std::path::Path,
+    index: usize,
+    station: Station,
+) -> Result<Vec<Station>> {
+    let mut repo = JsonStationRepository::open(path)?;
+    if !repo.list().iter().any(|s| s.url == station.url) {
+        repo.insert(index, station)?;
     }
     Ok(repo.list())
 }
@@ -1648,13 +2076,31 @@ fn open_main_window(
             cx.set_global(DesktopWindow(desktop.downgrade()));
             let closing = desktop.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
+                if hide_instead_of_close(&closing, cx) {
+                    return false;
+                }
                 let _ = closing.update(cx, |this, _| this.shutdown());
                 true
             });
             on_open(desktop.clone(), window, cx);
-            cx.new(|cx| Root::new(desktop, window, cx))
+            // Root would paint its own solid page under the glass. Desktop always
+            // draws a backdrop, so nothing else is needed.
+            cx.new(|cx| Root::new(desktop, window, cx).bg(gpui::transparent_black()))
         },
     )
+}
+
+/// A Mac app keeps playing when its window closes, and the Dock icon brings
+/// the window back. Elsewhere closing the window quits.
+fn hide_instead_of_close(desktop: &WeakEntity<Desktop>, cx: &mut App) -> bool {
+    let playing = cfg!(target_os = "macos")
+        && desktop
+            .read_with(cx, |this, _| this.player.active())
+            .unwrap_or(false);
+    if playing {
+        cx.hide();
+    }
+    playing
 }
 
 fn reload_library_or_fallback(path: &std::path::Path, fallback: Vec<Station>) -> Vec<Station> {
@@ -1682,6 +2128,18 @@ fn reopen_main_window_if_needed(cx: &mut App) {
     })
     .detach();
     cx.activate(true);
+}
+
+/// Run `f` on the open window once the current event is done with it.
+///
+/// A menu item or shortcut arrives while its window is being updated, and GPUI
+/// refuses to update that window again from inside, without saying so.
+fn with_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        if let Some(window) = cx.windows().first().copied() {
+            let _ = window.update(cx, |_, window, cx| f(window, cx));
+        }
+    });
 }
 
 fn ensure_window_and_update(cx: &mut App, f: fn(&mut Desktop, &mut Window, &mut Context<Desktop>)) {
@@ -1714,11 +2172,9 @@ fn ensure_window_and_update(cx: &mut App, f: fn(&mut Desktop, &mut Window, &mut 
     else {
         return;
     };
-    if let Some(window) = cx.windows().first().copied() {
-        let _ = window.update(cx, |_, window, cx| {
-            entity.update(cx, |desktop, cx| f(desktop, window, cx));
-        });
-    }
+    with_window(cx, move |window, cx| {
+        entity.update(cx, |desktop, cx| f(desktop, window, cx));
+    });
 }
 
 fn register_menu_actions(cx: &mut App) {
@@ -1730,12 +2186,20 @@ fn register_menu_actions(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", MinimizeWindow, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-d", ToggleSaved, None),
+        KeyBinding::new("cmd-1", ShowDiscover, None),
+        KeyBinding::new("cmd-2", ShowRecent, None),
+        KeyBinding::new("cmd-3", ShowLibrary, None),
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-q", QuitApp, None),
         KeyBinding::new("ctrl-w", CloseWindow, None),
+        KeyBinding::new("ctrl-d", ToggleSaved, None),
+        KeyBinding::new("ctrl-1", ShowDiscover, None),
+        KeyBinding::new("ctrl-2", ShowRecent, None),
+        KeyBinding::new("ctrl-3", ShowLibrary, None),
     ]);
 
     cx.on_action(|_: &OpenSettings, cx| {
@@ -1767,19 +2231,20 @@ fn register_menu_actions(cx: &mut App) {
     cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
     cx.on_action(|_: &MinimizeWindow, cx| {
-        if let Some(window) = cx.windows().first().copied() {
-            let _ = window.update(cx, |_, window, _| window.minimize_window());
-        }
+        with_window(cx, |window, _| window.minimize_window());
     });
     cx.on_action(|_: &ZoomWindow, cx| {
-        if let Some(window) = cx.windows().first().copied() {
-            let _ = window.update(cx, |_, window, _| window.zoom_window());
-        }
+        with_window(cx, |window, _| window.zoom_window());
     });
     cx.on_action(|_: &CloseWindow, cx| {
-        if let Some(window) = cx.windows().first().copied() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+        if let Some(desktop) = cx
+            .try_global::<DesktopWindow>()
+            .map(|global| global.0.clone())
+            && hide_instead_of_close(&desktop, cx)
+        {
+            return;
         }
+        with_window(cx, |window, _| window.remove_window());
     });
     cx.on_action(|_: &RevealLogFile, cx| {
         ensure_window_and_update(cx, |desktop, _, cx| desktop.reveal_log_file(cx));
@@ -1814,6 +2279,9 @@ fn register_menu_actions(cx: &mut App) {
     });
     cx.on_action(|_: &NextStation, cx| {
         ensure_window_and_update(cx, |desktop, _, cx| desktop.step(true, cx));
+    });
+    cx.on_action(|_: &ToggleSaved, cx| {
+        ensure_window_and_update(cx, |desktop, window, cx| desktop.toggle_saved(window, cx));
     });
     cx.on_action(|_: &ToggleGlass, cx| {
         ensure_window_and_update(cx, |desktop, window, cx| {
@@ -1866,7 +2334,7 @@ pub(crate) fn run_with_close_policy(
         let initial_config = FileStore::from_env().load_config_or_default();
         cx.set_window_appearance(window_appearance_override(initial_config.appearance));
         let initial_dark = resolve_is_dark(initial_config.appearance, cx.window_appearance());
-        Theme::change(theme_mode(initial_dark), None, cx);
+        apply_theme(initial_dark, None, cx);
         cx.set_global(AppLaunchContext {
             path: path.clone(),
             library: library.clone(),
@@ -1936,10 +2404,30 @@ mod tests {
         let picks = directory::featured()?;
         change_library(&path, picks[0].clone(), true)?;
         JsonStationRepository::open(&path)?.add(picks[1].clone())?;
-        let remaining = change_library(&path, picks[0].clone(), false)?;
+        let (remaining, _) = change_library(&path, picks[0].clone(), false)?;
         assert!(remaining.contains(&picks[1]));
         assert!(!remaining.contains(&picks[0]));
         assert_eq!(JsonStationRepository::open(&path)?.list(), remaining);
+        Ok(())
+    }
+
+    #[test]
+    fn undo_puts_the_same_entry_back_where_it_was() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stations.json");
+        let picks = directory::featured()?;
+        for station in &picks[..3] {
+            change_library(&path, station.clone(), true)?;
+        }
+        let before = JsonStationRepository::open(&path)?.list();
+        // The same stream under the name a search would give it.
+        let found = Station::new("Another Name", picks[1].url.as_ref(), "Other")
+            .map_err(anyhow::Error::msg)?;
+        let (_, removed) = change_library(&path, found, false)?;
+        let (index, station) = removed.ok_or_else(|| anyhow::anyhow!("nothing was removed"))?;
+        assert_eq!(station, picks[1]);
+        assert_eq!(before[index], station);
+        assert_eq!(restore_to_library(&path, index, station)?, before);
         Ok(())
     }
 

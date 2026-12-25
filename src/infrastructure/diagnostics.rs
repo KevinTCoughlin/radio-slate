@@ -11,7 +11,7 @@ use anyhow::Context;
 use crate::{
     config::AppConfig,
     infrastructure::{
-        process::background_command,
+        process::{background_command, find_player},
         redact::redact_url,
         storage::{APP_DIR, config_root, state_root},
         telemetry::{log_file_path, read_recent_logs},
@@ -391,9 +391,11 @@ fn display_opt_path(path: Option<&Path>) -> String {
     path.map_or_else(|| "(unavailable)".to_owned(), |p| p.display().to_string())
 }
 
-fn detect_audio_backends() -> String {
-    let mpv = resolve_executable("mpv");
-    let ffplay = resolve_executable("ffplay");
+/// Which players this computer has, and where.
+#[must_use]
+pub fn detect_audio_backends() -> String {
+    let mpv = find_player("mpv");
+    let ffplay = find_player("ffplay");
     match (mpv, ffplay) {
         (Some(mpv_path), Some(ffplay_path)) => {
             format!(
@@ -408,28 +410,6 @@ fn detect_audio_backends() -> String {
         }
         (None, None) => "none found (install mpv or ffplay)".to_owned(),
     }
-}
-
-fn resolve_executable(name: &str) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    let path_var = env::var_os("PATH");
-    let macos_fallbacks = if cfg!(target_os = "macos") {
-        &["/opt/homebrew/bin", "/usr/local/bin"][..]
-    } else {
-        &[][..]
-    };
-    path_var
-        .as_deref()
-        .into_iter()
-        .flat_map(env::split_paths)
-        .chain(macos_fallbacks.iter().map(PathBuf::from))
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(&file))
-        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(target_os = "macos")]
