@@ -97,7 +97,8 @@ impl AutoGain {
         let elapsed_secs = self
             .last_update_ms
             .map_or(0.0, |prev| now_ms.saturating_sub(prev) as f32 / 1000.0);
-        self.last_update_ms = Some(now_ms);
+        // A stale frame must not make the next frame count elapsed time twice.
+        self.last_update_ms = Some(self.last_update_ms.map_or(now_ms, |prev| prev.max(now_ms)));
         let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         let loudest = levels
             .bands
@@ -449,6 +450,20 @@ mod tests {
         assert!(
             AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::INFINITY).is_none()
         );
+    }
+
+    #[test]
+    fn auto_gain_does_not_count_elapsed_time_twice_after_a_stale_frame() {
+        let mut ag = AutoGain::new();
+        let loud = AudioLevels { bands: vec![1.0] };
+        let quiet = AudioLevels { bands: vec![0.5] };
+        ag.apply(&loud, 1_000);
+        let current = ag.apply(&quiet, 2_000);
+        assert_eq!(ag.apply(&quiet, 1_500), current);
+        assert_eq!(ag.apply(&quiet, 2_000), current);
+
+        let later = ag.apply(&quiet, 3_000);
+        assert!((later.bands[0] - 0.5 / 0.7).abs() < 1e-5);
     }
 
     #[test]
