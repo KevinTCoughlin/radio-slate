@@ -8,7 +8,7 @@ use serde_json::value::RawValue;
 use super::station_entries::{SkippedEntry, json_entry_label, skipped_lines, station_from_json};
 #[cfg(test)]
 use super::storage::temporary_sibling;
-use super::storage::{APP_DIR, atomic_write, config_root};
+use super::storage::{APP_DIR, atomic_write, config_root, move_aside};
 use crate::domain::{Station, StationId, StationRepository};
 
 const DEFAULT_STATION_NAME: &str = "KEXP";
@@ -399,46 +399,12 @@ fn entries_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<B
 /// `open` should surface. Fail-closed matches the CLI, which prints open
 /// errors and exits; the backup means the next launch can seed a fresh store.
 fn bail_corrupt<T>(path: &Path) -> anyhow::Result<T> {
-    let backup = move_corrupt_aside(path)?;
+    let backup = move_aside(path)?;
     anyhow::bail!(
         "station store at '{}' is corrupt and was moved aside to '{}'; starting again creates a fresh library",
         path.display(),
         backup.display()
     );
-}
-
-fn move_corrupt_aside(path: &Path) -> anyhow::Result<PathBuf> {
-    let backup = unique_backup_path(path);
-    fs::rename(path, &backup)?;
-    Ok(backup)
-}
-
-fn unique_backup_path(path: &Path) -> PathBuf {
-    let primary = append_suffix(path, ".bak");
-    if !primary.exists() {
-        return primary;
-    }
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    for n in 0..10_000 {
-        let suffix = if n == 0 {
-            format!(".{millis}.bak")
-        } else {
-            format!(".{millis}.{n}.bak")
-        };
-        let candidate = append_suffix(path, &suffix);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    append_suffix(path, &format!(".{millis}.bak"))
-}
-
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut backed = path.as_os_str().to_owned();
-    backed.push(suffix);
-    PathBuf::from(backed)
 }
 
 impl StationRepository for JsonStationRepository {

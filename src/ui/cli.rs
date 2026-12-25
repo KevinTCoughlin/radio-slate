@@ -10,6 +10,7 @@ use crate::infrastructure::{
     FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
     init_tracing,
 };
+use crate::ui::settings;
 #[cfg(target_os = "linux")]
 use crate::{
     infrastructure::AudioPlayback,
@@ -207,7 +208,9 @@ pub fn run() {
 
     let player = HttpAudioPlayer::new();
     let mut service = PlaybackService::new(repository, player);
-    let default_selection = service.select_default_station().ok();
+    let config = settings::load();
+    let warning = settings::apply(&config, &mut service);
+    let default_selection = service.selected_station();
 
     if let Some(ref output_path) = args.output {
         match FileSink::create(output_path) {
@@ -234,6 +237,12 @@ pub fn run() {
         if default_selection.is_none() {
             eprintln!("playback failed: no stations configured");
             std::process::exit(1);
+        }
+        if let Some(warning) = warning {
+            eprintln!("warning: {warning}");
+        }
+        if config.volume_percent == 0 {
+            eprintln!("warning: playing silently, because the saved volume is 0");
         }
         if let Err(error) = service.play_selected() {
             eprintln!("playback failed: {error}");

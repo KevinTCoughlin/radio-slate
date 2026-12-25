@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const FAKE_MPV: &str = r#"#!/bin/sh
+echo "$@" > "$FAKE_MPV_PID.args"
 echo $$ > "$FAKE_MPV_PID"
 echo radio-slate:playback-started
 exec sleep 300
@@ -119,4 +120,24 @@ fn a_quit_signal_stops_mpv_before_radio_slate_exits() {
         assert!(!left, "SIG{signal} left mpv {mpv_pid} running");
         assert_eq!(status.unwrap().code(), Some(code), "SIG{signal}");
     }
+}
+
+#[test]
+fn play_uses_the_saved_volume_and_equalizer() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("config/radio-slate");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.json"),
+        r#"{"volume_percent":35,"equalizer_preset":"bass_boost"}"#,
+    )
+    .unwrap();
+
+    let (mut child, _) = play(&root);
+    kill(child.id(), "TERM");
+    child.wait().unwrap();
+
+    let args = fs::read_to_string(root.path().join("mpv.pid.args")).unwrap();
+    assert!(args.contains("--volume=35"), "{args}");
+    assert!(args.contains("--af="), "{args}");
 }
