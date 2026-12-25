@@ -128,12 +128,10 @@ pub fn parse_radio_browser_stations(
             if name.is_empty() || name.chars().any(char::is_control) {
                 return None;
             }
-            let raw_url = item["url_resolved"]
+            let url = item["url_resolved"]
                 .as_str()
-                .filter(|url| !url.trim().is_empty())
-                .or_else(|| item["url"].as_str())?
-                .trim();
-            let url = sanitize_http_url(raw_url)?;
+                .and_then(sanitize_http_url)
+                .or_else(|| item["url"].as_str().and_then(sanitize_http_url))?;
             let parsed = Url::parse(&url).ok()?;
             if !seen.insert(parsed) {
                 return None;
@@ -244,6 +242,27 @@ mod tests {
         assert_eq!(rows[0].name, "KEXP");
         assert_eq!(rows[0].country_code.as_deref(), Some("US"));
         assert_eq!(rows[0].bitrate, Some(160));
+    }
+
+    #[test]
+    fn falls_back_to_the_original_url_when_the_resolved_url_is_invalid() {
+        let rows = parse_radio_browser_stations(
+            br#"[
+                {"name":"Fallback","url":"https://radio.example.test/live","url_resolved":"unavailable"},
+                {"name":"Preferred","url":"https://radio.example.test/old","url_resolved":"https://radio.example.test/new"},
+                {"name":"Neither","url":"unavailable","url_resolved":"unavailable"}
+            ]"#,
+            50,
+        )
+        .unwrap();
+        let urls: Vec<_> = rows.iter().map(|row| row.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://radio.example.test/live",
+                "https://radio.example.test/new"
+            ]
+        );
     }
 
     #[test]
