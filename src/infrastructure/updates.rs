@@ -198,8 +198,12 @@ pub fn validate_release_url(raw: &str) -> Option<String> {
     sanitized.starts_with("https://").then_some(sanitized)
 }
 
+fn has_leading_zero(part: &str) -> bool {
+    part.len() > 1 && part.starts_with('0')
+}
+
 fn parse_ascii_u64(part: &str) -> Option<u64> {
-    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+    if part.is_empty() || has_leading_zero(part) || !part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     part.parse::<u64>().ok()
@@ -212,6 +216,7 @@ fn is_valid_prerelease(pre: &str) -> bool {
                 && ident
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !(has_leading_zero(ident) && ident.bytes().all(|b| b.is_ascii_digit()))
         })
 }
 
@@ -287,6 +292,17 @@ mod tests {
                 "expected None for {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn version_parser_rejects_leading_zeroes_in_numeric_identifiers() {
+        for invalid in ["01.2.3", "1.02.3", "1.2.03", "1.2.3-01", "1.2.3-rc.01"] {
+            assert!(
+                ReleaseVersion::parse(invalid).is_none(),
+                "accepted {invalid}"
+            );
+        }
+        assert!(ReleaseVersion::parse("0.0.0-0.01rc+001").is_some());
     }
 
     #[test]
