@@ -127,6 +127,32 @@ Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 - With `mpv`, volume, mute and equalizer changes apply while the station plays, over a private IPC socket (a named pipe on Windows). With `ffplay`, or if `mpv` does not answer, the station reconnects once to apply them.
 - With `mpv`, a stream whose playback position stalls for 30 seconds reconnects using the same backoff budget (3 retries at 2s, 4s, 8s; reset after 30s of stable playback).
 
+## Settings & Files
+
+ShoutKit saves what you change in its Settings to `config.json`, a plain JSON file you can also edit by hand. The CLI and tray read it when they start. Quit ShoutKit before editing, because it writes the whole file whenever a setting changes.
+
+| Files | Linux | macOS | Windows |
+|---|---|---|---|
+| `config.json`, `stations.json` | `~/.config/radio-slate/` | `~/Library/Application Support/radio-slate/` | `%APPDATA%\radio-slate\` |
+| `state.json` (history), `popular-cache.json`, `logs/shoutkit.log` | `~/.local/state/radio-slate/` | same folder | same folder |
+
+An absolute `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the first or second location on every platform. **Settings → Diagnostics** shows the folders in use.
+
+| Key | Default | Used by | Meaning |
+|---|---|---|---|
+| `volume_percent` | `70` | all | Volume from 0 to 100. The CLI and tray have no volume control, so 0 plays silently there |
+| `equalizer_preset` | `"normal"` | all | `"normal"` (Flat), `"bass_boost"`, `"vocal"` or `"treble"` |
+| `default_station_url` | KEXP | CLI, tray | Stream URL of the saved station to start with. The built-in KEXP URL means the first station in your library |
+| `tray_autoplay` | `false` | tray | Start playing when the tray starts |
+| `tray_icon` | `"audio-x-generic"` | tray | Icon theme name for the tray |
+| `fetch_album_artwork` | `true` | ShoutKit | Look up artwork with iTunes Search |
+| `appearance` | `"system"` | ShoutKit | `"system"`, `"light"` or `"dark"` |
+| `window_glass` | `true` on macOS and Windows, `false` on Linux | ShoutKit | Translucent window |
+| `hide_titlebar` | `false` | ShoutKit | Hide the title bar (macOS) |
+| `include_prereleases` | `false` | ShoutKit | Include prereleases when checking for updates |
+
+Keys you leave out use their defaults. If the file cannot be read, the apps say so and use the defaults. ShoutKit then keeps your version as `config.json.bak` before saving a new one. Set `RUST_LOG` (for example `RUST_LOG=radio_slate=debug`) for more detailed logs.
+
 ## CLI & Linux Tray
 
 ```sh

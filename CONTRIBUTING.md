@@ -92,7 +92,9 @@ only after review and merge.
 - To uninstall, remove `~/.local/bin/shoutkit` and the three installed entries
   `applications/shoutkit.desktop`, `icons/hicolor/scalable/apps/shoutkit.svg`
   and `doc/shoutkit/` under `XDG_DATA_HOME` (default `~/.local/share`).
-  Keep the shared station library if you still use Radio Slate.
+  Keep the shared station library if you still use Radio Slate. To remove your
+  data too, delete the folders listed under
+  [Settings & Files](README.md#settings--files).
 
 ## Delivery
 
