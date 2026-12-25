@@ -11,6 +11,8 @@ command -v curl >/dev/null || { echo "Install curl for station search and playli
 
 case "$#:${1:-}" in
   0:)
+    # rustup's PATH change only reaches new terminals.
+    command -v cargo >/dev/null || PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     target=${CARGO_TARGET_DIR:-target}
     # Avoid a memory-intensive whole-program LTO pass over the GPU stack.
     CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \

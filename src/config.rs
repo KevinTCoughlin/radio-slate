@@ -26,8 +26,9 @@ fn default_window_glass() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
+/// Keep the standard window controls until someone asks for a bare window.
 fn default_hide_titlebar() -> bool {
-    cfg!(target_os = "macos")
+    false
 }
 
 /// Preferred color appearance for the desktop UI.

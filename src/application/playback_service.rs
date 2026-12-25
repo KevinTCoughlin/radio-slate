@@ -241,6 +241,16 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         self.player.set_volume_percent(volume_percent);
     }
 
+    /// See [`AudioPlayback::allow_live_sound`].
+    pub fn allow_live_sound(&self) {
+        self.player.allow_live_sound();
+    }
+
+    /// See [`AudioPlayback::sound_is_current`].
+    pub fn sound_is_current(&self) -> bool {
+        self.player.sound_is_current()
+    }
+
     /// Play the selected station.
     ///
     /// A station whose URL names a playlist (`.pls`, `.m3u`, `.xspf`,

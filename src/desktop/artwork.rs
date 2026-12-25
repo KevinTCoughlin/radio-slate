@@ -52,7 +52,6 @@ pub(crate) struct ArtworkManager {
 
 impl ArtworkManager {
     #[cfg(any(target_os = "macos", windows))]
-    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn active_album_url(&self) -> Option<&str> {
         self.active_album_url.as_deref()
     }
@@ -61,13 +60,9 @@ impl ArtworkManager {
         self.images.get(favicon).cloned()
     }
 
-    pub(crate) fn deck_image(&self, station_favicon: Option<&str>) -> Option<Arc<Image>> {
-        if let Some(url) = &self.active_album_url
-            && let Some(img) = self.images.get(url)
-        {
-            return Some(Arc::clone(img));
-        }
-        station_favicon.and_then(|url| self.images.get(url).cloned())
+    /// The cover of the track playing now, once it has loaded.
+    pub(crate) fn album_image(&self) -> Option<Arc<Image>> {
+        self.images.get(self.active_album_url.as_ref()?).cloned()
     }
 
     pub(crate) fn clear_album_art(&mut self) {
@@ -307,15 +302,13 @@ mod tests {
         );
 
         mgr.request_album_art(&t1);
-        assert_eq!(mgr.deck_image(Some(favicon)).unwrap().bytes(), img1.bytes());
+        assert_eq!(mgr.album_image().unwrap().bytes(), img1.bytes());
 
         mgr.request_album_art(&t2);
-        assert_eq!(mgr.deck_image(Some(favicon)).unwrap().bytes(), img2.bytes());
+        assert_eq!(mgr.album_image().unwrap().bytes(), img2.bytes());
 
         mgr.request_album_art(&t3);
-        assert_eq!(
-            mgr.deck_image(Some(favicon)).unwrap().bytes(),
-            fav_img.bytes()
-        );
+        assert!(mgr.album_image().is_none());
+        assert_eq!(mgr.station_image(favicon).unwrap().bytes(), fav_img.bytes());
     }
 }
