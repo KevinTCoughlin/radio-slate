@@ -293,7 +293,31 @@ fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
+        let truncated = line.len() as u64 == MAX_OUTPUT_LINE && !line.ends_with(b"\n");
         recover_lock(observation).observe(&line, Instant::now());
+        if truncated && discard_until_newline(&mut reader).is_err() {
+            return;
+        }
+    }
+}
+
+/// Drain the remainder of an overlong line up to and including its trailing
+/// newline (or EOF) without buffering it, so the tail is never parsed as a
+/// fresh observation line.
+fn discard_until_newline(reader: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => return Ok(()),
+            Ok(buf) => buf,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = available.len();
+        reader.consume(len);
     }
 }
 
@@ -855,6 +879,62 @@ mod tests {
         let output = format!("noise\r\n{STARTED_MARKER}\nmore\n");
         watch_playback(output.as_bytes(), &observation);
         assert!(recover_lock(&observation).started);
+    }
+
+    #[test]
+    fn watch_playback_drains_overlong_lines_without_spoofing_markers() {
+        let pad = "x".repeat(super::MAX_OUTPUT_LINE as usize);
+        let mut mpv_output = String::new();
+        mpv_output.push_str(&pad);
+        mpv_output.push_str(STARTED_MARKER);
+        mpv_output.push('\n');
+        mpv_output.push_str(&pad);
+        mpv_output.push_str(POSITION_PREFIX);
+        mpv_output.push_str("42.0\n");
+        mpv_output.push_str(&pad);
+        mpv_output.push_str(TITLE_PREFIX);
+        mpv_output.push_str("Spoofed - Track\n");
+
+        let mpv_obs = Mutex::new(PlaybackObservation::for_mpv(
+            "https://radio.example/live.mp3",
+        ));
+        watch_playback(mpv_output.as_bytes(), &mpv_obs);
+        {
+            let guard = recover_lock(&mpv_obs);
+            assert!(!guard.started, "overlong line tail must not trigger start");
+            assert_eq!(
+                guard.last_progress, None,
+                "overlong line tail must not update progress"
+            );
+            assert_eq!(
+                guard.current_title, None,
+                "overlong line tail must not set title"
+            );
+        }
+
+        // A line ending on the exact MAX_OUTPUT_LINE boundary must not consume the next line.
+        let mut exact_then_real = "y".repeat(super::MAX_OUTPUT_LINE as usize - 1);
+        exact_then_real.push('\n');
+        exact_then_real.push_str(&format!("{TITLE_PREFIX}Real Artist - Real Song\n"));
+        watch_playback(exact_then_real.as_bytes(), &mpv_obs);
+        assert_eq!(
+            recover_lock(&mpv_obs).current_title.as_deref(),
+            Some("Real Artist - Real Song")
+        );
+
+        let mut ffplay_output = format!("{pad}StreamTitle: Spoofed - Track\n");
+        let ffplay_obs = Mutex::new(PlaybackObservation::for_ffplay(
+            "https://radio.example/live.mp3",
+        ));
+        watch_playback(ffplay_output.as_bytes(), &ffplay_obs);
+        assert_eq!(recover_lock(&ffplay_obs).current_title, None);
+
+        ffplay_output.push_str("StreamTitle: Burial - Archangel\n");
+        watch_playback(ffplay_output.as_bytes(), &ffplay_obs);
+        assert_eq!(
+            recover_lock(&ffplay_obs).current_title.as_deref(),
+            Some("Burial - Archangel")
+        );
     }
 
     #[test]
