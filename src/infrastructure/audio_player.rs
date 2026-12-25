@@ -1,7 +1,10 @@
 use std::{
     io::{BufRead, BufReader, Read, pipe},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -10,6 +13,7 @@ use crate::{
     domain::{PlaybackError, Station},
 };
 
+use super::mpv_control::{Endpoint, RunningSound, Sound};
 use super::process::background_command;
 #[cfg(any(windows, target_os = "macos"))]
 use super::process::find_player;
@@ -102,11 +106,24 @@ pub trait AudioPlayback {
         None
     }
 
-    /// Configure the active equalizer preset for subsequent stream launches.
+    /// Configure the active equalizer preset for subsequent stream launches,
+    /// and for the running one when [`AudioPlayback::allow_live_sound`] works.
     fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}
 
-    /// Configure the playback volume percentage (`0..=100`) for subsequent stream launches.
+    /// Configure the playback volume percentage (`0..=100`), like
+    /// [`AudioPlayback::set_equalizer_preset`].
     fn set_volume_percent(&self, _volume_percent: u8) {}
+
+    /// Open a way to change the sound of players started from now on while
+    /// they run. Off by default: only an app with sound controls needs it.
+    fn allow_live_sound(&self) {}
+
+    /// Whether the running player, if there is one, has the configured
+    /// equalizer and volume. Changes reach it in the background, so give them
+    /// a moment; if this is still `false`, only a restart applies them.
+    fn sound_is_current(&self) -> bool {
+        false
+    }
 
     /// Whether a player process is still running.
     ///
@@ -123,13 +140,26 @@ pub struct HttpAudioPlayer {
     observation: Mutex<Option<SharedObservation>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
-    equalizer: Mutex<EqualizerPreset>,
-    volume_percent: Mutex<u8>,
+    /// The configured sound, which the running player may not have yet.
+    sound: Mutex<Sound>,
+    running_sound: Mutex<Option<RunningSound>>,
+    live_sound: AtomicBool,
 }
 
 impl HttpAudioPlayer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn change_sound(&self, change: impl FnOnce(&mut Sound)) {
+        let sound = {
+            let mut sound = recover_lock(&self.sound);
+            change(&mut sound);
+            *sound
+        };
+        if let Some(running) = &*recover_lock(&self.running_sound) {
+            running.change_to(sound);
+        }
     }
 }
 
@@ -140,13 +170,17 @@ impl Default for HttpAudioPlayer {
             observation: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
-            equalizer: Mutex::new(EqualizerPreset::default()),
-            volume_percent: Mutex::new(70),
+            sound: Mutex::new(Sound {
+                equalizer: EqualizerPreset::default(),
+                volume_percent: 70,
+            }),
+            running_sound: Mutex::new(None),
+            live_sound: AtomicBool::new(false),
         }
     }
 }
 
-fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -378,18 +412,31 @@ fn player_command(name: &str) -> std::io::Result<Command> {
 
 type SharedObservation = Arc<Mutex<PlaybackObservation>>;
 
+struct Spawned {
+    child: Child,
+    observation: Option<SharedObservation>,
+    sound: RunningSound,
+}
+
 /// Starts mpv and observes its playback. Falls back to ffplay on spawn failure.
-fn spawn_player(
-    url: &str,
-    equalizer: EqualizerPreset,
-    volume_percent: u8,
-) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
+/// With `live_sound`, mpv also listens for sound changes.
+fn spawn_player(url: &str, sound: Sound, live_sound: bool) -> Result<Spawned, PlaybackError> {
+    let Sound {
+        equalizer,
+        volume_percent,
+    } = sound;
+    let endpoint = live_sound.then(Endpoint::create).and_then(|endpoint| {
+        endpoint
+            .inspect_err(|error| tracing::debug!(%error, "sound changes will restart mpv"))
+            .ok()
+    });
     let mpv = player_command("mpv").and_then(|mut command| {
         // Older mpv releases put status lines on stderr and the start marker
         // on stdout. A shared pipe keeps both in order for the reader.
         let (output, writer) = pipe()?;
         let child = command
             .args(mpv_args(url, equalizer, volume_percent))
+            .args(endpoint.as_ref().map(Endpoint::mpv_arg))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -406,7 +453,14 @@ fn spawn_player(
                 .spawn(move || watch_playback(output, &observed))
                 .ok();
             // Without its output there is no telling, and so no ceiling.
-            Ok((child, watched.map(|_| observation)))
+            Ok(Spawned {
+                child,
+                observation: watched.map(|_| observation),
+                sound: match endpoint {
+                    Some(endpoint) => RunningSound::controlled(sound, endpoint),
+                    None => RunningSound::fixed(sound),
+                },
+            })
         }
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
@@ -426,7 +480,11 @@ fn spawn_player(
                     .name("ffplay-output".to_string())
                     .spawn(move || watch_playback(output, &observed))
                     .ok();
-                (child, watched.map(|_| observation))
+                Spawned {
+                    child,
+                    observation: watched.map(|_| observation),
+                    sound: RunningSound::fixed(sound),
+                }
             })
             .map_err(|error| {
                 PlaybackError::PlayerUnavailable(format!(
@@ -440,11 +498,12 @@ impl AudioPlayback for HttpAudioPlayer {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
         self.stop_playback()?;
 
-        let equalizer = *recover_lock(&self.equalizer);
-        let volume_percent = *recover_lock(&self.volume_percent);
-        let (child, observation) = spawn_player(&station.url, equalizer, volume_percent)?;
-        recover_lock(&self.active_child).replace(child);
-        *recover_lock(&self.observation) = observation;
+        let sound = *recover_lock(&self.sound);
+        let live_sound = self.live_sound.load(Ordering::Relaxed);
+        let spawned = spawn_player(&station.url, sound, live_sound)?;
+        recover_lock(&self.active_child).replace(spawned.child);
+        *recover_lock(&self.observation) = spawned.observation;
+        recover_lock(&self.running_sound).replace(spawned.sound);
         recover_lock(&self.started).replace(Instant::now());
         recover_lock(&self.last_exit).take();
         Ok(())
@@ -456,6 +515,8 @@ impl AudioPlayback for HttpAudioPlayer {
         if let Some(child) = child {
             finish_child(child);
         }
+        // After mpv is gone, so it cannot put its socket back.
+        recover_lock(&self.running_sound).take();
         Ok(())
     }
 
@@ -469,6 +530,7 @@ impl AudioPlayback for HttpAudioPlayer {
             Ok(Some(status)) => {
                 slot.take();
                 drop(slot);
+                recover_lock(&self.running_sound).take();
                 let ran = recover_lock(&self.started)
                     .take()
                     .map_or(Duration::ZERO, |started| started.elapsed());
@@ -482,6 +544,7 @@ impl AudioPlayback for HttpAudioPlayer {
                 if let Some(child) = failed {
                     finish_child(child);
                 }
+                recover_lock(&self.running_sound).take();
                 recover_lock(&self.last_exit).replace(PlayerExit::Interrupted);
                 false
             }
@@ -514,11 +577,22 @@ impl AudioPlayback for HttpAudioPlayer {
     }
 
     fn set_equalizer_preset(&self, preset: EqualizerPreset) {
-        *recover_lock(&self.equalizer) = preset;
+        self.change_sound(|sound| sound.equalizer = preset);
     }
 
     fn set_volume_percent(&self, volume_percent: u8) {
-        *recover_lock(&self.volume_percent) = volume_percent.min(100);
+        self.change_sound(|sound| sound.volume_percent = volume_percent.min(100));
+    }
+
+    fn allow_live_sound(&self) {
+        self.live_sound.store(true, Ordering::Relaxed);
+    }
+
+    fn sound_is_current(&self) -> bool {
+        let sound = *recover_lock(&self.sound);
+        recover_lock(&self.running_sound)
+            .as_ref()
+            .is_none_or(|running| running.is(sound))
     }
 }
 

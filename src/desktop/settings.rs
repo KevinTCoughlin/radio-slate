@@ -704,7 +704,7 @@ impl Desktop {
                     .child(note(
                         palette,
                         "sound-note",
-                        "Changing the equalizer or volume reconnects to the station, so the sound stops for a moment.",
+                        "With mpv, equalizer and volume changes apply while you listen. With ffplay, the station reconnects, so the sound stops for a moment.",
                     ))
                     .child(eq_row),
             ))

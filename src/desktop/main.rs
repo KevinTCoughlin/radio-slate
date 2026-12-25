@@ -203,7 +203,8 @@ fn window_appearance_override(mode: AppearanceMode) -> Option<WindowAppearance> 
 const TOAST_TIME: Duration = Duration::from_secs(4);
 /// Long enough to press Undo.
 const UNDO_TIME: Duration = Duration::from_secs(8);
-/// Sound changes restart the stream, so wait for the last of a burst.
+/// How long the player gets to take a sound change while it plays. If it does
+/// not, the stream restarts, once for a whole burst of changes.
 const SOUND_SETTLE_TIME: Duration = Duration::from_millis(400);
 
 /// Where Unmute goes when the last volume is not known: nobody likes a shock.
@@ -427,7 +428,10 @@ impl Desktop {
             window,
             |this, _, event: &SliderEvent, window, cx| match event {
                 SliderEvent::Change(value) => {
-                    this.config.volume_percent = slider_percent(value.end());
+                    let volume = slider_percent(value.end());
+                    this.config.volume_percent = volume;
+                    // Heard while dragging, if the player can do that.
+                    this.player.set_volume_percent(volume);
                     cx.notify();
                 }
                 SliderEvent::Release(value) => {
@@ -811,7 +815,8 @@ impl Desktop {
         self.set_equalizer_preset(next, cx);
     }
 
-    /// Restart once a burst of volume or equalizer changes is over.
+    /// Once a burst of volume or equalizer changes is over, restart if the
+    /// player did not take them.
     fn restart_when_settled(&mut self) {
         self.sound_change_due = self
             .player
@@ -825,8 +830,10 @@ impl Desktop {
             .is_some_and(|due| Instant::now() >= due)
         {
             self.sound_change_due = None;
-            self.restart_active_playback();
-            self.sync(cx);
+            if self.player.needs_restart_for_sound() {
+                self.restart_active_playback();
+                self.sync(cx);
+            }
         }
     }
 
@@ -852,9 +859,8 @@ impl Desktop {
         if let Err(error) = self.store.save_config(&self.config) {
             self.set_storage_error("save settings", &error);
         }
-        if self.player.set_volume_percent(clamped) {
-            self.restart_when_settled();
-        }
+        self.player.set_volume_percent(clamped);
+        self.restart_when_settled();
         cx.notify();
     }
 

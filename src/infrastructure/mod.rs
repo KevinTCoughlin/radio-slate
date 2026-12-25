@@ -5,6 +5,7 @@ pub mod in_memory_store;
 pub mod json_store;
 #[cfg(target_os = "linux")]
 pub mod mpris;
+mod mpv_control;
 #[cfg(target_os = "linux")]
 pub mod notifications;
 pub mod output;

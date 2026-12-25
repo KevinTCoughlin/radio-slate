@@ -124,6 +124,7 @@ Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 - **Settings**: General (open at login, artwork lookup, listening history, import and backup), Audio (equalizer and sleep timer), Appearance (theme, translucent window, title bar on macOS), Diagnostics, and About (updates and licenses).
 - **Shortcuts** (use `Ctrl` for `⌘` on Linux and Windows): `Space` play/stop, `←` / `→` previous/next station, `↑` / `↓` and `Enter` choose from the list, `⌘F` search, `Esc` leave search, `⌘D` save or remove the station, `⌘1` / `⌘2` / `⌘3` Discover, Recent and Library, `⌘,` Settings, `⌘W` close the window, `⌘Q` quit.
 - On macOS, closing the window while a station is playing keeps it playing. Click the Dock icon to bring the window back, or quit to stop.
+- With `mpv`, volume, mute and equalizer changes apply while the station plays, over a private IPC socket (a named pipe on Windows). With `ffplay`, or if `mpv` does not answer, the station reconnects once to apply them.
 - With `mpv`, a stream whose playback position stalls for 30 seconds reconnects using the same backoff budget (3 retries at 2s, 4s, 8s; reset after 30s of stable playback).
 
 ## CLI & Linux Tray
