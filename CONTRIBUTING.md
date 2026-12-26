@@ -99,6 +99,11 @@ only after review and merge.
 ## Delivery
 
 Pull requests run CI. Changes under `docs/` deploy to GitHub Pages after merge.
+
+After changing dependencies, run `just licenses` and commit
+`assets/LICENSES-THIRD-PARTY.txt`. Every download includes it, and the Release
+workflow does not publish while it is out of date.
+
 Use the Release workflow's manual dispatch on a branch to rehearse packaging
 and verify checksums without creating a release. Download the
 `radio-slate-verified-release-assets-<attempt>` artifact. In that directory,
@@ -106,6 +111,23 @@ run `sha256sum --check SHA256SUMS` for the Linux CLI and desktop archives and
 Cargo source package, and `sha256sum --check -- *.sha256` for the two ARM64 ZIPs
 and the Fedora RPM. A push of a matching `v*` tag publishes the same verified
 set of files to GitHub Releases.
+
+### Sign and notarize the macOS app
+
+Release and nightly builds are signed with Developer ID and notarized once
+these [repository secrets](https://docs.github.com/actions/security-guides/using-secrets-in-github-actions)
+exist. Until then the app is signed ad hoc, and macOS refuses to open a
+downloaded copy unless the user allows it in Privacy & Security settings. Pull
+requests never use the secrets.
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | A Developer ID Application certificate with its private key, exported from Keychain Access as `.p12`, then `base64 -i certificate.p12` |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen for that export |
+| `MACOS_NOTARY_KEY` | The text of an App Store Connect team API key (`.p8`) |
+| `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` | The key ID and issuer ID shown beside that key |
+
+Rehearse with the Release workflow's manual dispatch before pushing a tag.
 
 ### Fedora RPM validation
 

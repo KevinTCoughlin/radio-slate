@@ -67,7 +67,8 @@ jobs:
       - name: Assemble release artifacts
         run: |
           mkdir -p dist
-          tar -C target/release -czf dist/radio-slate-linux-x86_64.tar.gz radio-slate
+          tar -czf dist/radio-slate-linux-x86_64.tar.gz -C target/release radio-slate \
+            -C "$PWD" LICENSE README.md -C assets LICENSES-THIRD-PARTY.txt
           cp target/package/*.crate dist/
           bash scripts/package-shoutkit.sh target/release/shoutkit dist/shoutkit-linux-x86_64.tar.gz
           bash scripts/smoke-desktop.sh dist/shoutkit-linux-x86_64.tar.gz
@@ -86,6 +87,7 @@ jobs:
     uses: ./.github/workflows/native-arm64.yml
     with:
       release_version: ${{ inputs.release_version }}
+    secrets: inherit
 
   fedora-rpm:
     uses: ./.github/workflows/fedora-rpm.yml

@@ -23,6 +23,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require current third-party license notices
+        run: |
+          rustup default 1.100.1
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          cargo fetch --locked
+          cp assets/LICENSES-THIRD-PARTY.txt "$RUNNER_TEMP/committed.txt"
+          cargo about generate --offline --locked --fail --all-features \
+            --output-file assets/LICENSES-THIRD-PARTY.txt packaging/licenses.hbs
+          if ! diff "$RUNNER_TEMP/committed.txt" assets/LICENSES-THIRD-PARTY.txt; then
+            echo "Dependencies changed: run 'just licenses' and commit the result" >&2
+            exit 1
+          fi
+
   prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -67,10 +88,11 @@ jobs:
     uses: ./.github/workflows/release-pipeline.yml
     with:
       release_version: ${{ needs.prepare.outputs.release-version }}
+    secrets: inherit
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [prepare, pipeline]
+    needs: [licenses, prepare, pipeline]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -94,14 +116,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.is-prerelease }}
+          MACOS_SIGNED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
         run: |
+          macos="The macOS ARM64 app is not Developer ID signed or notarized"
+          if [[ "$MACOS_SIGNED" == "true" ]]; then
+            macos="The macOS ARM64 app is Developer ID signed and notarized"
+          fi
           channel_label="Stable release"
           prerelease_flag=()
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             channel_label="Alpha / prerelease build"
             prerelease_flag+=(--prerelease)
           fi
-          notes="${channel_label} for ${GITHUB_REF_NAME}. Verify downloads with SHA256SUMS. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. The macOS ARM64 app is not Developer ID signed or notarized; the Windows ARM64 executable is not Authenticode signed. For portable bundles, install mpv or ffplay separately."
+          notes="${channel_label} for ${GITHUB_REF_NAME}. Verify downloads with SHA256SUMS. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. ${macos}; the Windows ARM64 executable is not Authenticode signed. For portable bundles, install mpv or ffplay separately."
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else

@@ -71,6 +71,7 @@ jobs:
     uses: ./.github/workflows/release-pipeline.yml
     with:
       release_version: ${{ needs.prepare.outputs.release-version }}
+    secrets: inherit
 
   publish:
     if: needs.prepare.outputs.should-run == 'true'
@@ -102,7 +103,12 @@ jobs:
           SHORT_SHA: ${{ needs.prepare.outputs.short-sha }}
           COMMIT_SHA: ${{ needs.prepare.outputs.commit-sha }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.release-version }}
+          MACOS_SIGNED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
         run: |
+          macos="macOS ARM64 app is ad-hoc signed (not Developer ID notarized)"
+          if [[ "$MACOS_SIGNED" == "true" ]]; then
+            macos="macOS ARM64 app is Developer ID signed and notarized"
+          fi
           title="Nightly (${RELEASE_DATE} · ${SHORT_SHA})"
           recent_commits=$(git log -n 10 --pretty=format:'- %h %s')
           notes=$(printf '%s\n' \
@@ -113,7 +119,7 @@ jobs:
             "" \
             "### Notes" \
             "- Verify downloads with \`SHA256SUMS\`." \
-            "- macOS ARM64 app is ad-hoc signed (not Developer ID notarized); Windows ARM64 binary is unsigned; Fedora 44 RPM is unsigned." \
+            "- ${macos}; Windows ARM64 binary is unsigned; Fedora 44 RPM is unsigned." \
             "- Install \`mpv\` or \`ffplay\` separately for portable desktop/CLI bundles.")
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
