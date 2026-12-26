@@ -49,8 +49,13 @@ pub fn is_likely_song_title(info: &AudioTrackInfo, station_name: &str) -> bool {
         return false;
     };
 
-    let candidates = [Some(title), info.artist.as_deref()];
-    for text in candidates.into_iter().flatten() {
+    let artist = info
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    for text in [Some(title), artist].into_iter().flatten() {
         if looks_like_url(text)
             || matches_station_name(text, station_name)
             || contains_promo_phrasing(text)
@@ -59,7 +64,7 @@ pub fn is_likely_song_title(info: &AudioTrackInfo, station_name: &str) -> bool {
         }
     }
 
-    !(info.artist.is_none() && is_bare_single_word_id(title))
+    !(artist.is_none() && is_bare_single_word_id(title))
 }
 
 fn looks_like_url(text: &str) -> bool {
@@ -140,6 +145,30 @@ mod tests {
         assert!(!is_likely_song_title(
             &AudioTrackInfo::new(Some("ID12345".into()), None),
             "WQXR"
+        ));
+    }
+
+    #[test]
+    fn normalizes_blank_and_padded_artist_before_filtering() {
+        assert!(!is_likely_song_title(
+            &AudioTrackInfo::new(Some("Unknown".into()), Some("   ".into())),
+            "WQXR"
+        ));
+        assert!(!is_likely_song_title(
+            &AudioTrackInfo::new(Some("ID12345".into()), Some("".into())),
+            "WQXR"
+        ));
+        assert!(!is_likely_song_title(
+            &AudioTrackInfo::new(Some("Live Session".into()), Some(" kexp.org ".into())),
+            "Station"
+        ));
+        assert!(is_likely_song_title(
+            &AudioTrackInfo::new(Some("Dreams".into()), Some("   ".into())),
+            "Radio Paradise"
+        ));
+        assert!(is_likely_song_title(
+            &AudioTrackInfo::new(Some("Paranoid Android".into()), Some(" Radiohead ".into())),
+            "KEXP 90.3 FM"
         ));
     }
 }
