@@ -56,9 +56,9 @@ Each feature is an `impl Desktop` block in its own file: `playback`, `library`,
 
 - **More crates.** The desktop dependencies are already behind the `desktop`
   feature, and the layer test costs less than versioning more packages.
-- **Another player backend.** mpv decodes the formats radio uses, though which
-  ones depends on how each copy was built, and runs in its own process, so a
-  crash in it cannot take the app down. Symphonia 0.6.1 has no HE-AAC, Opus or
+- **Another player backend.** mpv decodes the formats radio uses, which
+  `tests/audio_formats.rs` checks with each system's usual build, and runs in
+  its own process, so a crash in it cannot take the app down. Symphonia 0.6.1 has no HE-AAC, Opus or
   HLS, and plays HE-AAC at half its sample rate without an error.
 - **An older minimum Rust version.** `rust-version` follows the pinned
   toolchain, the only version CI tests. These are apps, built with that one.

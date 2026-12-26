@@ -37,21 +37,12 @@ jobs:
         with:
           persist-credentials: false
       - run: dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
-      - name: LAB what is installed
+      - name: Show which decoders are in use
         run: |
           mpv --version
-          rpm -qa | grep -iE 'avcodec|ffmpeg|fdk|mpv' | sort
-          dnf -y install ffmpeg-free || true
-          ffmpeg -hide_banner -decoders | grep -iE 'aac|mp3|opus|vorbis|flac' || true
+          rpm -qa | grep -E 'avcodec|fdk-aac' | sort
       - name: Play every format
         run: cargo test --locked --test audio_formats -- --ignored --nocapture
-      - name: LAB rpmfusion
-        if: always()
-        run: |
-          dnf -y install "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm"
-          dnf -y install libavcodec-freeworld
-          rpm -qa | grep -iE 'avcodec|ffmpeg|fdk' | sort
-          cargo test --locked --test audio_formats -- --ignored --nocapture
 
   linux:
     name: Ubuntu 24.04
