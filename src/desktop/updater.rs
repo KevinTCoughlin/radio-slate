@@ -35,8 +35,7 @@ pub(crate) enum InstallTarget {
 }
 
 impl InstallTarget {
-    #[allow(dead_code, reason = "used on macOS and Linux")]
-    pub(crate) fn path(&self) -> &Path {
+    fn path(&self) -> &Path {
         match self {
             #[cfg(target_os = "macos")]
             Self::MacOsAppBundle(path) => path,
@@ -48,16 +47,86 @@ impl InstallTarget {
     }
 }
 
-/// Detect whether the running executable can be updated in place.
+/// Whether the running copy can replace itself with a new version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallSupport {
+    InPlace(InstallTarget),
+    /// A package manager owns the files. Replacing them, even as root, would
+    /// leave its records wrong.
+    PackageManaged,
+    /// This user cannot replace files in the folder that holds the app.
+    NotWritable(PathBuf),
+    /// There is no installed copy that the updater knows how to replace.
+    Unsupported,
+}
+
+impl InstallSupport {
+    /// Look at the running copy. This writes to the disk, so call it off the
+    /// main thread.
+    pub(crate) fn detect() -> Self {
+        std::env::current_exe().map_or(Self::Unsupported, |exe| Self::for_exe(&exe))
+    }
+
+    fn for_exe(exe: &Path) -> Self {
+        let Some(target) = detect_install_target_for_exe(exe) else {
+            return Self::Unsupported;
+        };
+        let path = target.path();
+        // Homebrew links to its files from elsewhere.
+        let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if is_package_managed(&resolved) {
+            return Self::PackageManaged;
+        }
+        let Some(folder) = path.parent() else {
+            return Self::Unsupported;
+        };
+        // An install stages the new version here and renames it into place.
+        // Trying it covers permissions, access lists and read-only disks.
+        if let Err(error) = TempWorkDir::new_in(folder, "write-test") {
+            tracing::info!(%error, "this copy cannot be updated in place");
+            return Self::NotWritable(folder.to_path_buf());
+        }
+        Self::InPlace(target)
+    }
+
+    /// Whether to offer to install `asset`, which needs a published checksum.
+    pub(crate) fn can_install(&self, asset: &ReleaseAsset) -> bool {
+        matches!(self, Self::InPlace(_)) && (asset.sha256.is_some() || asset.sha256_url.is_some())
+    }
+
+    /// Why this copy cannot update itself, and what to do instead.
+    pub(crate) fn hint(&self) -> Option<String> {
+        match self {
+            Self::InPlace(_) => None,
+            Self::PackageManaged => Some(
+                "A package manager installed this copy, so update it with a new package. \
+                 The release page has one for Fedora."
+                    .to_owned(),
+            ),
+            Self::NotWritable(folder) => Some(format!(
+                "ShoutKit can't replace itself in {}. Download the new version from the \
+                 release page.",
+                folder.display()
+            )),
+            Self::Unsupported => cfg!(target_os = "macos").then(|| {
+                "In-app install requires running from an installed ShoutKit.app bundle.".to_owned()
+            }),
+        }
+    }
+}
+
+/// Whether `path` is where only package managers put files: `/usr` apart from
+/// `/usr/local`, or Homebrew's Cellar, which the user can often write to.
+fn is_package_managed(path: &Path) -> bool {
+    (path.starts_with("/usr") && !path.starts_with("/usr/local"))
+        || path.components().any(|part| part.as_os_str() == "Cellar")
+}
+
+/// The part of an installation that an update replaces.
 ///
 /// On macOS, requires running from an installed `.app` bundle (such as
 /// `/Applications/ShoutKit.app` or `/Applications/ShoutKit GPUI.app`).
 /// On Linux, updates the running executable in place.
-pub(crate) fn detect_install_target() -> Option<InstallTarget> {
-    let exe = std::env::current_exe().ok()?;
-    detect_install_target_for_exe(&exe)
-}
-
 fn detect_install_target_for_exe(exe: &Path) -> Option<InstallTarget> {
     #[cfg(target_os = "macos")]
     {
@@ -78,12 +147,6 @@ fn detect_install_target_for_exe(exe: &Path) -> Option<InstallTarget> {
     }
 }
 
-/// Whether the given release asset has integrity metadata and an eligible
-/// in-place installation target on this host.
-pub(crate) fn can_install_in_place(asset: &ReleaseAsset) -> bool {
-    detect_install_target().is_some() && (asset.sha256.is_some() || asset.sha256_url.is_some())
-}
-
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Private temporary directory removed automatically on drop (avoids adding
@@ -94,14 +157,17 @@ struct TempWorkDir {
 
 impl TempWorkDir {
     fn new(prefix: &str) -> Result<Self> {
-        let base = std::env::temp_dir();
+        Self::new_in(&std::env::temp_dir(), prefix)
+    }
+
+    fn new_in(base: &Path, prefix: &str) -> Result<Self> {
         let pid = std::process::id();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         for _ in 0..32 {
             let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = base.join(format!("shoutkit-{prefix}-{pid}-{nanos}-{seq}"));
+            let candidate = base.join(format!(".shoutkit-{prefix}-{pid}-{nanos}-{seq}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -545,6 +611,70 @@ mod tests {
             compute_file_sha256(&file).unwrap(),
             "9157ead5c40667ad6fd42ed2756253b0b8a516f114f5f5aa1397cc9fef0971e7"
         );
+    }
+
+    #[test]
+    fn package_managed_paths_are_recognized() {
+        for (path, managed) in [
+            ("/usr/bin/shoutkit", true),
+            ("/usr/lib/shoutkit/shoutkit", true),
+            ("/opt/homebrew/Cellar/shoutkit/0.4.0/ShoutKit.app", true),
+            (
+                "/home/linuxbrew/.linuxbrew/Cellar/shoutkit/0.4.0/bin/shoutkit",
+                true,
+            ),
+            ("/usr/local/bin/shoutkit", false),
+            ("/home/me/.local/bin/shoutkit", false),
+            ("/home/me/usr/bin/shoutkit", false),
+            ("/opt/shoutkit/shoutkit", false),
+            ("/Applications/ShoutKit.app", false),
+        ] {
+            assert_eq!(is_package_managed(Path::new(path)), managed, "{path}");
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn only_a_copy_that_can_be_replaced_is_updated_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = if cfg!(target_os = "macos") {
+            "ShoutKit.app/Contents/MacOS/shoutkit"
+        } else {
+            "shoutkit"
+        };
+        let install = |folder: &Path| {
+            let exe = folder.join(app);
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(&exe, b"old-binary").unwrap();
+            exe
+        };
+        let asset = ReleaseAsset {
+            name: "shoutkit.zip".to_owned(),
+            download_url: "https://example.test/shoutkit.zip".to_owned(),
+            size_bytes: 1,
+            sha256: Some("0".repeat(64)),
+            sha256_url: None,
+        };
+
+        let own = dir.path().join("own");
+        let support = InstallSupport::for_exe(&install(&own));
+        assert!(matches!(support, InstallSupport::InPlace(_)));
+        assert!(support.can_install(&asset));
+        assert_eq!(support.hint(), None);
+        assert_eq!(fs::read_dir(&own).unwrap().count(), 1, "left a file behind");
+
+        let packaged = InstallSupport::for_exe(&install(&dir.path().join("Cellar/shoutkit")));
+        assert_eq!(packaged, InstallSupport::PackageManaged);
+        assert!(!packaged.can_install(&asset));
+        assert!(packaged.hint().is_some());
+
+        // A folder that is gone refuses new files for every user. A read-only
+        // one would not refuse root, which CI containers run as.
+        let gone = dir.path().join("gone");
+        let blocked = InstallSupport::for_exe(&gone.join(app));
+        assert_eq!(blocked, InstallSupport::NotWritable(gone));
+        assert!(!blocked.can_install(&asset));
+        assert!(blocked.hint().is_some());
     }
 
     #[cfg(target_os = "linux")]

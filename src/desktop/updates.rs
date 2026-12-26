@@ -3,7 +3,7 @@
 use gpui::{Context, Task};
 use radio_slate::infrastructure::{RELEASES_API_URL, UpdateCheckState, evaluate_releases_json};
 
-use super::{Desktop, http, settings, updater};
+use super::{Desktop, http, settings, updater, updater::InstallSupport};
 
 pub(super) enum UpdateFetch {
     Reading(http::BoundedFetch),
@@ -86,14 +86,21 @@ impl Desktop {
         let include_prereleases = self.config.include_prereleases;
         let current_version = settings::current_app_version();
         let task = cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, support) = cx
                 .background_executor()
                 .spawn(async move {
-                    evaluate_releases_json(&raw_json, current_version, include_prereleases)
+                    let result =
+                        evaluate_releases_json(&raw_json, current_version, include_prereleases);
+                    let support = matches!(result, Ok(UpdateCheckState::UpdateAvailable { .. }))
+                        .then(InstallSupport::detect);
+                    (result, support)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.update_fetch = None;
+                if let Some(support) = support {
+                    this.install_support = support;
+                }
                 this.update_state = match result {
                     Ok(state) => state,
                     Err(message) => {
@@ -122,12 +129,8 @@ impl Desktop {
             cx.notify();
             return;
         };
-        let Some(target) = updater::detect_install_target() else {
-            self.update_state = UpdateCheckState::Failed {
-                message: "In-app install requires running from an installed ShoutKit app bundle."
-                    .to_owned(),
-            };
-            cx.notify();
+        // The button is not shown for any other kind of copy.
+        let InstallSupport::InPlace(target) = self.install_support.clone() else {
             return;
         };
 

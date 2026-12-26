@@ -111,6 +111,8 @@ sudo dnf install ./shoutkit-0.3.0-1.fc44.x86_64.rpm
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
 
+ShoutKit does not install updates over the RPM. When Settings > About shows a newer version, choose **Open Release**, download its RPM and install it the same way.
+
 ### Install a macOS or Windows release bundle
 
 Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
