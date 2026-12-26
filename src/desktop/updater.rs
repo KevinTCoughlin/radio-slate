@@ -290,18 +290,20 @@ fn download_https_to_file(url: &str, dest: &Path, max_bytes: u64, timeout_secs: 
 }
 
 fn compute_file_sha256(path: &Path) -> Result<String> {
+    // Read through stdin: given a path with a backslash, as on Windows, these
+    // tools escape the name and put a backslash before the digest.
+    let file = fs::File::open(path).context("failed opening update for checksum")?;
+
     #[cfg(target_os = "macos")]
     let output = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
-        .arg(path)
-        .stdin(Stdio::null())
+        .stdin(file)
         .output()
         .context("failed running shasum")?;
 
     #[cfg(not(target_os = "macos"))]
     let output = Command::new("sha256sum")
-        .arg(path)
-        .stdin(Stdio::null())
+        .stdin(file)
         .output()
         .context("failed running sha256sum")?;
 
@@ -545,13 +547,17 @@ mod tests {
     #[test]
     fn compute_file_sha256_matches_known_digest() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sample.bin");
+        let name = if cfg!(windows) {
+            "sample.bin"
+        } else {
+            r"sam\ple.bin"
+        };
+        let file = dir.path().join(name);
         fs::write(&file, b"shoutkit-update-test").unwrap();
-        let digest = compute_file_sha256(&file).unwrap();
-        assert_eq!(digest.len(), 64);
-        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
-        // Re-running produces identical lowercase digest.
-        assert_eq!(digest, compute_file_sha256(&file).unwrap());
+        assert_eq!(
+            compute_file_sha256(&file).unwrap(),
+            "9157ead5c40667ad6fd42ed2756253b0b8a516f114f5f5aa1397cc9fef0971e7"
+        );
     }
 
     #[cfg(target_os = "linux")]
