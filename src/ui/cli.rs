@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
@@ -10,14 +11,13 @@ use crate::infrastructure::{
     FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
     init_tracing,
 };
-use crate::ui::settings;
 #[cfg(target_os = "linux")]
+use crate::ui::run_tray;
+use crate::ui::settings;
+#[cfg(unix)]
 use crate::{
     infrastructure::AudioPlayback,
-    ui::{
-        quit_signals::{QuitSignals, exit_status},
-        run_tray,
-    },
+    ui::quit_signals::{QuitSignals, exit_status},
 };
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
@@ -27,17 +27,21 @@ enum OutputFormat {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "radio-slate")]
+#[command(name = "radio-slate", version, about)]
 struct CliArgs {
+    /// Play the default station until it ends or you press Ctrl-C.
     #[arg(long, default_value_t = false)]
     play: bool,
 
+    /// List the stations in the library.
     #[arg(long, default_value_t = false)]
     list: bool,
 
+    /// Print the playback state of this command, not of another running player.
     #[arg(long, default_value_t = false)]
     status: bool,
 
+    /// How to print the result.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 
@@ -77,13 +81,19 @@ struct CliArgs {
 }
 
 /// Stop the player, then exit as `signal` asked.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn stop_and_exit<R: StationRepository, P: AudioPlayback>(
     service: &mut PlaybackService<R, P>,
     signal: i32,
 ) -> ! {
     let _ = service.stop();
     std::process::exit(exit_status(signal));
+}
+
+fn write_stdout(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
 }
 
 pub fn run() {
@@ -122,7 +132,9 @@ pub fn run() {
         if json_output {
             eprintln!("{message}");
         } else {
-            println!("{message}");
+            // The summary below fails the same way, and reports it. The other
+            // actions asked for still have to happen.
+            let _ = write_stdout(&format!("{message}\n"));
         }
     };
 
@@ -230,7 +242,7 @@ pub fn run() {
     }
 
     // Watched before mpv starts, so a signal at any point stops it.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let quit_signals = args.play.then(QuitSignals::install);
 
     if args.play {
@@ -250,7 +262,7 @@ pub fn run() {
         }
     }
 
-    if args.format == OutputFormat::Json {
+    let summary = if args.format == OutputFormat::Json {
         let mut payload = json!({
             "ready": true,
             "stations_available": service.list_stations().len(),
@@ -267,42 +279,53 @@ pub fn run() {
         if args.status {
             payload["status"] = json!(service.status_label());
         }
-        println!("{payload}");
+        format!("{payload}\n")
     } else {
-        println!("radio-slate ready");
-        println!("available stations: {}", service.list_stations().len());
-        println!("playback state: {}", service.status_label());
-
+        let stations = service.list_stations();
+        let mut text = format!(
+            "radio-slate ready\navailable stations: {}\nplayback state: {}\n",
+            stations.len(),
+            service.status_label()
+        );
         if args.list {
-            let stations = service.list_stations();
-            for station in stations {
-                println!("{} | {} | {}", station.name, station.genre, station.url);
+            for station in &stations {
+                text += &format!("{} | {} | {}\n", station.name, station.genre, station.url);
             }
         }
-
         if args.status {
-            println!("status: {}", service.status_label());
+            text += &format!("status: {}\n", service.status_label());
         }
+        text
+    };
+    if let Err(error) = write_stdout(&summary) {
+        // `exit` runs no destructors, so stop the player first.
+        let _ = service.stop();
+        // A reader that has seen enough, such as `head`, is not an error.
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            return;
+        }
+        eprintln!("failed to write output: {error}");
+        std::process::exit(1);
     }
 
     // The player owns the child process and kills it on drop. Keep the
     // service alive until that process exits so `--play` is not stopped
     // by the command returning.
     //
-    // On Linux also catch SIGTERM, SIGINT and SIGHUP and clean up before exit.
+    // On Unix also catch SIGTERM, SIGINT and SIGHUP and clean up before exit.
     if args.play {
         while matches!(
             service.reconcile_playback(),
             PlaybackState::Playing(_) | PlaybackState::Buffering(_)
         ) {
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             if let Some(signal) = quit_signals.as_ref().and_then(QuitSignals::received) {
                 stop_and_exit(&mut service, signal);
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         // Ctrl-C reaches mpv too, which may have quit first.
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Some(signal) = quit_signals.as_ref().and_then(QuitSignals::received) {
             stop_and_exit(&mut service, signal);
         }
