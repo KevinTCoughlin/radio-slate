@@ -13,6 +13,7 @@ follow [Semantic Versioning](https://semver.org/).
   station. Equalizer presets also work with ffplay.
 - ShoutKit says at launch when no player is installed, and how to get one.
 - `radio-slate --version`, and a description for every option in `--help`.
+- A Windows download for x64 (Intel and AMD) computers, next to the ARM64 one.
 - Every download includes the license notices of the software in it.
 
 ### Changed

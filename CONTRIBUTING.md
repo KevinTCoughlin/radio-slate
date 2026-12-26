@@ -61,10 +61,10 @@ switch during connection, save a search result and reopen the app. Confirm
 the bookmark survived, playback stayed stopped at launch, and closing during
 playback stopped audio. Check media keys with the tray closed.
 
-## Native ARM64 validation
+## Native macOS and Windows validation
 
 The [Native ARM64 workflow](.github/workflows/native-arm64.yml) uses Apple
-silicon and Windows 11 ARM64 runners. It runs release-profile tests, opens a
+silicon, Windows 11 ARM64 and Windows x64 runners. It runs release-profile tests, opens a
 GPUI window with a fake `mpv`, and checks that closing the window stops the
 child. This does not test real decoding, speakers, or live stations.
 
@@ -108,7 +108,7 @@ Use the Release workflow's manual dispatch on a branch to rehearse packaging
 and verify checksums without creating a release. Download the
 `radio-slate-verified-release-assets-<attempt>` artifact. In that directory,
 run `sha256sum --check SHA256SUMS` for the Linux CLI and desktop archives and
-Cargo source package, and `sha256sum --check -- *.sha256` for the two ARM64 ZIPs
+Cargo source package, and `sha256sum --check -- *.sha256` for the macOS and Windows ZIPs
 and the Fedora RPM. A push of a matching `v*` tag publishes the same verified
 set of files to GitHub Releases.
 

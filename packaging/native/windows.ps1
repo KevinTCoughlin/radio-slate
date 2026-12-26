@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Binary,
     [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][ValidateSet('arm64', 'x64')][string]$Architecture,
     [Parameter(Mandatory)][string]$Destination
 )
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,7 @@ if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne 'nightly' -and
 }
 
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
+$machine = @{ arm64 = 0xaa64; x64 = 0x8664 }[$Architecture]
 $pe = [System.IO.File]::ReadAllBytes($Binary)
 if ($pe.Length -lt 64 -or [BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d) {
     throw 'Expected a Windows PE executable'
@@ -20,8 +22,8 @@ if ($pe.Length -lt 64 -or [BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d) {
 $offset = [BitConverter]::ToInt32($pe, 0x3c)
 if ($offset -lt 0 -or $offset -gt $pe.Length - 6 -or
     [BitConverter]::ToUInt32($pe, $offset) -ne 0x4550 -or
-    [BitConverter]::ToUInt16($pe, $offset + 4) -ne 0xaa64) {
-    throw 'Expected an ARM64 PE executable'
+    [BitConverter]::ToUInt16($pe, $offset + 4) -ne $machine) {
+    throw "Expected a Windows $Architecture executable"
 }
 # Windows does not come with this DLL, so the app would not start everywhere.
 if ([Text.Encoding]::ASCII.GetString($pe).Contains('VCRUNTIME140.dll')) {
@@ -29,7 +31,7 @@ if ([Text.Encoding]::ASCII.GetString($pe).Contains('VCRUNTIME140.dll')) {
 }
 
 $Destination = (New-Item -Path $Destination -ItemType Directory -Force).FullName
-$filename = "shoutkit-v$Version-windows-arm64.zip"
+$filename = "shoutkit-v$Version-windows-$Architecture.zip"
 $archive = Join-Path $Destination $filename
 $stage = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
 $root = Join-Path $stage 'ShoutKit'

@@ -15,7 +15,7 @@
 
 ## Highlights
 
-- **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 ARM64**, with light and dark themes, an optional translucent window, full keyboard control, and native menus on macOS.
+- **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 (x64 and ARM64)**, with light and dark themes, an optional translucent window, full keyboard control, and native menus on macOS.
 - **Listening Tools**: equalizer presets (`Flat`, `Bass`, `Vocal`, `Treble`), sleep timer (15, 30, 60 or 90 minutes), recent stations and heard tracks, and album artwork from iTunes Search that you can turn off.
 - **Native OS Media & File Dialogs**: Control Center / Now Playing on macOS and SMTC on Windows (`souvlaki`), MPRIS D-Bus + desktop notifications on Linux, plus native Open/Save dialogs (`rfd`) for importing `.pls`/`.m3u`/`.m3u8`/`.json` playlists and exporting backups.
 - **Shared Core (`crates/shoutkit-core` & `crates/shoutkit-core-ffi`)**: MIT-licensed platform-neutral core with UniFFI Swift and Kotlin bindings powering playlist parsing, ICY track filtering, artwork validation, equalizer presets, Radio Browser search, and timers.
@@ -70,9 +70,9 @@ bash scripts/install-shoutkit.sh
 
 Convenience helpers are also included for [Fedora](scripts/install-fedora.sh) (`bash scripts/install-fedora.sh`), [Ubuntu / WSL2](scripts/install-ubuntu.sh) (`bash scripts/install-ubuntu.sh`), and [Steam Deck / SteamOS Desktop Mode](scripts/install-steamos.sh) (`bash scripts/install-steamos.sh [--enable-autostart]`). For a temporary run without installing, use `cargo run --locked --features desktop --bin shoutkit`.
 
-### Windows 11 ARM64 (Source)
+### Windows 11 (Source)
 
-Requires Rust 1.100.1+ (`aarch64-pc-windows-msvc`), Visual Studio ARM64 C++ build tools, and the Windows SDK (`fxc.exe`) with Direct3D 11. Place an ARM64 `mpv.exe` or `ffplay.exe` build directory on your user `PATH` and restart ShoutKit after editing `PATH`:
+Requires Rust 1.100.1+ (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`), the matching Visual Studio C++ build tools, and the Windows SDK (`fxc.exe`) with Direct3D 11. Place an `mpv.exe` or `ffplay.exe` build directory on your user `PATH` and restart ShoutKit after editing `PATH`:
 
 ```sh
 cargo run --locked --features desktop --bin shoutkit
@@ -86,7 +86,7 @@ Three release tracks publish from `.github/workflows/`:
 
 | Channel | Trigger | Artifacts |
 |---|---|---|
-| **Stable** (`vX.Y.Z`) | Tag matching `Cargo.toml` on `main` | Linux x86-64 CLI & desktop tarballs, Fedora 44 RPM, macOS ARM64 ZIP, Windows ARM64 ZIP, `shoutkit-core` `.crate`, `SHA256SUMS` |
+| **Stable** (`vX.Y.Z`) | Tag matching `Cargo.toml` on `main` | Linux x86-64 CLI & desktop tarballs, Fedora 44 RPM, macOS ARM64 ZIP, Windows x64 and ARM64 ZIPs, `shoutkit-core` `.crate`, `SHA256SUMS` |
 | **Alpha** (`vX.Y.Z-alpha.N`) | Prerelease tag on `main` (or manual `workflow_dispatch`) | Same verified matrix, marked GitHub prerelease |
 | **Nightly** (`nightly`) | Daily at `06:17 UTC` (when `main` advances) or manual dispatch | Rolling prerelease attached to tag `nightly` |
 
@@ -111,12 +111,12 @@ sudo dnf install ./shoutkit-0.3.0-1.fc44.x86_64.rpm
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
 
-### Install a native ARM64 release bundle
+### Install a macOS or Windows release bundle
 
 Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 
 - **macOS 15+ Apple Silicon**: verify with `shasum -a 256 -c shoutkit-vX.Y.Z-macos-arm64.zip.sha256`, extract, and open `ShoutKit.app`. The release notes say whether the app is signed and notarized. macOS does not open an unsigned download by itself; the source install above avoids that.
-- **Windows 11 ARM64**: verify `(Get-FileHash .\shoutkit-vX.Y.Z-windows-arm64.zip -Algorithm SHA256).Hash` against `.sha256`, extract, and launch `ShoutKit\shoutkit.exe` (unsigned).
+- **Windows 11**: use `windows-x64` on Intel and AMD, `windows-arm64` on ARM. Verify `(Get-FileHash .\shoutkit-vX.Y.Z-windows-x64.zip -Algorithm SHA256).Hash` against `.sha256`, extract, and launch `ShoutKit\shoutkit.exe` (unsigned).
 
 ## Listening & Controls
 

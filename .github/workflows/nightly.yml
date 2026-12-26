@@ -119,7 +119,7 @@ jobs:
             "" \
             "### Notes" \
             "- Verify downloads with \`SHA256SUMS\`." \
-            "- ${macos}; Windows ARM64 binary is unsigned; Fedora 44 RPM is unsigned." \
+            "- ${macos}; Windows binaries are unsigned; Fedora 44 RPM is unsigned." \
             "- Install \`mpv\` or \`ffplay\` separately for portable desktop/CLI bundles.")
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \

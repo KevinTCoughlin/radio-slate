@@ -128,7 +128,7 @@ jobs:
             channel_label="Alpha / prerelease build"
             prerelease_flag+=(--prerelease)
           fi
-          notes="${channel_label} for ${GITHUB_REF_NAME}. Verify downloads with SHA256SUMS. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. ${macos}; the Windows ARM64 executable is not Authenticode signed. For portable bundles, install mpv or ffplay separately."
+          notes="${channel_label} for ${GITHUB_REF_NAME}. Verify downloads with SHA256SUMS. The Fedora 44 x86-64 RPM is unsigned and DNF installs its runtime dependencies. ${macos}; the Windows executables are not Authenticode signed. For portable bundles, install mpv or ffplay separately."
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
