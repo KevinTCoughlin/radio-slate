@@ -29,11 +29,11 @@ pub fn parse_stream_title(value: &str) -> Option<StationMetadata> {
 }
 
 /// Guess a stream's bitrate from its URL: the last run of digits in
-/// `8..=1024`, as in `kexp128.mp3` or `groovesalad-128-mp3`. Digits in the
-/// port, the userinfo, or an IP-address host are never a bitrate, so they
-/// are skipped (`http://192.168.1.10:8000/live` has none).
+/// `8..=1024`, as in `kexp128.mp3` or `groovesalad-128-mp3`. The port,
+/// userinfo, IP-address host, and URL fragment are ignored.
 pub fn parse_bitrate_from_url(url: &str) -> Option<u32> {
-    let (host, rest) = bitrate_search_parts(url);
+    let without_fragment = url.split_once('#').map_or(url, |(prefix, _)| prefix);
+    let (host, rest) = bitrate_search_parts(without_fragment);
     last_bitrate(rest).or_else(|| last_bitrate(host))
 }
 
@@ -105,6 +105,20 @@ mod tests {
         assert_eq!(
             parse_bitrate_from_url("http://live-mp3-128.kexp.org/kexp128.mp3"),
             Some(128)
+        );
+    }
+
+    #[test]
+    fn bitrate_ignores_url_fragments() {
+        assert_eq!(
+            parse_bitrate_from_url("https://radio.example/live-128.mp3#chapter-64"),
+            Some(128)
+        );
+        assert_eq!(parse_bitrate_from_url("https://radio.example#64"), None);
+        assert_eq!(parse_bitrate_from_url("live-96.aac#chapter-64"), Some(96));
+        assert_eq!(
+            parse_bitrate_from_url("https://radio.example/live?bitrate=192#64"),
+            Some(192)
         );
     }
 
