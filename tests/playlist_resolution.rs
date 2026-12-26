@@ -689,6 +689,7 @@ struct ScriptedPlayer {
     plays: Arc<Mutex<Vec<String>>>,
     running: Mutex<Option<Option<PlayerExit>>>,
     last_exit: Mutex<Option<PlayerExit>>,
+    fault_details: Option<String>,
     fail_start: bool,
     /// URLs that report when they start: this long after each play, or
     /// never for `Duration::MAX`. Other URLs cannot tell.
@@ -755,6 +756,10 @@ impl AudioPlayback for ScriptedPlayer {
 
     fn last_exit(&self) -> Option<PlayerExit> {
         *self.last_exit.lock().unwrap()
+    }
+
+    fn fault_details(&self) -> Option<String> {
+        self.fault_details.clone()
     }
 }
 
@@ -1019,6 +1024,44 @@ fn an_unusable_player_stops_at_once_unless_it_worked_before() {
     h.service.play_selected().unwrap();
     assert!(matches!(h.settle(), PlaybackState::Playing(_)));
     assert_eq!(h.plays(), [S1, S1, S1]);
+}
+
+#[test]
+fn an_unusable_player_after_a_drop_still_reports_the_player_fault_when_retries_end() {
+    let no_device = Some(PlayerExit::Unusable(PlayerFault::NoSoundDevice));
+    let player = ScriptedPlayer::new(&[(S1, &[PLAYED, no_device, no_device])]);
+    let mut h = harness(S1, player, ScriptedResolver::new(vec![]), policy(2));
+    h.service.play_selected().unwrap();
+    assert_eq!(h.settle(), PlaybackState::Stopped);
+    assert_eq!(
+        h.service.take_playback_error(),
+        Some(PlaybackError::NoSoundDevice)
+    );
+    assert_eq!(h.plays(), [S1, S1, S1]);
+
+    let could_not_run = Some(PlayerExit::Unusable(PlayerFault::CouldNotRun));
+    let exits = [&[PLAYED][..], &[could_not_run; 2000]].concat();
+    let player = ScriptedPlayer {
+        fault_details: Some("libmpv.so: cannot open shared object file".into()),
+        ..ScriptedPlayer::new(&[(S1, &exits)])
+    };
+    let mut h = harness(
+        S1,
+        player,
+        ScriptedResolver::new(vec![]),
+        ReconnectPolicy {
+            outage_limit: Duration::from_millis(40),
+            ..policy(1)
+        },
+    );
+    h.service.play_selected().unwrap();
+    assert_eq!(h.settle(), PlaybackState::Stopped);
+    assert_eq!(
+        h.service.take_playback_error(),
+        Some(PlaybackError::PlayerBroken(Some(
+            "libmpv.so: cannot open shared object file".into()
+        )))
+    );
 }
 
 #[test]

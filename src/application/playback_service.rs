@@ -441,7 +441,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             // Not a playlist after all: the player's failure spends the
             // reconnect budget as usual.
             session.phase = Phase::Running;
-            self.schedule_reconnect(Instant::now(), false, None);
+            self.schedule_reconnect(Instant::now(), false, None, None);
             return;
         }
         session.candidates = StreamCandidates::from_resolution(&session.station.url, resolution);
@@ -474,22 +474,16 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                 }
                 session.dropped_at = Some(now);
                 session.outage_reconnects = 0;
-                self.schedule_reconnect(now, false, None);
+                self.schedule_reconnect(now, false, None, None);
             }
             // It worked earlier in this session, so this may pass: the sound
             // device may still be waking up, or mpv may be mid-update.
-            Some(PlayerExit::Unusable(_)) if session.dropped_at.is_some() => {
+            Some(PlayerExit::Unusable(fault)) if session.dropped_at.is_some() => {
                 let dropped_at = session.dropped_at;
-                self.schedule_reconnect(now, false, dropped_at);
+                self.schedule_reconnect(now, false, dropped_at, Some(fault));
             }
             Some(PlayerExit::Unusable(fault)) => {
-                let error = match fault {
-                    PlayerFault::CouldNotRun => {
-                        PlaybackError::PlayerBroken(self.player.fault_details())
-                    }
-                    PlayerFault::NoSoundDevice => PlaybackError::NoSoundDevice,
-                };
-                self.finish(Some(error));
+                self.finish(Some(Self::player_fault_error(&self.player, fault)));
             }
             Some(PlayerExit::Failed) => {
                 if session.candidates.fall_over().is_some() {
@@ -503,20 +497,30 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                 } else {
                     let reread = session.candidates.is_provisional();
                     let dropped_at = session.dropped_at;
-                    self.schedule_reconnect(now, reread, dropped_at);
+                    self.schedule_reconnect(now, reread, dropped_at, None);
                 }
             }
         }
     }
 
+    fn player_fault_error(player: &P, fault: PlayerFault) -> PlaybackError {
+        match fault {
+            PlayerFault::CouldNotRun => PlaybackError::PlayerBroken(player.fault_details()),
+            PlayerFault::NoSoundDevice => PlaybackError::NoSoundDevice,
+        }
+    }
+
     /// Spend one reconnect, or stop when none are left. A station that played
     /// until `unreachable_since` and cannot be reached now is also tried until
-    /// [`ReconnectPolicy::outage_limit`] has passed.
+    /// [`ReconnectPolicy::outage_limit`] has passed. When a player fault caused
+    /// the last exit, exhausting retries reports that fault instead of blaming
+    /// the station.
     fn schedule_reconnect(
         &mut self,
         now: Instant,
         reread: bool,
         unreachable_since: Option<Instant>,
+        fault: Option<PlayerFault>,
     ) {
         let policy = self.reconnect;
         let Some(session) = self.session.as_mut() else {
@@ -526,15 +530,20 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         let ride_out = unreachable_since
             .is_some_and(|since| now.saturating_duration_since(since) < policy.outage_limit);
         if spent >= policy.max_reconnects && !ride_out {
-            let name = &session.station.name;
-            let message = if unreachable_since.is_some() {
-                format!("{name} stopped: the station could not be reached again")
-            } else if session.dropped_at.is_some() {
-                format!("{name} stopped: the stream kept dropping")
+            let error = if let Some(fault) = fault {
+                Self::player_fault_error(&self.player, fault)
             } else {
-                format!("could not play {name}: no stream started")
+                let name = &session.station.name;
+                let message = if unreachable_since.is_some() {
+                    format!("{name} stopped: the station could not be reached again")
+                } else if session.dropped_at.is_some() {
+                    format!("{name} stopped: the stream kept dropping")
+                } else {
+                    format!("could not play {name}: no stream started")
+                };
+                PlaybackError::StreamFailed(message)
             };
-            self.finish(Some(PlaybackError::StreamFailed(message)));
+            self.finish(Some(error));
             return;
         }
         let delay = policy
