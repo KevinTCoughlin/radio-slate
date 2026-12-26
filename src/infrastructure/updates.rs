@@ -194,7 +194,7 @@ pub fn evaluate_releases_json(
     current_version: &str,
     include_prereleases: bool,
 ) -> Result<UpdateCheckState, String> {
-    let current = ReleaseVersion::parse(current_version)
+    let current = parse_current_version(current_version)
         .ok_or_else(|| format!("Invalid current version: {current_version}"))?;
     let releases: Vec<GitHubRelease> = serde_json::from_str(raw_json)
         .map_err(|err| format!("Failed to parse releases response: {err}"))?;
@@ -218,9 +218,6 @@ pub fn evaluate_releases_json(
             .map_or_else(|| release.tag_name.clone(), str::to_owned);
 
         if is_nightly_tag(&release.tag_name) {
-            if !include_prereleases {
-                continue;
-            }
             // GitHub preserves the original `published_at` when a rolling tag
             // is edited in place via `gh release edit`; prefer the newer of
             // `updated_at` and `published_at` so rolling nightlies reflect
@@ -230,6 +227,20 @@ pub fn evaluate_releases_json(
                 release.published_at.as_deref(),
             )
             .map(str::to_owned);
+            // Record the installed nightly's publish timestamp even when
+            // pre-release updates are disabled so a stable release published
+            // earlier the same day is not offered as a downgrade.
+            if is_same_nightly_build(&current, &display_name)
+                && let Some(ts) = &effective_timestamp
+                && current_published_at
+                    .as_deref()
+                    .is_none_or(|existing| ts.as_str() > existing)
+            {
+                current_published_at = Some(ts.clone());
+            }
+            if !include_prereleases {
+                continue;
+            }
             let candidate = ReleaseInfo {
                 tag_name: release.tag_name,
                 version: None,
@@ -381,17 +392,46 @@ fn latest_timestamp<'a>(a: Option<&'a str>, b: Option<&'a str>) -> Option<&'a st
     }
 }
 
-/// Derive an ISO-8601 UTC start-of-day timestamp (`YYYY-MM-DDT00:00:00Z`) from
-/// a nightly prerelease version (`<core>-nightly.<YYYYMMDD>.<sha>`).
-fn nightly_build_start(version: &ReleaseVersion) -> Option<String> {
-    let pre = version.prerelease.as_deref()?;
+/// Parse the running app's version string.
+///
+/// Uses strict SemVer via [`ReleaseVersion::parse`], with a fallback for legacy
+/// `<core>-nightly.<YYYYMMDD>.<sha>` strings built before the `g` prefix was
+/// added (whose 7-character hex SHA can be all digits with a leading zero).
+fn parse_current_version(raw: &str) -> Option<ReleaseVersion> {
+    if let Some(version) = ReleaseVersion::parse(raw) {
+        return Some(version);
+    }
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = without_v
+        .split_once('+')
+        .map_or(without_v, |(head, _)| head);
+    let (core, pre) = without_build.split_once('-')?;
+    let mut parsed = ReleaseVersion::parse(core)?;
+    if parsed.is_prerelease() {
+        return None;
+    }
+    parse_nightly_prerelease(pre)?;
+    parsed.prerelease = Some(pre.to_owned());
+    Some(parsed)
+}
+
+/// Parse a nightly prerelease (`nightly.<YYYYMMDD>.<sha>` or
+/// `nightly.<YYYYMMDD>.g<sha>`) into its `(date, hex_sha)` pair.
+fn parse_nightly_prerelease(pre: &str) -> Option<(&str, &str)> {
     let mut parts = pre.split('.');
     if parts.next() != Some("nightly") {
         return None;
     }
     let date = parts.next()?;
-    let sha = parts.next()?;
-    if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) || sha.is_empty() {
+    let raw_sha = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let month: u8 = date[4..6].parse().ok()?;
@@ -399,6 +439,17 @@ fn nightly_build_start(version: &ReleaseVersion) -> Option<String> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
+    let sha = raw_sha.strip_prefix('g').unwrap_or(raw_sha);
+    if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((date, sha))
+}
+
+/// Derive an ISO-8601 UTC start-of-day timestamp (`YYYY-MM-DDT00:00:00Z`) from
+/// a nightly prerelease version (`<core>-nightly.<YYYYMMDD>.[g]<sha>`).
+fn nightly_build_start(version: &ReleaseVersion) -> Option<String> {
+    let (date, _) = parse_nightly_prerelease(version.prerelease.as_deref()?)?;
     Some(format!(
         "{}-{}-{}T00:00:00Z",
         &date[0..4],
@@ -407,23 +458,18 @@ fn nightly_build_start(version: &ReleaseVersion) -> Option<String> {
     ))
 }
 
-/// Detect whether `current` (e.g. `0.2.0-nightly.20261225.e447f3a`) matches
-/// the rolling nightly release title (`Nightly (20261225 · e447f3a)`).
+/// Detect whether `current` (e.g. `0.2.0-nightly.20261225.ge447f3a` or
+/// `0.2.0-nightly.20261225.e447f3a`) matches the rolling nightly release title
+/// (`Nightly (20261225 · e447f3a)`).
 fn is_same_nightly_build(current: &ReleaseVersion, release_name: &str) -> bool {
-    let Some(pre) = current.prerelease.as_deref() else {
+    let Some((date, sha)) = current
+        .prerelease
+        .as_deref()
+        .and_then(parse_nightly_prerelease)
+    else {
         return false;
     };
-    let mut parts = pre.split('.');
-    if parts.next() != Some("nightly") {
-        return false;
-    }
-    let Some(date) = parts.next() else {
-        return false;
-    };
-    let Some(sha) = parts.next() else {
-        return false;
-    };
-    !date.is_empty() && !sha.is_empty() && release_name.contains(date) && release_name.contains(sha)
+    release_name.contains(date) && release_name.contains(sha)
 }
 
 /// Parse a standard `shasum -a 256` / `sha256sum` manifest (e.g. `<hex>  <filename>`)
@@ -999,6 +1045,90 @@ mod tests {
                 assert!(latest.nightly);
             }
             other => panic!("expected same-day newer nightly UpdateAvailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn evaluate_releases_handles_nightly_leading_zero_and_g_prefixed_shas() {
+        let json = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261226 · 0123456)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-26T06:17:00Z"},
+            {"tag_name": "v0.3.0", "name": "ShoutKit 0.3.0", "html_url": "https://example.test/0.3.0", "prerelease": false, "published_at": "2026-12-25T12:00:00Z"}
+        ]"#;
+
+        // Strict SemVer parsing still rejects leading-zero numeric identifiers,
+        // while update checks still accept legacy unprefixed nightly versions
+        // whose 7-char short SHA is all digits with a leading zero.
+        assert!(ReleaseVersion::parse("0.3.0-nightly.20261226.0123456").is_none());
+        assert!(evaluate_releases_json(json, "1.2.3-rc.01", false).is_err());
+        assert!(evaluate_releases_json(json, "0.3.0-nightly.20261226.01", false).is_err());
+
+        let legacy_same =
+            evaluate_releases_json(json, "0.3.0-nightly.20261226.0123456", true).unwrap();
+        assert!(
+            matches!(legacy_same, UpdateCheckState::UpToDate { .. }),
+            "expected UpToDate for same leading-zero nightly, got {legacy_same:?}"
+        );
+        let legacy_stable_only =
+            evaluate_releases_json(json, "0.3.0-nightly.20261226.0123456", false).unwrap();
+        assert!(
+            matches!(legacy_stable_only, UpdateCheckState::UpToDate { .. }),
+            "expected UpToDate for leading-zero nightly with prereleases disabled, got {legacy_stable_only:?}"
+        );
+
+        // SemVer-safe `g<sha>` nightly versions must also match the published
+        // `Nightly (YYYYMMDD · <sha>)` title without re-offering themselves.
+        let prefixed_same =
+            evaluate_releases_json(json, "0.3.0-nightly.20261226.g0123456", true).unwrap();
+        assert_eq!(
+            prefixed_same,
+            UpdateCheckState::UpToDate {
+                current: ReleaseVersion::parse("0.3.0-nightly.20261226.g0123456").unwrap(),
+            }
+        );
+
+        // Older leading-zero or g-prefixed nightly still receives the newer nightly.
+        for older in [
+            "0.3.0-nightly.20261225.0012345",
+            "0.3.0-nightly.20261225.g0012345",
+        ] {
+            match evaluate_releases_json(json, older, true).unwrap() {
+                UpdateCheckState::UpdateAvailable { latest, .. } => {
+                    assert_eq!(latest.tag_name, "nightly");
+                    assert!(latest.nightly);
+                }
+                other => panic!("expected nightly UpdateAvailable for {older}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn evaluate_releases_does_not_downgrade_same_day_nightly_when_prereleases_disabled() {
+        let json = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261226 · e447f3a)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-23T06:42:17Z", "updated_at": "2026-12-26T06:48:49Z"},
+            {"tag_name": "v0.3.0", "name": "ShoutKit 0.3.0", "html_url": "https://example.test/0.3.0", "prerelease": false, "published_at": "2026-12-26T02:00:00Z"}
+        ]"#;
+
+        // Running the nightly built at 06:48Z on 2026-12-26 with pre-releases
+        // turned off must not downgrade to v0.3.0 published earlier that day.
+        assert_eq!(
+            evaluate_releases_json(json, "0.3.0-nightly.20261226.e447f3a", false).unwrap(),
+            UpdateCheckState::UpToDate {
+                current: ReleaseVersion::parse("0.3.0-nightly.20261226.e447f3a").unwrap(),
+            }
+        );
+
+        // A stable release published later the same day (after 06:48Z) is still offered.
+        let newer_same_day = r#"[
+            {"tag_name": "nightly", "name": "Nightly (20261226 · e447f3a)", "html_url": "https://example.test/nightly", "prerelease": true, "published_at": "2026-12-23T06:42:17Z", "updated_at": "2026-12-26T06:48:49Z"},
+            {"tag_name": "v0.3.0", "name": "ShoutKit 0.3.0", "html_url": "https://example.test/0.3.0", "prerelease": false, "published_at": "2026-12-26T12:00:00Z"}
+        ]"#;
+        match evaluate_releases_json(newer_same_day, "0.3.0-nightly.20261226.e447f3a", false)
+            .unwrap()
+        {
+            UpdateCheckState::UpdateAvailable { latest, .. } => {
+                assert_eq!(latest.tag_name, "v0.3.0");
+            }
+            other => panic!("expected v0.3.0 UpdateAvailable, got {other:?}"),
         }
     }
 }

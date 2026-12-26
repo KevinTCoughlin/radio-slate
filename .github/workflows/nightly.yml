@@ -46,7 +46,7 @@ jobs:
           release_date=$(date -u +%Y%m%d)
           cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           cargo_core=${cargo_version%%[+-]*}
-          release_version="${cargo_core}-nightly.${release_date}.${short_sha}"
+          release_version="${cargo_core}-nightly.${release_date}.g${short_sha}"
 
           should_run=true
           if [[ "$FORCE_BUILD" != "true" ]]; then
