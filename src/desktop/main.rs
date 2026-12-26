@@ -28,6 +28,10 @@ use gpui_component::{
     input::{InputEvent, InputState},
     slider::{SliderEvent, SliderState},
 };
+#[cfg(target_os = "linux")]
+use radio_slate::infrastructure::{MprisCommand, MprisHandle, spawn_mpris_service};
+#[cfg(unix)]
+use radio_slate::ui::quit_signals::{QuitSignals, exit_status};
 use radio_slate::{
     application::{
         AlertAction, DisplayableAlert, HistoryScope, PLAYER_DOWNLOAD_URL,
@@ -46,11 +50,6 @@ use radio_slate::{
         import_export::{export_to_json, export_to_m3u, export_to_path, import_from_path},
         init_tracing, log_file_path, reveal_in_file_manager, sanitize_diagnostic_text,
     },
-};
-#[cfg(target_os = "linux")]
-use radio_slate::{
-    infrastructure::{MprisCommand, MprisHandle, spawn_mpris_service},
-    ui::quit_signals::{QuitSignals, exit_status},
 };
 
 #[cfg(any(target_os = "macos", windows))]
@@ -340,10 +339,12 @@ impl Desktop {
         .detach();
 
         #[cfg(target_os = "linux")]
-        let (signals, rx, mpris) = {
+        let (rx, mpris) = {
             let (tx, rx) = std::sync::mpsc::channel();
-            (QuitSignals::install(), rx, spawn_mpris_service(tx))
+            (rx, spawn_mpris_service(tx))
         };
+        #[cfg(unix)]
+        let signals = QuitSignals::install();
         #[cfg(any(target_os = "macos", windows))]
         let media_controls = SystemMediaControls::spawn(window);
         cx.spawn(async move |this, cx| {
@@ -353,7 +354,7 @@ impl Desktop {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(unix)]
                         if let Some(signal) = signals.received() {
                             this.shutdown();
                             std::process::exit(exit_status(signal));
@@ -2036,14 +2037,58 @@ fn restore_to_library(
     dead_code,
     reason = "the native-desktop-smoke harness supplies its own entry point"
 )]
+/// Put panics in the log file too. An app opened from a launcher has no
+/// terminal to print them to.
+fn log_panics() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        tracing::error!(%panic, "ShoutKit crashed");
+        print(panic);
+    }));
+}
+
+/// The saved stations, and why they could not be read, if so. ShoutKit opens
+/// either way: exiting would look like nothing happened. The file is safe, as
+/// a damaged one was moved aside, and saving over a newer one fails.
+fn open_library(path: &std::path::Path) -> (Vec<Station>, Option<anyhow::Error>) {
+    match JsonStationRepository::open(path) {
+        Ok(repo) => {
+            if let Some(warning) = repo.skipped_warning() {
+                tracing::warn!("{warning}");
+            }
+            (repo.list(), None)
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not open the station library");
+            let library = JsonStationRepository::open(path).map_or_default(|repo| repo.list());
+            (library, Some(error))
+        }
+    }
+}
+
 fn main() -> Result<()> {
     init_tracing(false);
+    log_panics();
     let path = JsonStationRepository::default_path()?;
-    let repo = JsonStationRepository::open(&path)?;
-    if let Some(warning) = repo.skipped_warning() {
-        eprintln!("{warning}");
-    }
-    run(path, repo.list(), directory::featured()?, |_, _, _| {});
+    let (library, problem) = open_library(&path);
+    run(
+        path,
+        library,
+        directory::featured()?,
+        move |desktop, _, cx| {
+            if let Some(error) = problem {
+                desktop.update(cx, |desktop, cx| {
+                    desktop.set_operation_error(
+                        "Open Your Library",
+                        "Your stations file is still in the data folder. The details say \
+                         where, and what was wrong with it.",
+                        &error,
+                    );
+                    cx.notify();
+                });
+            }
+        },
+    );
     Ok(())
 }
 
@@ -2367,7 +2412,7 @@ pub(crate) fn run_with_close_policy(
         let opening = open_main_window(cx, path, library, featured, on_open);
         cx.spawn(async move |_| {
             if let Err(error) = opening.await {
-                eprintln!("Could not open ShoutKit: {error:#}");
+                tracing::error!(error = %format!("{error:#}"), "could not open the ShoutKit window");
                 std::process::exit(1);
             }
         })
@@ -2424,6 +2469,30 @@ mod tests {
         assert!(remaining.contains(&picks[1]));
         assert!(!remaining.contains(&picks[0]));
         assert_eq!(JsonStationRepository::open(&path)?.list(), remaining);
+        Ok(())
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_read_is_reported_and_kept() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stations.json");
+
+        std::fs::write(&path, "not json")?;
+        let (library, problem) = open_library(&path);
+        assert_eq!(library.len(), 1, "a new library starts with one station");
+        assert!(problem.is_some_and(|error| error.to_string().contains("moved aside")));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("stations.json.bak"))?,
+            "not json"
+        );
+
+        let newer = r#"{"version":99,"stations":[]}"#;
+        std::fs::write(&path, newer)?;
+        let (library, problem) = open_library(&path);
+        assert!(library.is_empty());
+        assert!(problem.is_some());
+        assert!(change_library(&path, directory::featured()?[0].clone(), true).is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, newer);
         Ok(())
     }
 
