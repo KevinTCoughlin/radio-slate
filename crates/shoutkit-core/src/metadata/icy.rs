@@ -202,7 +202,10 @@ fn closing_quote(text: &str, quote: char) -> Option<(usize, usize)> {
     while let Some(rel) = text[offset..].find(quote) {
         let start = offset + rel;
         let end = start + quote.len_utf8();
-        if looks_like_field_boundary(&text[end..]) {
+        let after = &text[end..];
+        let separated = after.is_empty()
+            || after.starts_with(|c: char| c == ';' || c == ',' || c.is_whitespace());
+        if separated && looks_like_field_boundary(after) {
             return Some((start, end));
         }
         offset = end;
@@ -401,6 +404,22 @@ mod tests {
         assert_eq!(
             parse_track(r#"title="Live",artist="StreamTitle=Radiohead - Weird Fishes""#),
             AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+    }
+
+    #[test]
+    fn preserves_embedded_quote_before_equals_without_field_separator() {
+        assert_eq!(
+            parse_track("StreamTitle='Artist - Don't = Stop';StreamUrl='';"),
+            AudioTrackInfo::new(Some("Don't = Stop".into()), Some("Artist".into()))
+        );
+        assert_eq!(
+            parse_track("StreamTitle='Mariah Carey - It's=MC²';StreamUrl='';"),
+            AudioTrackInfo::new(Some("It's=MC²".into()), Some("Mariah Carey".into()))
+        );
+        assert_eq!(
+            parse_track("title='Rock'n=Roll',artist='The Band'"),
+            AudioTrackInfo::new(Some("Rock'n=Roll".into()), Some("The Band".into()))
         );
     }
 }
