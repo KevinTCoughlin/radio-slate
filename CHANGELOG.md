@@ -15,6 +15,8 @@ follow [Semantic Versioning](https://semver.org/).
 - `radio-slate --version`, and a description for every option in `--help`.
 - A Windows download for x64 (Intel and AMD) computers, next to the ARM64 one.
 - Every download includes the license notices of the software in it.
+- ShoutKit can install updates itself on macOS and Linux, from Settings > About.
+  With Include Pre-releases / Nightly on, it also offers nightly builds.
 
 ### Changed
 
