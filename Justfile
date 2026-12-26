@@ -96,5 +96,5 @@ coverage:
 # Run without a desktop session, an audio device or a live station.
 smoke-desktop:
     cargo build --locked --features desktop --bin shoutkit --target-dir target
-    bash scripts/package-shoutkit.sh target/debug/shoutkit target/shoutkit-smoke.tar.gz
-    bash scripts/smoke-desktop.sh target/shoutkit-smoke.tar.gz
+    bash scripts/package-shoutkit.sh target/debug/shoutkit target/shoutkit-smoke.tar.xz
+    bash scripts/smoke-desktop.sh target/shoutkit-smoke.tar.xz

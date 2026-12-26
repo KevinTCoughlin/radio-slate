@@ -96,9 +96,11 @@ The Linux downloads need glibc 2.39 or newer, as in Ubuntu 24.04, Debian 13 and 
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf shoutkit-linux-x86_64.tar.gz
+tar -xf shoutkit-linux-x86_64.tar.*
 bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ```
+
+Releases after 0.4.0 have ShoutKit as a smaller `.tar.xz`. Their `.tar.gz` holds the same files, so that 0.4.0 can update itself.
 
 ### Install the Fedora RPM
 

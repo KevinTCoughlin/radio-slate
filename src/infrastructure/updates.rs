@@ -467,9 +467,12 @@ fn select_platform_asset(
     os: &str,
     arch: &str,
 ) -> Option<ReleaseAsset> {
+    // Linux releases have the same files as .tar.xz and, for 0.4.0, which knows
+    // no other name, as .tar.gz. 0.4.0 itself was released only as .tar.gz.
     let matched = assets
         .iter()
-        .find(|asset| matches_platform_asset(&asset.name, os, arch))?;
+        .filter(|asset| matches_platform_asset(&asset.name, os, arch))
+        .max_by_key(|asset| asset.name.ends_with(".tar.xz"))?;
     let download_url = validate_release_url(&matched.browser_download_url)?;
     let sha256 = matched
         .digest
@@ -494,7 +497,9 @@ fn select_platform_asset(
 fn matches_platform_asset(name: &str, os: &str, arch: &str) -> bool {
     match (os, arch) {
         ("macos", "aarch64") => name.starts_with("shoutkit-") && name.ends_with("-macos-arm64.zip"),
-        ("linux", "x86_64") => name == "shoutkit-linux-x86_64.tar.gz",
+        ("linux", "x86_64") => {
+            name == "shoutkit-linux-x86_64.tar.xz" || name == "shoutkit-linux-x86_64.tar.gz"
+        }
         ("windows", "aarch64") => {
             name.starts_with("shoutkit-") && name.ends_with("-windows-arm64.zip")
         }
@@ -849,6 +854,31 @@ mod tests {
         ] {
             let asset = select_platform_asset(&assets, "windows", arch).unwrap();
             assert_eq!(asset.name, expected);
+        }
+    }
+
+    #[test]
+    fn select_platform_asset_prefers_the_smaller_linux_archive() {
+        use super::{GitHubReleaseAsset, select_platform_asset};
+
+        let asset = |name: &str| GitHubReleaseAsset {
+            name: name.to_owned(),
+            browser_download_url: format!("https://example.test/{name}"),
+            size: 1,
+            digest: None,
+        };
+        let cli = "radio-slate-linux-x86_64.tar.xz";
+        let gz = "shoutkit-linux-x86_64.tar.gz";
+        let xz = "shoutkit-linux-x86_64.tar.xz";
+        for (names, expected) in [
+            (vec![cli, gz, xz], Some(xz)),
+            (vec![xz, gz], Some(xz)),
+            (vec![cli, gz], Some(gz)),
+            (vec![cli], None),
+        ] {
+            let assets: Vec<_> = names.into_iter().map(asset).collect();
+            let selected = select_platform_asset(&assets, "linux", "x86_64");
+            assert_eq!(selected.as_ref().map(|a| a.name.as_str()), expected);
         }
     }
 
