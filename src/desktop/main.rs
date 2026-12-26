@@ -192,6 +192,8 @@ pub(crate) struct Desktop {
     /// Which players were found when Diagnostics opened.
     player_label: String,
     update_state: UpdateCheckState,
+    /// Set when a check finds a newer version.
+    install_support: updater::InstallSupport,
     update_fetch: Option<UpdateFetch>,
 }
 
@@ -434,6 +436,7 @@ impl Desktop {
             launch_at_login: login_item::is_enabled(),
             player_label: String::new(),
             update_state: UpdateCheckState::Idle,
+            install_support: updater::InstallSupport::Unsupported,
             update_fetch: None,
         };
         if let Some(warning) = config_warning {

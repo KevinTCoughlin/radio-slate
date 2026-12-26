@@ -8,7 +8,8 @@ follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - ShoutKit can install updates itself on macOS and Linux, from Settings > About.
-  With Include Pre-releases / Nightly on, it also offers nightly builds.
+  With Include Pre-releases / Nightly on, it also offers nightly builds. Copies
+  that it cannot replace, like the Fedora RPM, link to the release instead.
 
 ### Changed
 

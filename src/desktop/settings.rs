@@ -13,7 +13,6 @@ use radio_slate::{
 
 #[cfg(target_os = "macos")]
 use super::login_item;
-use super::updater;
 use super::{
     CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
     MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
@@ -1036,7 +1035,7 @@ impl Desktop {
                 let can_install = latest
                     .asset
                     .as_ref()
-                    .is_some_and(updater::can_install_in_place);
+                    .is_some_and(|asset| self.install_support.can_install(asset));
                 let badge = if latest.nightly {
                     " (nightly preview)"
                 } else if latest.prerelease {
@@ -1093,11 +1092,6 @@ impl Desktop {
                         )),
                     );
                 }
-                #[cfg(target_os = "macos")]
-                let needs_bundle_hint = !can_install && !login_item::is_running_from_app_bundle();
-                #[cfg(not(target_os = "macos"))]
-                let needs_bundle_hint = false;
-
                 let mut details = column()
                     .flex_1()
                     .min_w_0()
@@ -1114,10 +1108,8 @@ impl Desktop {
                             .text_color(palette.muted)
                             .child(format!("Current: {current} → Latest: {target_label}")),
                     );
-                if needs_bundle_hint {
-                    details = details.child(div().text_xs().text_color(palette.muted).child(
-                        "In-app install requires running from an installed ShoutKit.app bundle.",
-                    ));
+                if let Some(hint) = self.install_support.hint() {
+                    details = details.child(div().text_xs().text_color(palette.muted).child(hint));
                 }
                 row()
                     .justify_between()
