@@ -1,0 +1,122 @@
+# Whether the mpv that people on each system install plays every format that
+# radio stations use. Weekly as well, because those packages change on their own.
+name: Audio formats
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - .github/workflows/audio-formats.yml
+      - src/infrastructure/**
+      - tests/audio_formats.rs
+      - tests/fixtures/audio/**
+      - packaging/fedora/shoutkit.spec
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fedora:
+    name: Fedora 44
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:44@sha256:01ec3de10b3d03adb199b98ddaff22fc8356e080271863c7d49fe6d73f7fcaf2
+    timeout-minutes: 30
+    steps:
+      - name: Install Fedora's own mpv and the build tools
+        run: |
+          dnf -y --setopt=install_weak_deps=False install git-core
+          dnf -y install mpv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
+      - name: Show which decoders are in use
+        run: |
+          mpv --version
+          rpm -qa | grep -E 'avcodec|fdk-aac' | sort
+      - name: Play every format
+        run: cargo test --locked --test audio_formats -- --ignored --nocapture
+
+  linux:
+    name: Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mpv, Rust and the build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mpv libgtk-3-dev libayatana-appindicator3-dev pkg-config
+          rustup toolchain install 1.100.1 --profile minimal
+          mpv --version
+      - name: Play every format
+        run: cargo test --locked --test audio_formats -- --ignored --nocapture
+
+  macos:
+    name: macOS ARM64
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Homebrew's mpv and Rust
+        run: |
+          brew install mpv
+          rustup toolchain install 1.100.1 --profile minimal
+          mpv --version
+      - name: Play every format
+        run: cargo test --locked --test audio_formats -- --ignored --nocapture
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            build: x86_64
+            sha256: c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd
+          - arch: ARM64
+            runner: windows-11-arm
+            build: aarch64
+            sha256: 6ea73a506a9c4372b253494c84b1a58d7b2cd09bcd290e4521cddee1f74401c6
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      MPV_VERSION: 0.42.0
+      BUILD: ${{ matrix.build }}
+      SHA256: ${{ matrix.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mpv's own build and Rust
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mpv.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'mpv'
+          curl.exe --fail --location --silent --show-error --output $zip `
+            "https://github.com/mpv-player/mpv/releases/download/v$env:MPV_VERSION/mpv-v$env:MPV_VERSION-$env:BUILD-w64-mingw32-full.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:SHA256) { throw 'Unexpected mpv download' }
+          Expand-Archive $zip $dir
+          $mpv = Get-ChildItem $dir -Recurse -Filter mpv.exe | Select-Object -First 1
+          if (-not $mpv) { throw 'No mpv.exe in the download' }
+          $mpv.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Play every format
+        run: cargo test --locked --test audio_formats -- --ignored --nocapture

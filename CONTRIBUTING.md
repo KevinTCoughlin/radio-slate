@@ -64,12 +64,31 @@ switch during connection, save a search result and reopen the app. Confirm
 the bookmark survived, playback stayed stopped at launch, and closing during
 playback stopped audio. Check media keys with the tray closed.
 
+## Audio format tests
+
+The [Audio formats workflow](.github/workflows/audio-formats.yml) plays MP3,
+AAC, HE-AAC v1 and v2, Vorbis, Opus, FLAC and HLS through a real `mpv` on
+Fedora, Ubuntu, macOS and Windows, and checks the sound that comes out. A
+decoder without HE-AAC plays such a station dull or in mono with no error, so
+starting to play is not enough. It also runs weekly, because the packaged
+builds of mpv change on their own.
+
+To run it with your own `mpv`:
+
+```sh
+cargo test --locked --test audio_formats -- --ignored --nocapture
+```
+
+The recordings and how they were made are in
+[tests/fixtures/audio](tests/fixtures/audio/README.md).
+
 ## Native macOS and Windows validation
 
 The [Native ARM64 workflow](.github/workflows/native-arm64.yml) uses Apple
 silicon, Windows 11 ARM64 and Windows x64 runners. It runs release-profile tests, opens a
 GPUI window with a fake `mpv`, and checks that closing the window stops the
-child. This does not test real decoding, speakers, or live stations.
+child. This does not test speakers or live stations. The audio format tests
+below cover real decoding.
 
 To repeat the offline window test in a native graphical session, set
 `SHOUTKIT_NATIVE_SMOKE=1` and run
