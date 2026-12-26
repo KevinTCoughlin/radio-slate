@@ -41,6 +41,8 @@ impl InstallTarget {
             Self::MacOsAppBundle(path) => path,
             #[cfg(target_os = "linux")]
             Self::LinuxBinary(path) => path,
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            _ => unreachable!("no install target exists on this platform"),
         }
     }
 }
@@ -332,6 +334,8 @@ fn install_verified_archive(archive_path: &Path, target: &InstallTarget) -> Resu
             install_linux_tarball(archive_path, dest_exe)?;
             Ok(dest_exe.clone())
         }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        _ => bail!("cannot install {} on this platform", archive_path.display()),
     }
 }
 
