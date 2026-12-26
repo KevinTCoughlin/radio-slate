@@ -477,10 +477,15 @@ fn select_platform_asset(
         .and_then(|raw| raw.trim().strip_prefix("sha256:"))
         .and_then(normalize_sha256_hex);
     let sidecar_name = format!("{}.sha256", matched.name);
-    let sha256_url = assets
-        .iter()
-        .find(|asset| asset.name == sidecar_name || asset.name == "SHA256SUMS")
-        .and_then(|asset| validate_release_url(&asset.browser_download_url));
+    let find_checksum_url = |name: &str| {
+        assets.iter().find_map(|asset| {
+            (asset.name == name)
+                .then(|| validate_release_url(&asset.browser_download_url))
+                .flatten()
+        })
+    };
+    let sha256_url =
+        find_checksum_url(&sidecar_name).or_else(|| find_checksum_url("SHA256SUMS"));
 
     Some(ReleaseAsset {
         name: matched.name.clone(),
@@ -939,6 +944,68 @@ mod tests {
             Some(digest.as_str())
         );
         assert!(parse_sha256_manifest(&manifest, "missing.tar.gz").is_none());
+    }
+
+    #[test]
+    fn select_platform_asset_prefers_valid_sidecar_even_when_sha256sums_appears_first() {
+        use super::{GitHubReleaseAsset, select_platform_asset};
+
+        let archive_name = "shoutkit-v0.4.0-macos-arm64.zip";
+        let sidecar_name = format!("{archive_name}.sha256");
+        let assets = vec![
+            GitHubReleaseAsset {
+                name: "SHA256SUMS".to_owned(),
+                browser_download_url: "http://insecure.example.test/SHA256SUMS".to_owned(),
+                size: 512,
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: archive_name.to_owned(),
+                browser_download_url: format!("https://example.test/{archive_name}"),
+                size: 1024,
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: sidecar_name.clone(),
+                browser_download_url: format!("https://example.test/{sidecar_name}"),
+                size: 120,
+                digest: None,
+            },
+        ];
+
+        let mac = select_platform_asset(&assets, "macos", "aarch64").unwrap();
+        assert_eq!(
+            mac.sha256_url.as_deref(),
+            Some("https://example.test/shoutkit-v0.4.0-macos-arm64.zip.sha256")
+        );
+
+        // Even when SHA256SUMS has a valid HTTPS URL and precedes the sidecar
+        // (alphabetical ASCII order), prefer the asset-specific .sha256 sidecar.
+        let valid_first = vec![
+            GitHubReleaseAsset {
+                name: "SHA256SUMS".to_owned(),
+                browser_download_url: "https://example.test/SHA256SUMS".to_owned(),
+                size: 512,
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: archive_name.to_owned(),
+                browser_download_url: format!("https://example.test/{archive_name}"),
+                size: 1024,
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: sidecar_name.clone(),
+                browser_download_url: format!("https://example.test/{sidecar_name}"),
+                size: 120,
+                digest: None,
+            },
+        ];
+        let mac = select_platform_asset(&valid_first, "macos", "aarch64").unwrap();
+        assert_eq!(
+            mac.sha256_url.as_deref(),
+            Some("https://example.test/shoutkit-v0.4.0-macos-arm64.zip.sha256")
+        );
     }
 
     #[test]
