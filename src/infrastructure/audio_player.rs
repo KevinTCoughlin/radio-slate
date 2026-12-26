@@ -212,6 +212,10 @@ const POSITION_PREFIX: &str = "radio-slate:position=";
 
 const TITLE_PREFIX: &str = "radio-slate:title=";
 
+/// mpv's `filename`, printed before the title: without a title tag,
+/// `media-title` falls back to it, and that is not a song.
+const FILENAME_PREFIX: &str = "radio-slate:filename=";
+
 /// How mpv says that it has no sound output, from 0.32 through 0.42. Its exit
 /// code is the one for a stream it cannot play, so only this tells the two
 /// apart. If the wording changes, the station is blamed again; nothing breaks.
@@ -239,6 +243,8 @@ struct PlaybackObservation {
     /// The output has been read to its end.
     ended: bool,
     stream_url: String,
+    /// What mpv shows as the title when the stream has none.
+    file_name: Option<String>,
     current_title: Option<String>,
 }
 
@@ -261,7 +267,10 @@ impl PlaybackObservation {
 
     fn set_title(&mut self, raw_title: &str) {
         let raw_title = raw_title.trim();
-        if raw_title.is_empty() || raw_title == self.stream_url {
+        if raw_title.is_empty()
+            || raw_title == self.stream_url
+            || self.file_name.as_deref() == Some(raw_title)
+        {
             self.current_title = None;
         } else if self.current_title.as_deref() != Some(raw_title) {
             self.current_title = Some(raw_title.to_owned());
@@ -292,6 +301,11 @@ impl PlaybackObservation {
             self.advanced = self.last_position.is_some();
             self.last_position = Some(position);
             self.last_progress = Some(now);
+        } else if let Some(file_name) = line
+            .strip_prefix(FILENAME_PREFIX.as_bytes())
+            .and_then(|value| std::str::from_utf8(value).ok())
+        {
+            self.file_name = Some(file_name.trim().to_owned());
         } else if let Some(raw_title) = line
             .strip_prefix(TITLE_PREFIX.as_bytes())
             .and_then(|value| std::str::from_utf8(value).ok())
@@ -336,7 +350,7 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<St
         // `cplayer` says when there is no sound device or an option is wrong.
         "--msg-level=cplayer=error,term-msg=info,statusline=status".to_owned(),
         format!(
-            "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
+            "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{FILENAME_PREFIX}${{filename}}\n{TITLE_PREFIX}${{media-title}}\n"
         ),
         format!("--term-playing-msg={STARTED_MARKER}"),
         BOUNDED_BACK_BUFFER.to_owned(),
@@ -689,9 +703,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
-        EqualizerPreset, Observed, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
-        PlayerFault, STARTED_MARKER, TITLE_PREFIX, classify, classify_exit, ffplay_args, mpv_args,
-        recover_lock, watch_playback,
+        EqualizerPreset, FILENAME_PREFIX, Observed, PLAYED_AFTER, POSITION_PREFIX,
+        PlaybackObservation, PlayerExit, PlayerFault, STARTED_MARKER, TITLE_PREFIX, classify,
+        classify_exit, ffplay_args, mpv_args, recover_lock, watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -930,7 +944,7 @@ mod tests {
             "--no-input-terminal",
             "--msg-level=cplayer=error,term-msg=info,statusline=status",
             &format!(
-                "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
+                "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{FILENAME_PREFIX}${{filename}}\n{TITLE_PREFIX}${{media-title}}\n"
             ),
             &format!("--term-playing-msg={STARTED_MARKER}"),
         ] {
@@ -974,6 +988,42 @@ mod tests {
 
         obs.observe(format!("{TITLE_PREFIX}   \n").as_bytes(), now);
         assert_eq!(obs.current_title, None);
+    }
+
+    #[test]
+    fn observe_ignores_mpv_file_name_fallback_title() {
+        // Without a title tag, mpv's media-title is its `filename` property:
+        // the URL's last path segment with the query, not the whole URL.
+        let mut obs =
+            PlaybackObservation::for_mpv("https://icecast.example/fip-hifi.aac?auth=abcdef");
+        let now = Instant::now();
+        for line in mpv_status_lines("fip-hifi.aac?auth=abcdef", "fip-hifi.aac?auth=abcdef") {
+            obs.observe(line.as_bytes(), now);
+        }
+        assert_eq!(obs.current_title, None);
+
+        for line in mpv_status_lines("fip-hifi.aac?auth=abcdef", "Air - La Femme d'Argent") {
+            obs.observe(line.as_bytes(), now);
+        }
+        assert_eq!(
+            obs.current_title.as_deref(),
+            Some("Air - La Femme d'Argent")
+        );
+    }
+
+    /// The lines mpv prints for one `--term-status-msg` update.
+    fn mpv_status_lines(filename: &str, media_title: &str) -> Vec<String> {
+        let message = mpv_args("https://radio.example/", EqualizerPreset::Normal, 70)
+            .into_iter()
+            .find_map(|arg| arg.strip_prefix("--term-status-msg=").map(str::to_owned))
+            .unwrap();
+        message
+            .replace("${=time-pos}", "1.0")
+            .replace("${filename}", filename)
+            .replace("${media-title}", media_title)
+            .lines()
+            .map(|line| format!("{line}\n"))
+            .collect()
     }
 
     #[test]
