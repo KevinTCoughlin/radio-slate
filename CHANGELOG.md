@@ -3,6 +3,13 @@
 Changes that people who use ShoutKit or Radio Slate will notice. Versions
 follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- ShoutKit can install updates itself on macOS and Linux, from Settings > About.
+  With Include Pre-releases / Nightly on, it also offers nightly builds.
+
 ## 0.3.0 (unreleased)
 
 ### Added

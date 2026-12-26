@@ -40,5 +40,6 @@ pub use telemetry::{
     read_recent_logs, read_recent_logs_from,
 };
 pub use updates::{
-    RELEASES_API_URL, ReleaseInfo, ReleaseVersion, UpdateCheckState, evaluate_releases_json,
+    RELEASES_API_URL, ReleaseAsset, ReleaseInfo, ReleaseVersion, UpdateCheckState,
+    evaluate_releases_json, parse_sha256_manifest,
 };

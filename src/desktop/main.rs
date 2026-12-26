@@ -8,6 +8,7 @@ mod login_item;
 mod media_controls;
 mod player;
 pub(crate) mod settings;
+pub(crate) mod updater;
 mod view;
 
 use std::{
@@ -234,6 +235,7 @@ enum DirectorySearch {
 enum UpdateFetch {
     Reading(http::BoundedFetch),
     Parsing { _task: Task<()> },
+    Installing { _task: Task<()> },
 }
 
 pub(crate) struct Desktop {
@@ -892,14 +894,28 @@ impl Desktop {
     }
 
     pub(crate) fn toggle_include_prereleases(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update_fetch, Some(UpdateFetch::Installing { .. })) {
+            return;
+        }
         self.config.include_prereleases = !self.config.include_prereleases;
         if let Err(error) = self.store.save_config(&self.config) {
             self.set_storage_error("save settings", &error);
         }
-        if self.update_fetch.is_none() {
-            self.update_state = UpdateCheckState::Idle;
-        }
+        // Cancel any in-flight check so a response from the previous channel
+        // cannot overwrite the new setting's state.
+        self.update_fetch = None;
+        self.update_state = UpdateCheckState::Idle;
         cx.notify();
+    }
+
+    #[allow(dead_code, reason = "inspected by native desktop smoke tests")]
+    pub(crate) fn include_prereleases(&self) -> bool {
+        self.config.include_prereleases
+    }
+
+    #[allow(dead_code, reason = "inspected by native desktop smoke tests")]
+    pub(crate) fn update_state(&self) -> &UpdateCheckState {
+        &self.update_state
     }
 
     fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1201,41 +1217,144 @@ impl Desktop {
         cx.notify();
     }
 
+    pub(crate) fn install_available_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_fetch.is_some() {
+            return;
+        }
+        let UpdateCheckState::UpdateAvailable { latest, .. } = self.update_state.clone() else {
+            return;
+        };
+        let Some(asset) = latest.asset.clone() else {
+            self.update_state = UpdateCheckState::Failed {
+                message: "No downloadable release asset matched this platform.".to_owned(),
+            };
+            cx.notify();
+            return;
+        };
+        let Some(target) = updater::detect_install_target() else {
+            self.update_state = UpdateCheckState::Failed {
+                message: "In-app install requires running from an installed ShoutKit app bundle."
+                    .to_owned(),
+            };
+            cx.notify();
+            return;
+        };
+
+        self.update_state = UpdateCheckState::Downloading {
+            latest: latest.clone(),
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let downloaded = cx
+                .background_executor()
+                .spawn(async move { updater::download_release_archive(&asset) })
+                .await;
+            let staged = match downloaded {
+                Ok(staged) => staged,
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    let _ = this.update(cx, |this, cx| {
+                        tracing::warn!(%message, "update download failed");
+                        this.update_fetch = None;
+                        this.update_state = UpdateCheckState::Failed { message };
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                this.update_state = UpdateCheckState::Installing {
+                    latest: latest.clone(),
+                };
+                cx.notify();
+            });
+
+            let installed = cx
+                .background_executor()
+                .spawn(async move { updater::verify_and_install_staged(&staged, &target) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.update_fetch = None;
+                this.update_state = match installed {
+                    Ok(relaunch_target) => UpdateCheckState::ReadyToRelaunch {
+                        latest,
+                        relaunch_target,
+                    },
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        tracing::warn!(%message, "update installation failed");
+                        UpdateCheckState::Failed { message }
+                    }
+                };
+                cx.notify();
+            });
+        });
+        self.update_fetch = Some(UpdateFetch::Installing { _task: task });
+        cx.notify();
+    }
+
+    pub(crate) fn relaunch_after_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateCheckState::ReadyToRelaunch {
+            relaunch_target, ..
+        } = self.update_state.clone()
+        else {
+            return;
+        };
+        let _ = self.player.stop();
+        if let Err(error) = updater::relaunch(&relaunch_target) {
+            let message = format!("{error:#}");
+            tracing::warn!(%message, "relaunch after update failed");
+            self.update_state = UpdateCheckState::Failed { message };
+            cx.notify();
+            return;
+        }
+        cx.quit();
+    }
+
+    pub(crate) fn evaluate_update_payload(&mut self, raw_json: String, cx: &mut Context<Self>) {
+        self.update_state = UpdateCheckState::Checking;
+        let include_prereleases = self.config.include_prereleases;
+        let current_version = settings::current_app_version();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    evaluate_releases_json(&raw_json, current_version, include_prereleases)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_fetch = None;
+                this.update_state = match result {
+                    Ok(state) => state,
+                    Err(message) => {
+                        tracing::warn!(%message, "update check parse failed");
+                        UpdateCheckState::Failed { message }
+                    }
+                };
+                cx.notify();
+            });
+        });
+        self.update_fetch = Some(UpdateFetch::Parsing { _task: task });
+        cx.notify();
+    }
+
     fn poll_updates(&mut self, cx: &mut Context<Self>) {
         let Some(UpdateFetch::Reading(fetch)) = &mut self.update_fetch else {
             return;
         };
         match fetch.poll() {
             Ok(None) => {}
-            Ok(Some(bytes)) => {
-                let include_prereleases = self.config.include_prereleases;
-                let task = cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let raw = String::from_utf8(bytes)
-                                .map_err(|_| "Response was not valid UTF-8.".to_owned())?;
-                            evaluate_releases_json(
-                                &raw,
-                                env!("CARGO_PKG_VERSION"),
-                                include_prereleases,
-                            )
-                        })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.update_fetch = None;
-                        this.update_state = match result {
-                            Ok(state) => state,
-                            Err(message) => {
-                                tracing::warn!(%message, "update check parse failed");
-                                UpdateCheckState::Failed { message }
-                            }
-                        };
-                        cx.notify();
-                    });
-                });
-                self.update_fetch = Some(UpdateFetch::Parsing { _task: task });
-            }
+            Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                Ok(raw) => self.evaluate_update_payload(raw, cx),
+                Err(_) => {
+                    self.update_fetch = None;
+                    self.update_state = UpdateCheckState::Failed {
+                        message: "Response was not valid UTF-8.".to_owned(),
+                    };
+                    cx.notify();
+                }
+            },
             Err(error) => {
                 tracing::warn!(%error, "update check request failed");
                 self.update_fetch = None;

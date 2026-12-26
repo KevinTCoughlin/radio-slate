@@ -56,6 +56,8 @@ jobs:
 
       - name: Build CLI and desktop
         env:
+          # The updater compares this with the latest release.
+          RELEASE_VERSION: ${{ inputs.release_version }}
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"

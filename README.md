@@ -151,7 +151,7 @@ An absolute `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the first or second l
 | `appearance` | `"system"` | ShoutKit | `"system"`, `"light"` or `"dark"` |
 | `window_glass` | `true` on macOS and Windows, `false` on Linux | ShoutKit | Translucent window |
 | `hide_titlebar` | `false` | ShoutKit | Hide the title bar (macOS) |
-| `include_prereleases` | `false` | ShoutKit | Include prereleases when checking for updates |
+| `include_prereleases` | `false` | ShoutKit | Include prereleases and nightly builds when checking for updates |
 
 Keys you leave out use their defaults. If the file cannot be read, the apps say so and use the defaults. ShoutKit then keeps your version as `config.json.bak` before saving a new one. Set `RUST_LOG` (for example `RUST_LOG=radio_slate=debug`) for more detailed logs.
 
