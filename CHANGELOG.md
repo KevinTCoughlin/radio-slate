@@ -3,13 +3,14 @@
 Changes that people who use ShoutKit or Radio Slate will notice. Versions
 follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.0 (2026-12-26)
 
 ### Added
 
 - ShoutKit can install updates itself on macOS and Linux, from Settings > About.
   With Include Pre-releases / Nightly on, it also offers nightly builds. Copies
   that it cannot replace, like the Fedora RPM, link to the release instead.
+  Version 0.3.0 cannot do this yet, so get 0.4.0 from the release page.
 
 ### Changed
 
@@ -24,6 +25,13 @@ follow [Semantic Versioning](https://semver.org/).
 - When mpv crashes, cannot run or finds no sound device, you are told so at
   once. Before, playback stopped without a word or the station was blamed.
 - A station that is offline fails without first running yt-dlp.
+- Stations on older SHOUTcast servers are no longer taken for unreachable.
+- Now Playing and the listening history no longer show the name of the stream's
+  file as a track when the station sends no title.
+- Track titles that contain quotes, or that come without an artist, are read
+  correctly more often.
+- The bitrate guessed from a station's address ignores its port and the part
+  after `#`.
 
 ## 0.3.0 (2026-12-26)
 
