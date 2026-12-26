@@ -2,15 +2,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::application::{PlaybackSnapshot, StreamCandidates};
+use crate::application::playlist::entries::{self, StreamUrlKind};
+use crate::application::playlist::{PlaylistFailure, PlaylistResolution, StreamResolver};
+use crate::application::{AudioPlayback, PlaybackSnapshot, PlayerExit, StreamCandidates};
 use crate::domain::{
     PlaybackError, PlaybackState, Station, StationId, StationRepository, StationSelection,
 };
-use crate::infrastructure::playlist::entries::{self, StreamUrlKind};
-use crate::infrastructure::playlist::{
-    CurlPlaylistSource, PlaylistFailure, PlaylistResolution, PlaylistResolver, StreamResolver,
-};
-use crate::infrastructure::{AudioPlayback, OutputSink, PlayerExit};
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -110,13 +107,6 @@ fn spawn_resolve(resolver: &Arc<dyn StreamResolver>, url: &str, check: bool) -> 
     }
 }
 
-/// The resolver the app uses: playlists fetched with `curl`.
-fn default_resolver() -> Arc<dyn StreamResolver> {
-    Arc::new(PlaylistResolver::new(Arc::new(
-        CurlPlaylistSource::default(),
-    )))
-}
-
 pub struct PlaybackService<R: StationRepository, P: AudioPlayback> {
     repository: R,
     player: P,
@@ -129,23 +119,18 @@ pub struct PlaybackService<R: StationRepository, P: AudioPlayback> {
 }
 
 impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
-    pub fn new(repository: R, player: P) -> Self {
+    /// `resolver` reads the station URLs that are playlists.
+    pub fn new(repository: R, player: P, resolver: Arc<dyn StreamResolver>) -> Self {
         Self {
             repository,
             player,
             selected_station: None,
             playback_state: PlaybackState::Stopped,
-            resolver: default_resolver(),
+            resolver,
             reconnect: ReconnectPolicy::default(),
             session: None,
             last_error: None,
         }
-    }
-
-    /// Read playlist station URLs with `resolver` instead of `curl`.
-    pub fn with_resolver(mut self, resolver: Arc<dyn StreamResolver>) -> Self {
-        self.resolver = resolver;
-        self
     }
 
     /// Reconnect by `policy` instead of [`ReconnectPolicy::default`].
@@ -550,38 +535,45 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         }
     }
 
-    /// Emit a [`PlaybackSnapshot`] for the given `state` to `sink`.
-    ///
-    /// The snapshot is serialized to a single JSON line.  Callers supply the
-    /// concrete sink (stdout, file, or in-memory buffer) so the service stays
-    /// decoupled from any specific output destination.
-    pub fn emit_snapshot(
-        &self,
-        state: &PlaybackState,
-        station: Option<Station>,
-        sink: &mut dyn OutputSink,
-    ) -> anyhow::Result<()> {
-        let snapshot = PlaybackSnapshot {
+    /// A [`PlaybackSnapshot`] of the given `state`.
+    #[must_use]
+    pub fn snapshot(&self, state: &PlaybackState, station: Option<Station>) -> PlaybackSnapshot {
+        PlaybackSnapshot {
             state: state.status_label().to_string(),
             station,
             stations_available: self.list_stations().len(),
-        };
-        let json = snapshot.to_json()?;
-        sink.emit(&json)?;
-        sink.flush()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaybackService, ReconnectPolicy};
+    use super::ReconnectPolicy;
+    use crate::application::playlist::{PlaylistResolution, StreamResolver};
+    use crate::application::{AudioPlayback, PlayerExit};
     use crate::domain::{
         PlaybackError, PlaybackState, Station, StationId, StationRepository, StationSelection,
     };
-    use crate::infrastructure::{AudioPlayback, BufferedSink, PlayerExit};
     use std::cell::Cell;
-    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    /// These tests play plain streams, so nothing should be read as a playlist.
+    struct NoPlaylists;
+
+    impl StreamResolver for NoPlaylists {
+        fn resolve(&self, _: &str, _: &AtomicBool) -> PlaylistResolution {
+            PlaylistResolution::NotPlaylist
+        }
+    }
+
+    fn service_with<P: AudioPlayback>(
+        repository: StubRepo,
+        player: P,
+    ) -> super::PlaybackService<StubRepo, P> {
+        super::PlaybackService::new(repository, player, Arc::new(NoPlaylists))
+    }
 
     #[derive(Default)]
     struct StubRepo {
@@ -648,7 +640,7 @@ mod tests {
         let repo = StubRepo {
             stations: vec![station.clone()],
         };
-        let service = PlaybackService::new(repo, StubPlayer::default());
+        let service = service_with(repo, StubPlayer::default());
 
         assert_eq!(service.list_stations().len(), 1);
         assert_eq!(service.preview_station(&station.id), Some(station));
@@ -660,7 +652,7 @@ mod tests {
         let repo = StubRepo {
             stations: vec![station.clone()],
         };
-        let mut service = PlaybackService::new(repo, StubPlayer::default());
+        let mut service = service_with(repo, StubPlayer::default());
 
         let selection = service.select_station(&station.id).unwrap();
         let state = service.play_selected().unwrap();
@@ -676,7 +668,7 @@ mod tests {
         let repo = StubRepo {
             stations: vec![station.clone()],
         };
-        let mut service = PlaybackService::new(repo, StubPlayer::default());
+        let mut service = service_with(repo, StubPlayer::default());
 
         service.select_station(&station.id).unwrap();
         service.play_selected().unwrap();
@@ -687,7 +679,7 @@ mod tests {
 
     #[test]
     fn playback_service_reports_missing_station_errors() {
-        let mut service = PlaybackService::new(StubRepo::default(), StubPlayer::default());
+        let mut service = service_with(StubRepo::default(), StubPlayer::default());
         let err = service.select_default_station().unwrap_err();
 
         assert_eq!(err, PlaybackError::NoStationsConfigured);
@@ -703,31 +695,11 @@ mod tests {
             fail_play: true,
             ..StubPlayer::default()
         };
-        let mut service = PlaybackService::new(repo, player);
+        let mut service = service_with(repo, player);
 
         service.select_station(&station.id).unwrap();
         assert!(service.play_selected().is_err());
         assert_eq!(service.playback_state(), PlaybackState::Stopped);
-    }
-
-    #[test]
-    fn emit_snapshot_writes_json_to_sink() {
-        let station = Station::new("Echo", "https://example.test/stream", "news").unwrap();
-        let repo = StubRepo {
-            stations: vec![station.clone()],
-        };
-        let service = PlaybackService::new(repo, StubPlayer::default());
-        let mut sink = BufferedSink::new();
-
-        service
-            .emit_snapshot(&PlaybackState::Stopped, None, &mut sink)
-            .unwrap();
-
-        assert_eq!(sink.lines.len(), 1);
-        let line = &sink.lines[0];
-        assert!(line.contains("\"state\""));
-        assert!(line.contains("stopped"));
-        assert!(line.contains("stations_available"));
     }
 
     #[test]
@@ -737,7 +709,7 @@ mod tests {
         let repo = StubRepo {
             stations: vec![first.clone(), second.clone()],
         };
-        let mut service = PlaybackService::new(repo, StubPlayer::default());
+        let mut service = service_with(repo, StubPlayer::default());
 
         service.select_station(&first.id).unwrap();
         service.play_selected().unwrap();
@@ -753,7 +725,7 @@ mod tests {
 
     #[test]
     fn play_next_errors_when_no_stations_are_configured() {
-        let mut service = PlaybackService::new(StubRepo::default(), StubPlayer::default());
+        let mut service = service_with(StubRepo::default(), StubPlayer::default());
         assert_eq!(
             service.play_next().unwrap_err(),
             PlaybackError::NoStationsConfigured
@@ -766,7 +738,7 @@ mod tests {
         let repo = StubRepo {
             stations: vec![station.clone()],
         };
-        let mut service = PlaybackService::new(repo, ExitedPlayer);
+        let mut service = service_with(repo, ExitedPlayer);
         service.select_station(&station.id).unwrap();
         service.play_selected().unwrap();
 
@@ -779,7 +751,7 @@ mod tests {
         let repo = StubRepo {
             stations: vec![station.clone()],
         };
-        let mut service = PlaybackService::new(repo, StubPlayer::default());
+        let mut service = service_with(repo, StubPlayer::default());
         service.select_station(&station.id).unwrap();
         let playing = service.play_selected().unwrap();
 
@@ -838,12 +810,11 @@ mod tests {
             reports_start: true,
             ..ObservedPlayer::default()
         };
-        let mut service =
-            PlaybackService::new(repo, player).with_reconnect_policy(ReconnectPolicy {
-                max_reconnects: 1,
-                base_delay: Duration::ZERO,
-                ..ReconnectPolicy::default()
-            });
+        let mut service = service_with(repo, player).with_reconnect_policy(ReconnectPolicy {
+            max_reconnects: 1,
+            base_delay: Duration::ZERO,
+            ..ReconnectPolicy::default()
+        });
         let selection = service.select_station(&station.id).unwrap();
         let playing = PlaybackState::Playing(selection.clone());
         service.play_selected().unwrap();
@@ -889,12 +860,11 @@ mod tests {
                 reports_start,
                 ..ObservedPlayer::default()
             };
-            let mut service =
-                PlaybackService::new(repo, player).with_reconnect_policy(ReconnectPolicy {
-                    max_reconnects: 1,
-                    base_delay: Duration::ZERO,
-                    ..ReconnectPolicy::default()
-                });
+            let mut service = service_with(repo, player).with_reconnect_policy(ReconnectPolicy {
+                max_reconnects: 1,
+                base_delay: Duration::ZERO,
+                ..ReconnectPolicy::default()
+            });
             let selection = service.select_station(&station.id).unwrap();
             let playing = PlaybackState::Playing(selection.clone());
             let buffering = PlaybackState::Buffering(selection);
@@ -933,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn emit_snapshot_includes_station_count() {
+    fn snapshot_has_the_state_and_station_count() {
         let stations = vec![
             Station::new("A", "https://a.test/stream", "rock").unwrap(),
             Station::new("B", "https://b.test/stream", "jazz").unwrap(),
@@ -941,19 +911,13 @@ mod tests {
         let repo = StubRepo {
             stations: stations.clone(),
         };
-        let service = PlaybackService::new(repo, StubPlayer::default());
-        let mut sink = BufferedSink::new();
+        let service = service_with(repo, StubPlayer::default());
 
-        service
-            .emit_snapshot(
-                &PlaybackState::Playing(StationSelection::new(stations[0].id.clone())),
-                None,
-                &mut sink,
-            )
-            .unwrap();
+        let playing = PlaybackState::Playing(StationSelection::new(stations[0].id.clone()));
+        let snapshot = service.snapshot(&playing, None);
 
-        let parsed: serde_json::Value = serde_json::from_str(&sink.lines[0]).unwrap();
-        assert_eq!(parsed["stations_available"], 2);
-        assert_eq!(parsed["state"], "playing");
+        assert_eq!(snapshot.stations_available, 2);
+        assert_eq!(snapshot.state, "playing");
+        assert_eq!(snapshot.station, None);
     }
 }

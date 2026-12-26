@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use radio_slate::infrastructure::import_export;
-use radio_slate::infrastructure::playlist::parsers::{
+use radio_slate::application::playlist::parsers::{
     is_hls, parse, parse_asx, parse_m3u, parse_pls, parse_xspf, sniff_format,
 };
 

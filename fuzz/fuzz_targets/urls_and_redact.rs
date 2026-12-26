@@ -3,7 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 use radio_slate::domain::station::sanitize_favicon_url;
 use radio_slate::domain::{Station, station_name_from_url};
-use radio_slate::infrastructure::redact_url;
+use radio_slate::domain::redact_url;
 use shoutkit_core::artwork::search_url;
 use shoutkit_core::directory::sanitize_http_url;
 

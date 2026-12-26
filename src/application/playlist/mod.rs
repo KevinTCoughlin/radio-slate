@@ -12,14 +12,14 @@
 //!   credentials; relative entries against the URL after redirects).
 //! - [`resolver`]: nested playlists, at most [`resolver::MAX_NESTING`] deep,
 //!   [`resolver::MAX_ENTRIES`] entries and [`resolver::TIMEOUT`] in all.
-//! - [`curl_source`]: the requests, capped at [`entries::MAX_BYTES`].
+//!
+//! The requests themselves are a [`PlaylistSource`], capped at
+//! [`entries::MAX_BYTES`]; the app's is in the infrastructure layer.
 
-pub mod curl_source;
 pub mod entries;
 pub mod parsers;
 pub mod resolver;
 
-pub use curl_source::CurlPlaylistSource;
 pub use entries::{PlaylistEntries, StreamUrlKind};
 pub use parsers::PlaylistFormat;
 pub use resolver::{

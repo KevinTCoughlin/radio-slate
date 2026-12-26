@@ -19,13 +19,15 @@ use std::io::Read;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use url::Url;
 
-use super::entries::{self, MAX_BYTES};
-use super::resolver::{PlaylistResponse, PlaylistSource};
+use crate::application::playlist::{
+    PlaylistResolver, PlaylistResponse, PlaylistSource, StreamResolver,
+    entries::{self, MAX_BYTES},
+};
 use crate::infrastructure::{import_export::playlist_text, process::CurlRequest};
 
 /// Most header bytes read across every response of one request, redirects
@@ -54,6 +56,14 @@ impl Default for CurlPlaylistSource {
             user_agent: format!("radio-slate/{}", env!("CARGO_PKG_VERSION")),
         }
     }
+}
+
+/// The resolver the apps use: playlists fetched with `curl`.
+#[must_use]
+pub fn curl_resolver() -> Arc<dyn StreamResolver> {
+    Arc::new(PlaylistResolver::new(Arc::new(
+        CurlPlaylistSource::default(),
+    )))
 }
 
 impl CurlPlaylistSource {

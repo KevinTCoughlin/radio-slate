@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use radio_slate::application::{PlaybackService, ReconnectPolicy};
+use radio_slate::application::{AudioPlayback, PlaybackService, PlayerExit, ReconnectPolicy};
 use radio_slate::domain::{PlaybackError, PlaybackState, Station};
-use radio_slate::infrastructure::playlist::{PlaylistFailure, PlaylistResolution, StreamResolver};
-use radio_slate::infrastructure::{AudioPlayback, InMemoryStationRepository, PlayerExit};
+use radio_slate::application::playlist::{PlaylistFailure, PlaylistResolution, StreamResolver};
+use radio_slate::infrastructure::{InMemoryStationRepository, curl_resolver};
 
 #[derive(Arbitrary, Debug)]
 enum Op {
@@ -121,8 +121,7 @@ fuzz_target!(|scenario: Scenario| {
         stable_after: Duration::from_secs(1),
         start_timeout: Duration::from_secs(1),
     };
-    let mut service = PlaybackService::new(repo, SharedPlayer(Arc::clone(&player)))
-        .with_resolver(Arc::new(StubResolver(scenario.resolver_returns_streams)))
+    let mut service = PlaybackService::new(repo, SharedPlayer(Arc::clone(&player)), Arc::new(StubResolver(scenario.resolver_returns_streams)))
         .with_reconnect_policy(policy);
 
     for op in scenario.ops.into_iter().take(64) {
@@ -161,9 +160,8 @@ fuzz_target!(|scenario: Scenario| {
                     });
             }
             Op::EmitSnapshot => {
-                let mut sink = radio_slate::infrastructure::BufferedSink::new();
                 let state = service.playback_state();
-                let _ = service.emit_snapshot(&state, None, &mut sink);
+                let _ = service.snapshot(&state, None).to_json();
             }
         }
         let state = service.presentation_state();

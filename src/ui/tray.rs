@@ -7,11 +7,11 @@ use gtk::glib;
 use gtk::prelude::*;
 use libappindicator::{AppIndicator, AppIndicatorStatus};
 
-use crate::application::PlaybackService;
+use crate::application::{AudioPlayback, PlaybackService};
 use crate::domain::{PlaybackError, PlaybackState, Station, StationRepository};
 use crate::infrastructure::notifications::notify;
 use crate::infrastructure::{
-    AudioPlayback, HttpAudioPlayer, JsonStationRepository, MprisCommand, MprisHandle,
+    HttpAudioPlayer, JsonStationRepository, MprisCommand, MprisHandle, curl_resolver,
     send_now_playing, send_stopped, spawn_mpris_service,
 };
 use crate::ui::metadata::{
@@ -189,7 +189,7 @@ pub fn run_tray() -> anyhow::Result<()> {
     if let Some(warning) = repository.skipped_warning() {
         eprintln!("radio-slate: warning: {warning}");
     }
-    let mut service = PlaybackService::new(repository, HttpAudioPlayer::new());
+    let mut service = PlaybackService::new(repository, HttpAudioPlayer::new(), curl_resolver());
     let config = settings::load();
     if let Some(warning) = settings::apply(&config, &mut service) {
         eprintln!("radio-slate: warning: {warning}");

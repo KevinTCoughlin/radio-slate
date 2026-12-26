@@ -1,7 +1,6 @@
 //! Typed user-facing alerts with decoupled recovery suggestions and actions.
 
-use crate::domain::PlaybackError;
-use crate::infrastructure::diagnostics::sanitize_diagnostic_text;
+use crate::domain::{PlaybackError, sanitize_diagnostic_text};
 
 /// Visual severity of a [`DisplayableAlert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

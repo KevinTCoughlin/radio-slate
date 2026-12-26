@@ -1,9 +1,8 @@
 //! The settings shared with `ShoutKit`, as the CLI and tray use them.
 
-use crate::application::PlaybackService;
+use crate::application::{AudioPlayback, PlaybackService};
 use crate::config::{AppConfig, DEFAULT_STATION_URL, FileStore};
-use crate::domain::StationRepository;
-use crate::infrastructure::{AudioPlayback, redact_url};
+use crate::domain::{StationRepository, redact_url};
 
 /// Read `config.json`, saying on stderr if it cannot be used.
 pub(super) fn load() -> AppConfig {
@@ -48,11 +47,11 @@ mod tests {
 
     use super::apply;
     use crate::{
-        application::PlaybackService,
+        application::{AudioPlayback, PlaybackService},
         config::AppConfig,
         core::playback::EqualizerPreset,
         domain::{PlaybackError, Station},
-        infrastructure::{AudioPlayback, InMemoryStationRepository},
+        infrastructure::{InMemoryStationRepository, curl_resolver},
     };
 
     #[derive(Default)]
@@ -87,7 +86,7 @@ mod tests {
             Station::new("KEXP", crate::config::DEFAULT_STATION_URL, "x").unwrap(),
         ];
         let repository = InMemoryStationRepository::with_seed_stations(stations);
-        let mut service = PlaybackService::new(repository, player);
+        let mut service = PlaybackService::new(repository, player, curl_resolver());
         let warning = apply(config, &mut service);
         let id = service.selected_station().unwrap().station_id().clone();
         (service.preview_station(&id).unwrap().name, warning)

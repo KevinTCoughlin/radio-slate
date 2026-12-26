@@ -7,12 +7,12 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
 use serde_json::json;
 
-use crate::application::PlaybackService;
+use crate::application::{AudioPlayback, PlaybackService};
 use crate::domain::{PlaybackState, Station, StationRepository, station_name_from_url};
 use crate::infrastructure::station_entries::skipped_lines;
 use crate::infrastructure::{
-    AudioPlayback, FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path,
-    import_from_path, init_tracing,
+    HttpAudioPlayer, JsonStationRepository, curl_resolver, export_to_path, import_from_path,
+    init_tracing,
 };
 #[cfg(unix)]
 use crate::ui::quit_signals::{QuitSignals, exit_status};
@@ -114,15 +114,14 @@ fn execute(args: &CliArgs) -> Result<ExitCode> {
     }
     edit_library(args, &mut repository)?;
 
-    let mut service = PlaybackService::new(repository, HttpAudioPlayer::new());
+    let mut service = PlaybackService::new(repository, HttpAudioPlayer::new(), curl_resolver());
     let config = settings::load();
     let warning = settings::apply(&config, &mut service);
 
     if let Some(path) = &args.output {
-        let mut sink = FileSink::create(path).context("failed to open output file")?;
-        service
-            .emit_snapshot(&PlaybackState::Stopped, None, &mut sink)
-            .context("failed to write output snapshot")?;
+        let snapshot = service.snapshot(&PlaybackState::Stopped, None).to_json()?;
+        std::fs::write(path, snapshot + "\n")
+            .with_context(|| format!("failed to write output file '{}'", path.display()))?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -305,9 +304,9 @@ mod tests {
 
     use super::{CliArgs, summary, wait_for_playback};
     use crate::{
-        application::{PlaybackService, ReconnectPolicy},
+        application::{AudioPlayback, PlaybackService, PlayerExit, ReconnectPolicy},
         domain::{PlaybackError, Station},
-        infrastructure::{AudioPlayback, InMemoryStationRepository, PlayerExit},
+        infrastructure::{InMemoryStationRepository, curl_resolver},
     };
 
     /// A player whose every stream fails at once.
@@ -334,8 +333,8 @@ mod tests {
     fn service() -> PlaybackService<InMemoryStationRepository, Broken> {
         let station = Station::new("Echo", "https://a.test/live.mp3", "news").unwrap();
         let repository = InMemoryStationRepository::with_seed_stations(vec![station]);
-        let mut service =
-            PlaybackService::new(repository, Broken).with_reconnect_policy(ReconnectPolicy {
+        let mut service = PlaybackService::new(repository, Broken, curl_resolver())
+            .with_reconnect_policy(ReconnectPolicy {
                 max_reconnects: 0,
                 ..ReconnectPolicy::default()
             });

@@ -1,4 +1,4 @@
-use crate::infrastructure::playlist::{PlaylistFailure, PlaylistResolution};
+use crate::application::playlist::{PlaylistFailure, PlaylistResolution};
 
 /// The streams one station resolved to, tried in order until one plays.
 ///

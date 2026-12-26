@@ -44,10 +44,10 @@ use radio_slate::{
     },
     config::{AppConfig, AppState, AppearanceMode, FileStore},
     core::{metadata::AudioTrackInfo, playback::SleepTimer},
-    domain::{PlaybackState, Station},
+    domain::{PlaybackState, Station, sanitize_diagnostic_text},
     infrastructure::{
         HttpAudioPlayer, JsonStationRepository, UpdateCheckState, detect_audio_backends,
-        has_audio_player, init_tracing, sanitize_diagnostic_text,
+        has_audio_player, init_tracing,
     },
 };
 
