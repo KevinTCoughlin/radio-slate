@@ -92,6 +92,8 @@ Three release tracks publish from `.github/workflows/`:
 
 ### Install a Linux release bundle
 
+The Linux downloads need glibc 2.39 or newer, as in Ubuntu 24.04, Debian 13 and Fedora 40. Build from source on older systems.
+
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf shoutkit-linux-x86_64.tar.gz
@@ -100,11 +102,11 @@ bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 
 ### Install the Fedora RPM
 
-Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.2.0`):
+Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.3.0`):
 
 ```sh
-sha256sum --check shoutkit-0.2.0-1.fc44.x86_64.rpm.sha256
-sudo dnf install ./shoutkit-0.2.0-1.fc44.x86_64.rpm
+sha256sum --check shoutkit-0.3.0-1.fc44.x86_64.rpm.sha256
+sudo dnf install ./shoutkit-0.3.0-1.fc44.x86_64.rpm
 ```
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
@@ -113,7 +115,7 @@ The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
 
 Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 
-- **macOS 15+ Apple Silicon**: verify with `shasum -a 256 -c shoutkit-vX.Y.Z-macos-arm64.zip.sha256`, extract, and open `ShoutKit.app` (CI archives are not Developer ID signed or notarized).
+- **macOS 15+ Apple Silicon**: verify with `shasum -a 256 -c shoutkit-vX.Y.Z-macos-arm64.zip.sha256`, extract, and open `ShoutKit.app`. The release notes say whether the app is signed and notarized. macOS does not open an unsigned download by itself; the source install above avoids that.
 - **Windows 11 ARM64**: verify `(Get-FileHash .\shoutkit-vX.Y.Z-windows-arm64.zip -Algorithm SHA256).Hash` against `.sha256`, extract, and launch `ShoutKit\shoutkit.exe` (unsigned).
 
 ## Listening & Controls
@@ -163,6 +165,7 @@ radio-slate --add-station https://stream.radioparadise.com/mp3-192 --name "Radio
 radio-slate --import stations.m3u
 radio-slate --export backup.json
 radio-slate --play --verbose
+radio-slate --version
 radio-slate --tray   # Linux GTK/AppIndicator tray
 ```
 
