@@ -71,24 +71,25 @@ fn main() -> anyhow::Result<()> {
             let desktop = desktop.downgrade();
             window.on_next_frame(move |window, cx| {
                 let handle = window.window_handle();
+                // Dated in the future, or a nightly build would be newer than it.
                 let releases_fixture = r#"[
                     {
                         "tag_name": "nightly",
-                        "name": "Nightly (20261225 · e447f3a)",
+                        "name": "Nightly (20991225 · e447f3a)",
                         "html_url": "https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly",
                         "prerelease": true,
-                        "published_at": "2026-12-23T06:42:17Z",
-                        "updated_at": "2026-12-25T06:48:49Z",
+                        "published_at": "2099-12-23T06:42:17Z",
+                        "updated_at": "2099-12-25T06:48:49Z",
                         "assets": [
                             {
-                                "name": "shoutkit-v0.2.0-nightly.20261225.e447f3a-macos-arm64.zip",
-                                "browser_download_url": "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-v0.2.0-nightly.20261225.e447f3a-macos-arm64.zip",
+                                "name": "shoutkit-v0.2.0-nightly.20991225.e447f3a-macos-arm64.zip",
+                                "browser_download_url": "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-v0.2.0-nightly.20991225.e447f3a-macos-arm64.zip",
                                 "size": 14500000,
                                 "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                             },
                             {
-                                "name": "shoutkit-v0.2.0-nightly.20261225.e447f3a-windows-arm64.zip",
-                                "browser_download_url": "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-v0.2.0-nightly.20261225.e447f3a-windows-arm64.zip",
+                                "name": "shoutkit-v0.2.0-nightly.20991225.e447f3a-windows-arm64.zip",
+                                "browser_download_url": "https://github.com/KevinTCoughlin/radio-slate/releases/download/nightly/shoutkit-v0.2.0-nightly.20991225.e447f3a-windows-arm64.zip",
                                 "size": 12000000,
                                 "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                             }

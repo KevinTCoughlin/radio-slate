@@ -790,4 +790,52 @@ mod tests {
         );
         verify_macos_codesign(&dest_app).unwrap();
     }
+
+    /// Downloads and installs the latest published release over a stand-in for
+    /// an older copy. The Release workflow runs it, with the releases listed in
+    /// the file that `SHOUTKIT_RELEASES_JSON` names.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore = "downloads the latest release"]
+    fn the_latest_release_installs() {
+        use radio_slate::infrastructure::{UpdateCheckState, evaluate_releases_json};
+
+        let list = std::env::var_os("SHOUTKIT_RELEASES_JSON").expect("SHOUTKIT_RELEASES_JSON");
+        let json = fs::read_to_string(list).unwrap();
+        let UpdateCheckState::UpdateAvailable { latest, .. } =
+            evaluate_releases_json(&json, "0.0.1", false).unwrap()
+        else {
+            panic!("no release is offered");
+        };
+        let asset = latest.asset.expect("a download for this platform");
+
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(if cfg!(target_os = "macos") {
+            "ShoutKit.app/Contents/MacOS/shoutkit"
+        } else {
+            "shoutkit"
+        });
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"old-binary").unwrap();
+        let support = InstallSupport::for_exe(&exe);
+        assert!(support.can_install(&asset));
+        let InstallSupport::InPlace(target) = support else {
+            panic!("cannot install: {support:?}");
+        };
+
+        let staged = download_release_archive(&asset).unwrap();
+        verify_and_install_staged(&staged, &target).unwrap();
+
+        assert!(fs::metadata(&exe).unwrap().len() > 1024 * 1024);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(target_os = "macos")]
+        {
+            verify_macos_codesign(target.path()).unwrap();
+            let plist = target.path().join("Contents/Info.plist");
+            assert_eq!(
+                read_plist_string(&plist, "CFBundleShortVersionString"),
+                latest.version.map(|version| version.to_string())
+            );
+        }
+    }
 }

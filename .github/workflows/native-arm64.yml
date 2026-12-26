@@ -48,6 +48,15 @@ jobs:
         run: |
           cargo "+1.100.1-$TARGET" test -p shoutkit-core --locked --release --target "$TARGET"
           cargo "+1.100.1-$TARGET" test --locked --release --all-features --target "$TARGET"
+      - name: Install the latest published release with the updater
+        if: inputs.release_version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHOUTKIT_RELEASES_JSON: ${{ runner.temp }}/releases.json
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases" > "$SHOUTKIT_RELEASES_JSON"
+          cargo "+1.100.1-$TARGET" test --locked --release --all-features --target "$TARGET" \
+            --bin shoutkit -- --ignored --exact updater::tests::the_latest_release_installs
       - name: Smoke-test the native window and playback cleanup offline
         env:
           SHOUTKIT_NATIVE_SMOKE: "1"
