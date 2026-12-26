@@ -2,15 +2,33 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <script>document.documentElement.classList.add('js');</script>
+  <script>
+    (function () {
+      var root = document.documentElement;
+      root.classList.add('js');
+      try {
+        var saved = localStorage.getItem('shoutkit-theme');
+        if (saved === 'dark' || saved === 'light') {
+          root.setAttribute('data-theme', saved);
+          return;
+        }
+      } catch (_) {}
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        root.setAttribute('data-theme', 'dark');
+      } else {
+        root.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShoutKit: Free Internet Radio for macOS, Linux and Windows</title>
   <meta name="description" content="A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads." />
   <link rel="canonical" href="https://kevintcoughlin.com/radio-slate/" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="author" content="Kevin Coughlin" />
-  <meta name="theme-color" content="#0e1318" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#f8f5ef" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#131211" media="(prefers-color-scheme: dark)" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2310151b'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%2387efd1'/%3E%3Cpath d='M7.5 16.5a6.4 6.4 0 0 1 0-9M16.5 7.5a6.4 6.4 0 0 1 0 9M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2' fill='none' stroke='%2387efd1' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E" />
 
   <meta property="og:type" content="website" />
@@ -27,6 +45,8 @@
   <meta name="twitter:title" content="ShoutKit: free internet radio for your desktop" />
   <meta name="twitter:description" content="A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads." />
   <meta name="twitter:image" content="https://kevintcoughlin.com/radio-slate/og-image.png" />
+
+  <link rel="stylesheet" href="assets/styles.css" />
 
   <script type="application/ld+json">
   {
@@ -75,438 +95,266 @@
     ]
   }
   </script>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    :root {
-      --bg: #0e1318;
-      --bg-2: #121820;
-      --surface: #161e27;
-      --surface-2: #1c2631;
-      --border: #283543;
-      --border-2: #384a5d;
-      --text: #c2cfd9;
-      --muted: #8495a5;
-      --white: #f2f6f6;
-      --mint: #87efd1;
-      --mint-hover: #b1ffe7;
-      --mint-ink: #0e1318;
-      --amber: #ffb383;
-      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-      --radius: 12px;
-      --wrap: 1080px;
-    }
-    html { scroll-behavior: smooth; scroll-padding-top: 72px; }
-    body {
-      font-family: var(--sans);
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      font-size: 16px;
-      overflow-x: hidden;
-    }
-    a { color: var(--mint); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    code, pre { font-family: var(--mono); }
-    :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
-    .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 22px; }
-    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .skip { position: absolute; left: -999px; }
-    .skip:focus { left: 12px; top: 12px; z-index: 200; background: var(--mint); color: var(--mint-ink); padding: 8px 12px; border-radius: 6px; font-weight: 650; }
-
-    .promo-bar {
-      background: #131c24;
-      border-bottom: 1px solid var(--border);
-      text-align: center;
-      padding: 8px 16px;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
-    .promo-bar strong { color: var(--amber); font-weight: 650; }
-    .promo-bar a { color: var(--mint); font-weight: 600; margin-left: 6px; }
-
-    nav {
-      position: sticky;
-      top: 0;
-      z-index: 100;
-      background: rgba(14, 19, 24, 0.86);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
-    }
-    nav .inner {
-      max-width: var(--wrap);
-      margin: 0 auto;
-      padding: 12px 22px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-    }
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 750;
-      font-size: 1rem;
-      color: var(--white);
-      letter-spacing: -0.02em;
-    }
-    .brand:hover { color: var(--mint); text-decoration: none; }
-    .brand-dot {
-      flex-shrink: 0;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--mint);
-      box-shadow: 0 0 12px rgba(135, 239, 209, 0.7);
-    }
-    .nav-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 1.25rem;
-      list-style: none;
-      font-size: 0.88rem;
-    }
-    .nav-links a { color: var(--muted); }
-    .nav-links a:hover { color: var(--white); text-decoration: none; }
-
-    .hero {
-      padding: 64px 0 44px;
-      background: radial-gradient(ellipse 75% 48% at 50% -10%, rgba(135, 239, 209, 0.11), transparent);
-    }
-    .kicker {
-      font-weight: 700;
-      text-transform: uppercase;
-      font-size: 0.78rem;
-      letter-spacing: 0.15em;
-      color: var(--amber);
-      margin-bottom: 14px;
-    }
-    h1 {
-      font-size: clamp(2.6rem, 6vw, 4.4rem);
-      line-height: 1.06;
-      letter-spacing: -0.04em;
-      color: var(--white);
-      margin-bottom: 18px;
-      max-width: 780px;
-    }
-    h1 span { color: var(--mint); }
-    .lead {
-      font-size: 1.15rem;
-      max-width: 660px;
-      color: var(--text);
-      margin-bottom: 26px;
-    }
-    .cta-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 28px;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 11px 20px;
-      border-radius: 999px;
-      font-weight: 650;
-      font-size: 0.94rem;
-      transition: background 0.15s, border-color 0.15s;
-    }
-    .btn-primary { background: var(--mint); color: var(--mint-ink); }
-    .btn-primary:hover { background: var(--mint-hover); text-decoration: none; }
-    .btn-secondary {
-      background: var(--surface);
-      color: var(--white);
-      border: 1px solid var(--border-2);
-    }
-    .btn-secondary:hover { border-color: var(--mint); text-decoration: none; }
-
-    .pill-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 36px;
-    }
-    .pill {
-      font-size: 0.8rem;
-      color: var(--text);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      padding: 4px 11px;
-      border-radius: 999px;
-    }
-
-    .showcase {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-      gap: 20px;
-      margin-top: 12px;
-    }
-    figure {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px;
-    }
-    figure img {
-      display: block;
-      width: 100%;
-      height: auto;
-      border-radius: 10px;
-    }
-    figcaption {
-      margin-top: 10px;
-      font-size: 0.84rem;
-      color: var(--muted);
-      padding: 0 4px;
-    }
-
-    section { padding: 56px 0 8px; }
-    h2 {
-      font-size: clamp(1.55rem, 3vw, 2rem);
-      color: var(--white);
-      letter-spacing: -0.03em;
-      margin-bottom: 10px;
-    }
-    .section-sub { color: var(--muted); max-width: 680px; margin-bottom: 26px; }
-
-    .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 16px;
-    }
-    .tab-btn {
-      cursor: pointer;
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 14px;
-      font-size: 0.88rem;
-      font-weight: 600;
-      font-family: var(--sans);
-    }
-    .tab-btn[aria-selected="true"] {
-      background: var(--surface-2);
-      border-color: var(--mint);
-      color: var(--mint);
-    }
-    .js .install-panel { display: none; }
-    .js .install-panel.active { display: block; }
-    html:not(.js) .tabs, html:not(.js) .copy-btn { display: none; }
-    .install-panel + .install-panel { margin-top: 14px; }
-    .panel-note { color: var(--muted); font-size: 0.92rem; max-width: 680px; margin: 0 0 22px; }
-    .keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px 32px; }
-    .keys div { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
-    .keys dd { color: var(--muted); font-size: 0.93rem; text-align: right; }
-    kbd { font-family: var(--sans); font-size: 0.82rem; color: var(--white); background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 6px; padding: 3px 9px; margin-right: 5px; }
-    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-    .code-card {
-      position: relative;
-      min-width: 0;
-      background: var(--bg-2);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--mint);
-      border-radius: 10px;
-      padding: 18px 20px;
-      margin-bottom: 10px;
-    }
-    .code-card .label {
-      display: block;
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-      color: var(--amber);
-      margin-bottom: 8px;
-      font-weight: 700;
-    }
-    .code-card pre {
-      overflow-x: auto;
-      font-size: 0.88rem;
-      color: var(--white);
-      line-height: 1.55;
-    }
-    .copy-btn {
-      position: absolute;
-      top: 12px;
-      right: 12px;
-      cursor: pointer;
-      background: var(--surface);
-      border: 1px solid var(--border-2);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 4px 10px;
-      font-size: 0.76rem;
-      font-family: var(--sans);
-    }
-    .copy-btn:hover { border-color: var(--mint); color: var(--mint); }
-
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 20px;
-    }
-    .card h3 {
-      font-size: 1.04rem;
-      color: var(--white);
-      margin-bottom: 8px;
-      letter-spacing: -0.01em;
-    }
-    .card p { font-size: 0.92rem; color: var(--muted); }
-    .card .tag {
-      display: inline-block;
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--mint);
-      margin-bottom: 8px;
-      font-weight: 700;
-    }
-
-    .faq-list { display: grid; gap: 12px; max-width: 780px; }
-    details {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 15px 18px;
-    }
-    summary {
-      cursor: pointer;
-      font-weight: 650;
-      color: var(--white);
-      list-style: none;
-    }
-    summary::-webkit-details-marker { display: none; }
-    details p { margin-top: 10px; font-size: 0.93rem; color: var(--muted); }
-
-    footer {
-      margin-top: 64px;
-      border-top: 1px solid var(--border);
-      padding: 26px 0 42px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 16px;
-      font-size: 0.88rem;
-      color: var(--muted);
-    }
-    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
-    @media (max-width: 760px) {
-      nav .inner { flex-direction: column; align-items: stretch; gap: 8px; }
-      .nav-links { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
-      .hero { padding-top: 40px; }
-    }
-  </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
-  <div class="promo-bar">
-    <strong>ShoutKit</strong> is out for macOS, Linux and Windows.
-    <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Release notes →</a>
-    <a href="https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly">Nightly builds →</a>
-  </div>
-
-  <nav aria-label="Primary">
-    <div class="inner">
-      <a class="brand" href="#main"><span class="brand-dot" aria-hidden="true"></span>ShoutKit · Radio Slate</a>
-      <ul class="nav-links">
-        <li><a href="#install">Install</a></li>
-        <li><a href="#features">Features</a></li>
-        <li><a href="#shortcuts">Shortcuts</a></li>
-        <li><a href="#core">Shared core</a></li>
-        <li><a href="#releases">Releases</a></li>
-        <li><a href="#faq">FAQ</a></li>
-        <li><a href="https://github.com/KevinTCoughlin/radio-slate">GitHub</a></li>
-      </ul>
+  <nav class="topbar" aria-label="Primary">
+    <div class="topbar-inner">
+      <a class="brand" href="#main">
+        <svg viewBox="0 0 128 128" width="24" height="24" aria-hidden="true">
+          <rect width="128" height="128" rx="30" fill="#14232b"/>
+          <g fill="none" stroke="#87efd1" stroke-width="10" stroke-linecap="round">
+            <path d="M34 34a43 43 0 0 0 0 60m60 0a43 43 0 0 0 0-60M47 47a24 24 0 0 0 0 34m34 0a24 24 0 0 0 0-34"/>
+          </g>
+          <circle cx="64" cy="64" r="9" fill="#ffa679"/>
+        </svg>
+        <span>ShoutKit</span>
+        <span class="ver-chip">v0.4.0</span>
+      </a>
+      <div class="nav-right">
+        <ul class="nav-links">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#shortcuts">Shortcuts</a></li>
+          <li><a href="#panel-cli">CLI</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="https://github.com/KevinTCoughlin/radio-slate">GitHub</a></li>
+        </ul>
+        <div class="segmented theme-switch" role="group" aria-label="Color theme">
+          <button class="seg-btn" type="button" data-set-theme="light" aria-pressed="true">Light</button>
+          <button class="seg-btn" type="button" data-set-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
     </div>
   </nav>
 
   <main id="main" class="wrap">
     <header class="hero">
-      <p class="kicker">Free · Open source · MIT licensed</p>
-      <h1>Live internet radio.<br /><span>No account. No ads.</span></h1>
+      <div class="app-icon" aria-hidden="true">
+        <svg viewBox="0 0 128 128" width="88" height="88">
+          <rect width="128" height="128" rx="30" fill="#14232b"/>
+          <g fill="none" stroke="#87efd1" stroke-width="10" stroke-linecap="round">
+            <path d="M34 34a43 43 0 0 0 0 60m60 0a43 43 0 0 0 0-60M47 47a24 24 0 0 0 0 34m34 0a24 24 0 0 0 0-34"/>
+          </g>
+          <circle cx="64" cy="64" r="9" fill="#ffa679"/>
+        </svg>
+      </div>
+      <p class="eyebrow">v0.4.0 · Free &amp; Open Source · MIT License · No Account · No Ads</p>
+      <h1>Live internet radio, right on your desktop.</h1>
       <p class="lead">
-        A free internet radio player for macOS, Linux and Windows. Pick a station and it plays.
-        Search thousands more, save the ones you like, and see what song is on.
+        Pick a station and it plays. Search thousands more, save the ones you like, and see what song is on — built in Rust for macOS, Linux, and Windows.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Download</a>
-        <a class="btn btn-secondary" href="#install">Install steps</a>
-        <a class="btn btn-secondary" href="https://github.com/KevinTCoughlin/radio-slate">View on GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Download ShoutKit 0.4.0</a>
+        <a class="btn btn-secondary" href="#install">Install from Terminal</a>
+        <a class="btn btn-ghost" href="https://github.com/KevinTCoughlin/radio-slate">View Source on GitHub</a>
       </div>
-      <div class="pill-row" role="group" aria-label="Supported platforms">
-        <span class="pill">macOS 15+ Apple Silicon</span>
-        <span class="pill">Linux x86-64 (Wayland and X11)</span>
-        <span class="pill">Fedora 44 RPM</span>
-        <span class="pill">Windows 11</span>
-      </div>
-
-      <div class="showcase">
-        <figure>
-          <img src="assets/shoutkit-macos.png" alt="ShoutKit in the dark theme. Radio Swiss Jazz is playing on the left, with a search field, genres and a station list on the right." width="1920" height="1332" />
-          <figcaption>Discover: featured and popular stations, by genre or by search.</figcaption>
-        </figure>
-        <figure>
-          <img src="assets/shoutkit-macos-light.png" alt="ShoutKit in the light theme, showing four saved stations in the library." width="1920" height="1332" />
-          <figcaption>Library: your saved stations, here in the light theme.</figcaption>
-        </figure>
+      <p class="spec-line">macOS 15+ (Apple Silicon) · Linux x86-64 &amp; Fedora 44 RPM · Windows 11 (x64 &amp; ARM64) · Requires mpv or ffplay</p>
+      <div class="spec-line-links">
+        <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Release notes →</a>
+        <a href="https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly">Nightly builds →</a>
       </div>
     </header>
 
+    <div class="stage-section">
+      <div class="stage-frame">
+        <div class="stage-bar">
+          <span class="stage-label"><strong>ShoutKit Desktop</strong> · <span id="stage-caption">Dark · Discover</span></span>
+          <div class="segmented" role="group" aria-label="Screenshot preview">
+            <button class="seg-btn" type="button" data-shot="dark" aria-pressed="true">Dark · Discover</button>
+            <button class="seg-btn" type="button" data-shot="light" aria-pressed="false">Light · Library</button>
+          </div>
+        </div>
+        <div class="stage-canvas">
+          <figure class="shot active" id="shot-dark" data-caption="Dark · Discover">
+            <img src="assets/shoutkit-macos.png" alt="ShoutKit in the dark theme. Radio Swiss Jazz is playing on the left, with a search field, genres and a station list on the right." width="1920" height="1332" />
+            <figcaption>Discover: featured and popular stations, filtered by genre or searched across Radio Browser.</figcaption>
+          </figure>
+          <figure class="shot" id="shot-light" data-caption="Light · Library">
+            <img src="assets/shoutkit-macos-light.png" alt="ShoutKit in the light theme, showing four saved stations in the library." width="1920" height="1332" />
+            <figcaption>Library: your saved bookmarks in the light theme, stored locally in plain JSON.</figcaption>
+          </figure>
+        </div>
+        <div class="craft-bar" role="list" aria-label="Technical highlights">
+          <div class="craft-item" role="listitem">
+            <div class="craft-key">Engine</div>
+            <div class="craft-val">Rust + Zed GPUI</div>
+            <div class="craft-sub">GPU-accelerated native feel</div>
+          </div>
+          <div class="craft-item" role="listitem">
+            <div class="craft-key">Updates</div>
+            <div class="craft-val">Built-in updater</div>
+            <div class="craft-sub">macOS &amp; Linux, optional nightly</div>
+          </div>
+          <div class="craft-item" role="listitem">
+            <div class="craft-key">Privacy</div>
+            <div class="craft-val">Zero telemetry</div>
+            <div class="craft-sub">Local JSON library &amp; history</div>
+          </div>
+          <div class="craft-item" role="listitem">
+            <div class="craft-key">Ecosystem</div>
+            <div class="craft-val">Desktop + CLI + Tray</div>
+            <div class="craft-sub">One shared stations.json</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="features">
+      <div class="section-head">
+        <p class="section-kicker">Features</p>
+        <h2>Built like a real utility</h2>
+        <p class="section-sub">Focused controls for daily radio listening — no accounts, no algorithmic feeds, no background bloat.</p>
+      </div>
+      <div class="bento">
+        <article class="card card-wide">
+          <span class="card-tag">Discover &amp; Now Playing</span>
+          <h3>Thousands of stations and live ICY track info</h3>
+          <p>Start with featured and popular stations, filter by genre, or search the community-run Radio Browser directory. When a station broadcasts track titles, ShoutKit displays the current song and looks up album artwork from iTunes Search — which you can turn off in Settings.</p>
+          <div class="mini-ui" aria-hidden="true">
+            <span class="live-badge"><span class="live-dot"></span>Live</span>
+            <span class="mini-pill on">All</span>
+            <span class="mini-pill">Jazz</span>
+            <span class="mini-pill">Classical</span>
+            <span class="mini-pill">Electronic</span>
+            <span class="mini-pill">Rock</span>
+            <span class="mini-pill">News</span>
+            <span class="mini-pill">Ambient</span>
+          </div>
+        </article>
+
+        <article class="card card-side">
+          <span class="card-tag">Listening Controls</span>
+          <h3>EQ &amp; sleep timer without dropping the stream</h3>
+          <p>With <code>mpv</code>, volume, mute, and equalizer changes apply live over a private IPC socket — no reconnect hiccup. Set a timer and let the radio shut off automatically.</p>
+          <div class="mini-ui" aria-hidden="true">
+            <div class="mini-group">
+              <span class="mini-pill on">Flat</span>
+              <span class="mini-pill">Bass</span>
+              <span class="mini-pill">Vocal</span>
+              <span class="mini-pill">Treble</span>
+            </div>
+            <div class="mini-group">
+              <span class="mini-pill">15m</span>
+              <span class="mini-pill on">30m</span>
+              <span class="mini-pill">60m</span>
+              <span class="mini-pill">90m</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card card-half">
+          <span class="card-tag">Reliability · v0.4.0</span>
+          <h3>Outlasts outages &amp; spotty Wi-Fi</h3>
+          <p>A station that has played keeps reconnecting for about 10 minutes (at most 30 seconds apart) so a router restart does not cut off your listening. Stalled streams reconnect after 30 seconds, and if <code>mpv</code> itself crashes or finds no sound device, ShoutKit tells you immediately instead of blaming the station.</p>
+        </article>
+
+        <article class="card card-half">
+          <span class="card-tag">Native OS Integration</span>
+          <h3>Respects your desktop &amp; media keys</h3>
+          <p>Shows up in macOS Control Center / Now Playing with native menus, an optional translucent window, and background play when you close the window. Integrates with Windows SMTC, Linux MPRIS D-Bus, desktop notifications, and Steam Deck Desktop Mode.</p>
+        </article>
+
+        <article class="card card-side">
+          <span class="card-tag">Local Data</span>
+          <h3>Plain files you actually own</h3>
+          <p>Bookmarks and settings are written atomically to readable JSON files shared across ShoutKit, the CLI, and the Linux tray. Import playlists or export a backup anytime.</p>
+          <div class="mini-ui" aria-hidden="true">
+            <span class="file-chip">stations.json</span>
+            <span class="file-chip">config.json</span>
+            <span class="file-chip">.pls</span>
+            <span class="file-chip">.m3u</span>
+            <span class="file-chip">.m3u8</span>
+          </div>
+        </article>
+
+        <article class="card card-wide">
+          <span class="card-tag">Transparent Network Ledger</span>
+          <h3>Every connection ShoutKit makes</h3>
+          <ul class="ledger">
+            <li>
+              <span class="ledger-host">Radio Browser</span>
+              <span class="ledger-note">Popular stations on launch, genre filters, and searches you submit.</span>
+            </li>
+            <li>
+              <span class="ledger-host">Station stream</span>
+              <span class="ledger-note">Connects directly to the stream and logo hosted by the station you pick.</span>
+            </li>
+            <li>
+              <span class="ledger-host">Apple iTunes Search</span>
+              <span class="ledger-note">Artist and song title for cover art. Optional — switch off in Settings.</span>
+            </li>
+            <li>
+              <span class="ledger-host">GitHub Releases</span>
+              <span class="ledger-note">Only queried when you check for updates from Settings → About.</span>
+            </li>
+          </ul>
+          <p class="card-callout">Nothing is ever sent to us.</p>
+        </article>
+      </div>
+    </section>
+
     <section id="install">
-      <h2>Install</h2>
-      <p class="section-sub">
-        ShoutKit plays audio with <strong>mpv</strong> (0.32 or newer, recommended) or <strong>ffplay</strong>.
-        Neither is included, so install one of them first.
-      </p>
+      <div class="section-head">
+        <p class="section-kicker">Install</p>
+        <h2>Get ShoutKit running</h2>
+        <p class="section-sub">Pick your platform to copy the install or checksum verification command.</p>
+      </div>
+
+      <div class="prereq-bar" role="note">
+        <span class="prereq-badge">Prerequisite</span>
+        <span>ShoutKit plays audio with <strong>mpv</strong> (0.32 or newer, recommended) or <strong>ffplay</strong>. Install one separately so Homebrew, DNF, or APT keeps it updated and ShoutKit stays tiny.</span>
+      </div>
 
       <div class="tabs" role="tablist" aria-label="Operating system install commands">
         <button class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-macos" id="tab-macos">macOS (Apple Silicon)</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-linux" id="tab-linux">Linux</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-windows" id="tab-windows">Windows 11</button>
-        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-cli" id="tab-cli">Command line</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-cli" id="tab-cli">CLI &amp; Tray</button>
       </div>
 
       <div class="install-panel active" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos">
-        <div class="code-card">
-          <span class="label">macOS: build and install (recommended)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: macOS: build and install (recommended)" data-copy="brew install mpv&#10;git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-macos.sh">Copy</button>
+        <h3 class="panel-heading">macOS (Apple Silicon)</h3>
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>macOS: build and install (recommended)</span>
+            <button class="copy-btn" type="button" aria-label="Copy: macOS: build and install (recommended)" data-copy="brew install mpv&#10;git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-macos.sh">Copy</button>
+          </div>
           <pre tabindex="0"><code>brew install mpv
 git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
 bash scripts/install-macos.sh</code></pre>
         </div>
         <p class="panel-note">Needs Rust 1.100.1 or newer and the Xcode Command Line Tools. Installs <code>/Applications/ShoutKit GPUI.app</code>, signed with your own developer identity if you have one.</p>
-        <div class="code-card">
-          <span class="label">macOS: check the prebuilt app</span>
-          <button class="copy-btn" type="button" aria-label="Copy: macOS: check the prebuilt app" data-copy="shasum -a 256 -c shoutkit-v*-macos-arm64.zip.sha256">Copy</button>
+
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>macOS: check the prebuilt app</span>
+            <button class="copy-btn" type="button" aria-label="Copy: macOS: check the prebuilt app" data-copy="shasum -a 256 -c shoutkit-v*-macos-arm64.zip.sha256">Copy</button>
+          </div>
           <pre tabindex="0"><code>shasum -a 256 -c shoutkit-v*-macos-arm64.zip.sha256</code></pre>
         </div>
         <p class="panel-note">The <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> also has a ZIP with <code>ShoutKit.app</code>. It is not notarized by Apple, so macOS may refuse to open it. If it does, leave macOS security on and build from source instead.</p>
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux">
-        <div class="code-card">
-          <span class="label">Fedora 44</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Fedora 44" data-copy="sha256sum --check shoutkit-*.fc44.x86_64.rpm.sha256&#10;sudo dnf install mpv ./shoutkit-*.fc44.x86_64.rpm">Copy</button>
+        <h3 class="panel-heading">Linux</h3>
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>Fedora 44</span>
+            <button class="copy-btn" type="button" aria-label="Copy: Fedora 44" data-copy="sha256sum --check shoutkit-*.fc44.x86_64.rpm.sha256&#10;sudo dnf install mpv ./shoutkit-*.fc44.x86_64.rpm">Copy</button>
+          </div>
           <pre tabindex="0"><code>sha256sum --check shoutkit-*.fc44.x86_64.rpm.sha256
 sudo dnf install mpv ./shoutkit-*.fc44.x86_64.rpm</code></pre>
         </div>
         <p class="panel-note">Download the RPM and its <code>.sha256</code> file from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
-        <div class="code-card">
-          <span class="label">Ubuntu 24.04 and others (x86-64)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Ubuntu 24.04 and others (x86-64)" data-copy="sudo apt-get install curl mpv xz-utils&#10;sha256sum --check --ignore-missing SHA256SUMS&#10;tar -xf shoutkit-linux-x86_64.tar.*&#10;bash shoutkit/scripts/install-shoutkit.sh --prebuilt&#10;~/.local/bin/shoutkit">Copy</button>
+
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>Ubuntu 24.04 and others (x86-64)</span>
+            <button class="copy-btn" type="button" aria-label="Copy: Ubuntu 24.04 and others (x86-64)" data-copy="sudo apt-get install curl mpv xz-utils&#10;sha256sum --check --ignore-missing SHA256SUMS&#10;tar -xf shoutkit-linux-x86_64.tar.*&#10;bash shoutkit/scripts/install-shoutkit.sh --prebuilt&#10;~/.local/bin/shoutkit">Copy</button>
+          </div>
           <pre tabindex="0"><code>sudo apt-get install curl mpv xz-utils
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xf shoutkit-linux-x86_64.tar.*
@@ -514,18 +362,24 @@ bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ~/.local/bin/shoutkit</code></pre>
         </div>
         <p class="panel-note">Download <code>shoutkit-linux-x86_64.tar.xz</code> (<code>.tar.gz</code> for 0.4.0) and <code>SHA256SUMS</code> from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
-        <div class="code-card">
-          <span class="label">Build from source (Ubuntu)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Build from source (Ubuntu)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-ubuntu.sh&#10;bash scripts/install-shoutkit.sh">Copy</button>
+
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>Build from source (Ubuntu)</span>
+            <button class="copy-btn" type="button" aria-label="Copy: Build from source (Ubuntu)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-ubuntu.sh&#10;bash scripts/install-shoutkit.sh">Copy</button>
+          </div>
           <pre tabindex="0"><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
 bash scripts/install-ubuntu.sh
 bash scripts/install-shoutkit.sh</code></pre>
         </div>
         <p class="panel-note">On Fedora, use <code>install-fedora.sh</code> instead of <code>install-ubuntu.sh</code>. Both also install the command line player.</p>
-        <div class="code-card">
-          <span class="label">Steam Deck (Desktop Mode, tray player)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Steam Deck (Desktop Mode, tray player)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-steamos.sh">Copy</button>
+
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>Steam Deck (Desktop Mode, tray player)</span>
+            <button class="copy-btn" type="button" aria-label="Copy: Steam Deck (Desktop Mode, tray player)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-steamos.sh">Copy</button>
+          </div>
           <pre tabindex="0"><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
 bash scripts/install-steamos.sh</code></pre>
@@ -534,9 +388,12 @@ bash scripts/install-steamos.sh</code></pre>
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
-        <div class="code-card">
-          <span class="label">Windows 11 (PowerShell)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Windows 11 (PowerShell)" data-copy="$zip = (Get-Item shoutkit-v*-windows-*.zip).Name&#10;$want = (Get-Content &quot;$zip.sha256&quot;).Split(&quot; &quot;)[0]&#10;(Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True&#10;Expand-Archive $zip -DestinationPath .&#10;.\ShoutKit\shoutkit.exe">Copy</button>
+        <h3 class="panel-heading">Windows 11</h3>
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>Windows 11 (PowerShell)</span>
+            <button class="copy-btn" type="button" aria-label="Copy: Windows 11 (PowerShell)" data-copy="$zip = (Get-Item shoutkit-v*-windows-*.zip).Name&#10;$want = (Get-Content &quot;$zip.sha256&quot;).Split(&quot; &quot;)[0]&#10;(Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True&#10;Expand-Archive $zip -DestinationPath .&#10;.\ShoutKit\shoutkit.exe">Copy</button>
+          </div>
           <pre tabindex="0"><code>$zip = (Get-Item shoutkit-v*-windows-*.zip).Name
 $want = (Get-Content "$zip.sha256").Split(" ")[0]
 (Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True
@@ -547,9 +404,12 @@ Expand-Archive $zip -DestinationPath .
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli">
-        <div class="code-card">
-          <span class="label">Command line player and Linux tray</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Command line player and Linux tray" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;cargo install --path . --locked&#10;radio-slate --play&#10;radio-slate --list --format json&#10;radio-slate --tray   # Linux only">Copy</button>
+        <h3 class="panel-heading">CLI &amp; Linux Tray</h3>
+        <div class="term-card">
+          <div class="term-bar">
+            <span class="term-title"><span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>Command line player and Linux tray</span>
+            <button class="copy-btn" type="button" aria-label="Copy: Command line player and Linux tray" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;cargo install --path . --locked&#10;radio-slate --play&#10;radio-slate --list --format json&#10;radio-slate --tray   # Linux only">Copy</button>
+          </div>
           <pre tabindex="0"><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
 cargo install --path . --locked
@@ -561,104 +421,102 @@ radio-slate --tray   # Linux only</code></pre>
       </div>
     </section>
 
-    <section id="features">
-      <h2>Built for daily listening</h2>
-      <p class="section-sub">Everything you need to find a station and leave it on.</p>
-      <div class="grid">
-        <article class="card">
-          <span class="tag">Discover</span>
-          <h3>Thousands of stations</h3>
-          <p>Start with featured and popular stations, choose a genre, or search the community-run Radio Browser directory.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Now playing</span>
-          <h3>Song titles and artwork</h3>
-          <p>See the current song and its album cover when the station sends track titles. Artwork lookup can be turned off.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Controls</span>
-          <h3>Works with your media keys</h3>
-          <p>Shows up in Now Playing on macOS, the media controls on Windows, and MPRIS players on Linux.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Listening</span>
-          <h3>Sleep timer and equalizer</h3>
-          <p>Stop after 15, 30, 60 or 90 minutes. Choose the Flat, Bass, Vocal or Treble sound.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Library</span>
-          <h3>Take your stations with you</h3>
-          <p>Import <code>.pls</code>, <code>.m3u</code>, <code>.m3u8</code> or <code>.json</code> files and save a backup whenever you like.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Privacy</span>
-          <h3>Your listening stays yours</h3>
-          <p>No analytics and no account. Recent stations and heard tracks are kept only on your computer, and you can clear them.</p>
-        </article>
+    <section id="shortcuts">
+      <div class="section-head">
+        <p class="section-kicker">Controls</p>
+        <h2>Keyboard shortcuts</h2>
+        <p class="section-sub">On Linux and Windows, use <kbd>Ctrl</kbd> where this list says <kbd>⌘</kbd>.</p>
+      </div>
+      <div class="keys-card">
+        <dl class="keys">
+          <div><dt><kbd>Space</kbd></dt><dd>Play or stop</dd></div>
+          <div><dt><kbd>←</kbd><kbd>→</kbd></dt><dd>Previous or next station</dd></div>
+          <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Move through the list</dd></div>
+          <div><dt><kbd>Enter</kbd></dt><dd>Play the selected station</dd></div>
+          <div><dt><kbd>⌘F</kbd></dt><dd>Search stations</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Leave search</dd></div>
+          <div><dt><kbd>⌘D</kbd></dt><dd>Save or remove station</dd></div>
+          <div><dt><kbd>⌘1</kbd><kbd>⌘2</kbd><kbd>⌘3</kbd></dt><dd>Discover, Recent, Library</dd></div>
+          <div><dt><kbd>⌘,</kbd></dt><dd>Settings</dd></div>
+          <div><dt><kbd>⌘W</kbd></dt><dd>Close the window</dd></div>
+          <div><dt><kbd>⌘Q</kbd></dt><dd>Quit ShoutKit</dd></div>
+        </dl>
       </div>
     </section>
 
-    <section id="shortcuts">
-      <h2>Keyboard shortcuts</h2>
-      <p class="section-sub">On Linux and Windows, use Ctrl where this list says ⌘.</p>
-      <dl class="keys">
-        <div><dt><kbd>Space</kbd></dt><dd>Play or stop</dd></div>
-        <div><dt><kbd>←</kbd><kbd>→</kbd></dt><dd>Previous or next station</dd></div>
-        <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Move through the list</dd></div>
-        <div><dt><kbd>Enter</kbd></dt><dd>Play the selected station</dd></div>
-        <div><dt><kbd>⌘F</kbd></dt><dd>Search</dd></div>
-        <div><dt><kbd>⌘D</kbd></dt><dd>Save or remove the station</dd></div>
-        <div><dt><kbd>⌘1</kbd><kbd>⌘2</kbd><kbd>⌘3</kbd></dt><dd>Discover, Recent, Library</dd></div>
-        <div><dt><kbd>⌘,</kbd></dt><dd>Settings</dd></div>
-      </dl>
-    </section>
+    <section id="releases">
+      <div class="section-head">
+        <p class="section-kicker">Freeware &amp; Releases</p>
+        <h2>No license key required</h2>
+        <p class="section-sub">Built in the spirit of classic Mac shareware, released free under the MIT License with verified builds on every track.</p>
+      </div>
 
-    <section id="core">
-      <h2>Shared Rust core</h2>
-      <p class="section-sub">For developers: the same tested Rust code runs the desktop app, the command line player and the tray, with Swift and Kotlin bindings for other apps.</p>
-      <div class="grid">
+      <div class="shareware-card">
+        <div class="shareware-left">
+          <div class="price-row">
+            <span class="price-big">$0</span>
+            <span class="price-label">Free &amp; MIT Licensed</span>
+          </div>
+          <p>
+            No license keys, no subscriptions, no nag screens, no telemetry. Built in the spirit of classic Mac shareware — if ShoutKit earns a spot on your Dock, you can support ongoing development on GitHub Sponsors.
+          </p>
+          <div class="shareware-actions">
+            <a class="btn btn-primary" href="https://github.com/sponsors/kevintcoughlin">Sponsor on GitHub</a>
+            <a class="btn btn-secondary" href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Latest Release</a>
+          </div>
+        </div>
+        <div class="shareware-right">
+          <div class="track-title">Release Tracks · SHA256 Verified</div>
+          <div class="track-list">
+            <div class="track-row">
+              <div class="track-head">
+                <strong>Stable</strong>
+                <span class="track-tag">v0.4.0</span>
+              </div>
+              <p>Reviewed tags on <code>main</code> matching <code>Cargo.toml</code>. Update directly in <strong>Settings → About</strong> on macOS &amp; Linux.</p>
+            </div>
+            <div class="track-row">
+              <div class="track-head">
+                <strong>Alpha</strong>
+                <span class="track-tag">vX.Y.Z-alpha.N</span>
+              </div>
+              <p>Prerelease tags testing upcoming desktop improvements ahead of stable releases.</p>
+            </div>
+            <div class="track-row">
+              <div class="track-head">
+                <strong>Nightly</strong>
+                <span class="track-tag">06:17 UTC</span>
+              </div>
+              <p>Rolling build whenever <code>main</code> advances. Enable <em>Include Pre-releases / Nightly</em> in Settings → About to opt in.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="core" class="core-strip">
         <article class="card">
-          <span class="tag">Multi-Platform</span>
+          <span class="card-tag">Shared Core</span>
           <h3><code>shoutkit-core</code> &amp; UniFFI</h3>
-          <p>MIT-licensed domain crate with Swift XCFramework and Kotlin/Android bindings in <code>shoutkit-core-ffi</code> for ICY parsing, artwork guards, EQ, directory, and timers.</p>
+          <p><code>#[forbid(unsafe_code)]</code> MIT crate with Swift XCFramework and Kotlin/Android bindings in <code>shoutkit-core-ffi</code> for ICY parsing, artwork guards, EQ, directory, and timers.</p>
         </article>
         <article class="card">
-          <span class="tag">Resilient Streams</span>
-          <h3>Bounded Playlists &amp; Reconnects</h3>
-          <p>Follows nested <code>.pls</code>, <code>.m3u</code>, <code>.xspf</code>, and <code>.asx</code> feeds up to two levels with strict timeouts, URL redaction, and backoff reconnect budgets.</p>
+          <span class="card-tag">Resilient Streams</span>
+          <h3>Bounded playlists &amp; redaction</h3>
+          <p>Resolves nested <code>.pls</code>, <code>.m3u</code>, <code>.xspf</code>, and <code>.asx</code> feeds up to two levels with strict timeouts, size caps, credential redaction, and backoff budgets.</p>
         </article>
         <article class="card">
-          <span class="tag">Verification</span>
-          <h3>Fuzzing, Mutation &amp; Coverage</h3>
+          <span class="card-tag">Verification</span>
+          <h3>Fuzzing, mutation &amp; coverage</h3>
           <p>Continuous CI runs <code>cargo-nextest</code>, 7 <code>libFuzzer</code> targets (including structured state-machine fuzzing), LLVM coverage gating, and <code>cargo-mutants</code>.</p>
         </article>
       </div>
     </section>
 
-    <section id="releases">
-      <h2>Release channels</h2>
-      <p class="section-sub">Every release attaches verified <code>SHA256SUMS</code> and platform checksums for Linux x86-64, Fedora 44 RPM, macOS ARM64, Windows x64 and ARM64, and the <code>shoutkit-core</code> source crate.</p>
-      <div class="grid">
-        <article class="card">
-          <span class="tag">Stable (vX.Y.Z)</span>
-          <h3>Production Tags</h3>
-          <p>Published from reviewed tags on <code>main</code> matching <code>Cargo.toml</code>. Recommended for daily desktop and CLI use.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Alpha (vX.Y.Z-alpha.N)</span>
-          <h3>Prerelease Builds</h3>
-          <p>Tagged prereleases and manual dry-run pipeline builds testing new desktop features ahead of stable tags.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Nightly (nightly)</span>
-          <h3>Automated Daily</h3>
-          <p>Rolling prerelease rebuilt at <code>06:17 UTC</code> whenever <code>main</code> advances, with recent commit summaries and fresh artifacts.</p>
-        </article>
-      </div>
-    </section>
-
     <section id="faq">
-      <h2>Questions</h2>
+      <div class="section-head">
+        <p class="section-kicker">FAQ</p>
+        <h2>Questions</h2>
+      </div>
       <div class="faq-list">
         <details>
           <summary>What does ShoutKit send over the internet?</summary>
@@ -667,6 +525,10 @@ radio-slate --tray   # Linux only</code></pre>
         <details>
           <summary>Why do I install mpv or ffplay separately?</summary>
           <p>They do the audio decoding. Installing them yourself means Homebrew, DNF or APT keeps them up to date, and ShoutKit stays small.</p>
+        </details>
+        <details>
+          <summary>How do updates work in 0.4.0?</summary>
+          <p>ShoutKit can install updates itself on macOS and Linux from <strong>Settings → About</strong>. Turn on <em>Include Pre-releases / Nightly</em> if you also want nightly builds. Installs that it cannot replace in place, such as the Fedora RPM, link directly to the release page. Version 0.3.0 did not include the updater yet, so grab 0.4.0 from the release page first.</p>
         </details>
         <details>
           <summary>Do the desktop app, command line player and tray share one library?</summary>
@@ -680,10 +542,23 @@ radio-slate --tray   # Linux only</code></pre>
     </section>
 
     <footer>
-      <span>© Kevin Coughlin · MIT License</span>
+      <div class="footer-brand">
+        <svg viewBox="0 0 128 128" width="22" height="22" aria-hidden="true">
+          <rect width="128" height="128" rx="30" fill="#14232b"/>
+          <g fill="none" stroke="#87efd1" stroke-width="10" stroke-linecap="round">
+            <path d="M34 34a43 43 0 0 0 0 60m60 0a43 43 0 0 0 0-60M47 47a24 24 0 0 0 0 34m34 0a24 24 0 0 0 0-34"/>
+          </g>
+          <circle cx="64" cy="64" r="9" fill="#ffa679"/>
+        </svg>
+        <div>
+          <div class="footer-copy">© Kevin Coughlin · MIT License</div>
+          <div class="footer-colophon">Built with Rust &amp; GPUI · Zero trackers · No cookies</div>
+        </div>
+      </div>
       <div class="footer-links">
         <a href="https://github.com/KevinTCoughlin/radio-slate">Repository</a>
         <a href="https://github.com/KevinTCoughlin/radio-slate/releases">Releases</a>
+        <a href="https://github.com/KevinTCoughlin/radio-slate/blob/main/CHANGELOG.md">Changelog</a>
         <a href="https://github.com/KevinTCoughlin/radio-slate/blob/main/CONTRIBUTING.md">Contributor Guide</a>
         <a href="https://github.com/KevinTCoughlin/radio-slate/issues">Report an Issue</a>
         <a href="https://github.com/sponsors/kevintcoughlin">Sponsor</a>
@@ -692,48 +567,98 @@ radio-slate --tray   # Linux only</code></pre>
     </footer>
   </main>
 
-  <p id="copy-status" class="sr-only" role="status"></p>
+  <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
 
   <script>
-    const tabs = [...document.querySelectorAll('[role="tab"]')];
-    const panels = document.querySelectorAll('[role="tabpanel"]');
-    const select = (tab, focus) => {
-      tabs.forEach((t) => {
-        t.setAttribute('aria-selected', String(t === tab));
-        t.tabIndex = t === tab ? 0 : -1;
-      });
-      panels.forEach((p) => p.classList.toggle('active', p.id === tab.getAttribute('aria-controls')));
-      if (focus) tab.focus();
-    };
-    tabs.forEach((tab, i) => {
-      tab.addEventListener('click', () => select(tab));
-      tab.addEventListener('keydown', (e) => {
-        const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-        if (to === undefined) return;
-        e.preventDefault();
-        select(tabs[(to + tabs.length) % tabs.length], true);
-      });
-    });
+    (function () {
+      const root = document.documentElement;
+      const themeBtns = [...document.querySelectorAll('[data-set-theme]')];
+      const shotBtns = [...document.querySelectorAll('[data-shot]')];
+      const shots = [...document.querySelectorAll('.shot')];
+      const stageCaption = document.getElementById('stage-caption');
+      let shotPinned = false;
 
-    // Open on the visitor's own system; macOS is already selected.
-    const agent = navigator.userAgent;
-    if (/Windows/.test(agent)) select(document.getElementById('tab-windows'));
-    else if (/Linux/.test(agent) && !/Android/.test(agent)) select(document.getElementById('tab-linux'));
+      const showShot = (name, manual) => {
+        if (manual) shotPinned = true;
+        shots.forEach((el) => {
+          const active = el.id === 'shot-' + name;
+          el.classList.toggle('active', active);
+          if (active && stageCaption) stageCaption.textContent = el.dataset.caption || '';
+        });
+        shotBtns.forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.shot === name));
+        });
+      };
 
-    const status = document.getElementById('copy-status');
-    document.querySelectorAll('.copy-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        let message = 'Copied';
-        try {
-          await navigator.clipboard.writeText(btn.dataset.copy);
-        } catch (_) {
-          message = 'Copy failed';
+      const applyTheme = (theme, persist) => {
+        root.setAttribute('data-theme', theme);
+        themeBtns.forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.setTheme === theme));
+        });
+        if (!shotPinned) showShot(theme, false);
+        if (persist) {
+          try { localStorage.setItem('shoutkit-theme', theme); } catch (_) {}
         }
-        btn.textContent = message;
-        status.textContent = message;
-        setTimeout(() => { btn.textContent = 'Copy'; status.textContent = ''; }, 1600);
+      };
+
+      applyTheme(root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light', false);
+
+      themeBtns.forEach((btn) => {
+        btn.addEventListener('click', () => applyTheme(btn.dataset.setTheme, true));
       });
-    });
+
+      shotBtns.forEach((btn) => {
+        btn.addEventListener('click', () => showShot(btn.dataset.shot, true));
+      });
+
+      const tabs = [...document.querySelectorAll('[role="tab"]')];
+      const panels = [...document.querySelectorAll('[role="tabpanel"]')];
+      const selectTab = (tab, focus) => {
+        if (!tab) return;
+        tabs.forEach((t) => {
+          const active = t === tab;
+          t.setAttribute('aria-selected', String(active));
+          t.tabIndex = active ? 0 : -1;
+        });
+        panels.forEach((p) => p.classList.toggle('active', p.id === tab.getAttribute('aria-controls')));
+        if (focus) tab.focus();
+      };
+
+      tabs.forEach((tab, i) => {
+        tab.addEventListener('click', () => selectTab(tab, false));
+        tab.addEventListener('keydown', (e) => {
+          const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+          if (to === undefined) return;
+          e.preventDefault();
+          selectTab(tabs[(to + tabs.length) % tabs.length], true);
+        });
+      });
+
+      // Open on the visitor's own system; macOS is already selected.
+      const agent = navigator.userAgent;
+      if (/Windows/.test(agent)) selectTab(document.getElementById('tab-windows'), false);
+      else if (/Linux/.test(agent) && !/Android/.test(agent)) selectTab(document.getElementById('tab-linux'), false);
+
+      // Jump to CLI tab when clicking the top nav CLI link.
+      document.querySelectorAll('a[href="#panel-cli"]').forEach((link) => {
+        link.addEventListener('click', () => selectTab(document.getElementById('tab-cli'), false));
+      });
+
+      const status = document.getElementById('copy-status');
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          let message = 'Copied';
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy);
+          } catch (_) {
+            message = 'Copy failed';
+          }
+          btn.textContent = message;
+          status.textContent = message;
+          setTimeout(() => { btn.textContent = 'Copy'; status.textContent = ''; }, 1600);
+        });
+      });
+    })();
   </script>
 </body>
 </html>
