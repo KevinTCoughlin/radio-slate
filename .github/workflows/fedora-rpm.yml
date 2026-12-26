@@ -31,6 +31,18 @@ jobs:
         with:
           persist-credentials: false
 
+      # Whole-program optimization takes minutes, so only builds that may be
+      # published use the full release profile.
+      - name: Use quicker build settings for pull requests
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          {
+            echo CARGO_PROFILE_RELEASE_LTO=false
+            echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            echo CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+          } >> "$GITHUB_ENV"
+
       - name: Build the RPM from source
         shell: bash
         run: |

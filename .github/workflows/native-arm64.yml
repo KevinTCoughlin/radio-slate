@@ -17,6 +17,8 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: "0"
+  # Quicker than the release profile, for the tests and for pull requests.
+  # Release and nightly builds switch to the full profile after the tests.
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
@@ -57,6 +59,17 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases" > "$SHOUTKIT_RELEASES_JSON"
           cargo "+1.100.1-$TARGET" test --locked --release --all-features --target "$TARGET" \
             --bin shoutkit -- --ignored --exact updater::tests::the_latest_release_installs
+      - name: Build the app with full optimization
+        if: inputs.release_version != ''
+        run: |
+          {
+            echo CARGO_PROFILE_RELEASE_LTO=true
+            echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+            echo CARGO_PROFILE_RELEASE_OPT_LEVEL=3
+          } >> "$GITHUB_ENV"
+          CARGO_PROFILE_RELEASE_LTO=true CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo "+1.100.1-$TARGET" build --locked --release \
+            --features desktop --bin shoutkit --target "$TARGET"
       - name: Smoke-test the native window and playback cleanup offline
         env:
           SHOUTKIT_NATIVE_SMOKE: "1"
@@ -146,6 +159,15 @@ jobs:
           cargo "+1.100.1-$env:TARGET" test -p shoutkit-core --locked --release --target $env:TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo "+1.100.1-$env:TARGET" test --locked --release --all-features --target $env:TARGET
+      - name: Build the app with full optimization
+        if: inputs.release_version != ''
+        run: |
+          $env:CARGO_PROFILE_RELEASE_LTO = "true"
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+          $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "3"
+          Get-ChildItem env:CARGO_PROFILE_RELEASE_* |
+            ForEach-Object { "$($_.Name)=$($_.Value)" } >> $env:GITHUB_ENV
+          cargo "+1.100.1-$env:TARGET" build --locked --release --features desktop --bin shoutkit --target $env:TARGET
       - name: Smoke-test the native window and playback cleanup offline
         env:
           SHOUTKIT_NATIVE_SMOKE: "1"

@@ -3,6 +3,12 @@
 Changes that people who use ShoutKit or Radio Slate will notice. Versions
 follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- Downloads are smaller, and so are the installed apps.
+
 ## 0.4.0 (2026-12-26)
 
 ### Added
