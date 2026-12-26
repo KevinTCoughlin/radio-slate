@@ -4,8 +4,7 @@ use crate::domain::Station;
 
 /// A serializable point-in-time snapshot of playback state.
 ///
-/// Used by the output adapter layer to emit structured data to any
-/// [`crate::infrastructure::OutputSink`] (stdout, file, or in-memory buffer).
+/// What `radio-slate --output` writes, as one line of JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
     /// Human-readable state label: "stopped", "playing", or "buffering".

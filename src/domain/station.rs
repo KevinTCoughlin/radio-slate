@@ -98,18 +98,13 @@ pub enum PlaybackError {
     NoStationsConfigured,
     #[error("station not found: {}", .0.as_ref())]
     StationNotFound(StationId),
+    /// Neither mpv nor ffplay could be started.
     #[error("{0}")]
     PlayerUnavailable(String),
     /// Reconnects ran out: nothing started, or the stream kept dropping.
     /// The message names the station, never its URL.
     #[error("{0}")]
     StreamFailed(String),
-}
-
-impl From<std::io::Error> for PlaybackError {
-    fn from(value: std::io::Error) -> Self {
-        Self::PlayerUnavailable(format!("{value}"))
-    }
 }
 
 pub trait StationRepository {

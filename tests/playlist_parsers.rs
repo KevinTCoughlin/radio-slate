@@ -16,12 +16,12 @@
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
-use radio_slate::infrastructure::playlist::entries::{
+use radio_slate::application::playlist::entries::{
     self, MAX_BYTES, MAX_ENTRY_LENGTH, MAX_PARSED_ENTRIES, PlaylistEntries, entry_url,
     format_of_content_type, format_of_url, is_html_content_type, is_media_content_type,
     is_playable_stream_url,
 };
-use radio_slate::infrastructure::playlist::parsers::{
+use radio_slate::application::playlist::parsers::{
     PlaylistFormat, decode_xml_text, is_hls, parse_asx, parse_m3u, parse_pls, parse_xspf,
     sniff_format,
 };

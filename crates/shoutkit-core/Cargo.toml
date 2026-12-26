@@ -1,17 +1,17 @@
 [package]
 name = "shoutkit-core"
 version = "0.3.0"
-edition = "2024"
-rust-version = "1.100.1"
+edition.workspace = true
+rust-version.workspace = true
 description = "Platform-neutral MIT core for ShoutKit (ICY metadata, artwork lookup, directory, audio levels, playback rules)"
 readme = "../../README.md"
-license = "MIT"
-repository = "https://github.com/KevinTCoughlin/radio-slate"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-url = "2.5"
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

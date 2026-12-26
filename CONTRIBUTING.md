@@ -18,6 +18,9 @@ The default library is shared with the tray and CLI. Avoid concurrent edits
 from different processes. Add a custom station before launch with
 `cargo run --locked -- --add-station URL --name NAME`.
 
+Read [Architecture](docs/architecture.md) before adding a module or moving code
+between layers.
+
 ## Verify changes
 
 Run `just verify` for formatting, shell lint, Clippy and the full feature suite.

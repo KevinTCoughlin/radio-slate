@@ -9,10 +9,8 @@ on:
       - crates/shoutkit-core/**
       - src/application/**
       - src/domain/**
-      - src/infrastructure/playlist/**
       - src/infrastructure/audio_player.rs
       - src/infrastructure/import_export.rs
-      - src/infrastructure/redact.rs
       - .github/workflows/fuzz.yml
   workflow_dispatch:
     inputs:

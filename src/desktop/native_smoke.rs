@@ -61,7 +61,7 @@ fn main() -> anyhow::Result<()> {
     let reached_playing = exercised.clone();
     let fonts_loaded = has_fonts.clone();
     let verified_updates = update_flow_ok.clone();
-    app::run_with_close_policy(
+    app::window::run_with_close_policy(
         path,
         vec![],
         vec![station],

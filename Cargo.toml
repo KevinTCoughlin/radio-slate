@@ -1,6 +1,22 @@
 [workspace]
 members = [".", "crates/shoutkit-core", "crates/shoutkit-core-ffi"]
 
+# The release workflows read each package's own `version`, so that one is not
+# shared here.
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+repository = "https://github.com/KevinTCoughlin/radio-slate"
+
+# Dependencies that more than one package uses.
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+shoutkit-core = { version = "0.3.0", path = "crates/shoutkit-core" }
+thiserror = "2.0"
+url = "2.5"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
@@ -27,12 +43,12 @@ needless_pass_by_value = "warn"
 name = "radio-slate"
 default-run = "radio-slate"
 version = "0.3.0"
-edition = "2024"
-rust-version = "1.100.1"
+edition.workspace = true
+rust-version.workspace = true
 description = "Internet radio with a CLI, Linux tray and ShoutKit desktop player"
 readme = "README.md"
-license = "MIT"
-repository = "https://github.com/kevintcoughlin/radio-slate"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/radio-slate"
 keywords = ["radio", "audio", "linux", "tray"]
 categories = ["command-line-utilities", "multimedia::audio"]
@@ -78,13 +94,13 @@ gpui-component = { version = "1.0", optional = true }
 gpui-kit-assets = { version = "1.0", optional = true }
 gpui_platform = { version = "0.3", optional = true }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
-shoutkit-core = { version = "0.3.0", path = "crates/shoutkit-core" }
-thiserror = "2.0"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+shoutkit-core.workspace = true
+thiserror.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
-url = "2.5"
+url.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 raw-window-handle = { version = "0.6", optional = true }

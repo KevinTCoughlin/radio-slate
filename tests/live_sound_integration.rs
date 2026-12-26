@@ -21,9 +21,8 @@ use std::{
 };
 
 use radio_slate::{
-    core::playback::EqualizerPreset,
-    domain::Station,
-    infrastructure::{AudioPlayback as _, HttpAudioPlayer},
+    application::AudioPlayback as _, core::playback::EqualizerPreset, domain::Station,
+    infrastructure::HttpAudioPlayer,
 };
 use serde_json::{Value, json};
 

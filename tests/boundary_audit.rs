@@ -6,6 +6,9 @@
 
 use std::{fs, path::Path};
 
+use radio_slate::application::playlist::parsers::{
+    is_hls, parse, parse_asx, parse_m3u, parse_pls, parse_xspf, sniff_format,
+};
 use radio_slate::core::{
     artwork::{
         AlbumArtCache, TrackKey, detect_image, extract_ico_png, is_web_page, parse_response,
@@ -16,14 +19,11 @@ use radio_slate::core::{
     metadata::{is_likely_song_title, parse_track},
     playback::{EqualizerPreset, SleepTimerMs, band_levels},
 };
+use radio_slate::domain::redact_url;
 use radio_slate::domain::station::sanitize_favicon_url;
 use radio_slate::domain::{Station, station_name_from_url};
 use radio_slate::infrastructure::audio_player::observe_playback_output;
 use radio_slate::infrastructure::import_export;
-use radio_slate::infrastructure::playlist::parsers::{
-    is_hls, parse, parse_asx, parse_m3u, parse_pls, parse_xspf, sniff_format,
-};
-use radio_slate::infrastructure::redact_url;
 
 fn corpus_files(dir: &Path) -> Vec<Vec<u8>> {
     let Ok(entries) = fs::read_dir(dir) else {

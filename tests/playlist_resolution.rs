@@ -19,15 +19,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use radio_slate::application::{PlaybackService, ReconnectPolicy};
-use radio_slate::domain::{PlaybackError, PlaybackState, Station};
-use radio_slate::infrastructure::playlist::entries::MAX_BYTES;
-use radio_slate::infrastructure::playlist::resolver::{MAX_ENTRIES, TIMEOUT};
-use radio_slate::infrastructure::playlist::{
-    CurlPlaylistSource, PlaylistFailure, PlaylistResolution, PlaylistResolver, PlaylistResponse,
-    PlaylistSource, StreamResolver,
+use radio_slate::application::playlist::entries::MAX_BYTES;
+use radio_slate::application::playlist::resolver::{MAX_ENTRIES, TIMEOUT};
+use radio_slate::application::playlist::{
+    PlaylistFailure, PlaylistResolution, PlaylistResolver, PlaylistResponse, PlaylistSource,
+    StreamResolver,
 };
-use radio_slate::infrastructure::{AudioPlayback, InMemoryStationRepository, PlayerExit};
+use radio_slate::application::{AudioPlayback, PlaybackService, PlayerExit, ReconnectPolicy};
+use radio_slate::domain::{PlaybackError, PlaybackState, Station};
+use radio_slate::infrastructure::{CurlPlaylistSource, InMemoryStationRepository};
 use url::Url;
 
 const TOP: &str = "https://radio.example/listen.pls";
@@ -812,9 +812,8 @@ fn harness(
     let station = Station::new("Test FM", url, "test").unwrap();
     let repository = InMemoryStationRepository::with_seed_stations(vec![station.clone()]);
     let plays = Arc::clone(&player.plays);
-    let mut service = PlaybackService::new(repository, player)
-        .with_resolver(resolver)
-        .with_reconnect_policy(reconnect);
+    let mut service =
+        PlaybackService::new(repository, player, resolver).with_reconnect_policy(reconnect);
     service.select_station(&station.id).unwrap();
     Harness { service, plays }
 }
@@ -1264,7 +1263,7 @@ fn the_default_deadline_is_ten_seconds() {
 mod properties {
     use super::*;
     use proptest::prelude::*;
-    use radio_slate::infrastructure::playlist::entries::is_playable_stream_url;
+    use radio_slate::application::playlist::entries::is_playable_stream_url;
 
     fn config() -> ProptestConfig {
         ProptestConfig {

@@ -1,7 +1,7 @@
 use radio_slate::{
-    application::PlaybackService,
+    application::{AudioPlayback, PlaybackService},
     domain::{PlaybackError, PlaybackState, Station},
-    infrastructure::{AudioPlayback, InMemoryStationRepository},
+    infrastructure::{InMemoryStationRepository, curl_resolver},
 };
 
 /// Keep the station attached to its stream even if the user changes tabs,
@@ -29,7 +29,7 @@ impl<P: AudioPlayback + Default> Player<P> {
         volume_percent: u8,
     ) -> Self {
         let store = InMemoryStationRepository::with_seed_stations(vec![station.clone()]);
-        let service = PlaybackService::new(store, P::default());
+        let service = PlaybackService::new(store, P::default(), curl_resolver());
         service.allow_live_sound();
         service.set_equalizer_preset(equalizer);
         service.set_volume_percent(volume_percent);

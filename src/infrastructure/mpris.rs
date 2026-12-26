@@ -18,8 +18,7 @@ use std::thread;
 
 use zbus::{ObjectPath, OwnedVariant, Variant, connection, interface};
 
-use super::redact::redact_url;
-use crate::domain::PlaybackState;
+use crate::domain::{PlaybackState, redact_url};
 
 const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.radio-slate";
 const MPRIS_OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";

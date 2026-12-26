@@ -19,7 +19,11 @@ exec sleep 60
 PLAYER
 cat > "$work/fakes/curl" <<'DIRECTORY'
 #!/usr/bin/env bash
-url=${@: -1}
+url=
+while (($#)); do
+  if [[ "$1" == --url ]]; then url=$2; fi
+  shift
+done
 case "$url" in
   */json/stations/search*)
     echo $$ > "$HOME/search-child"

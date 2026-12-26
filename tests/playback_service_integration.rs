@@ -13,10 +13,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use radio_slate::application::{PlaybackService, ReconnectPolicy};
+use radio_slate::application::playlist::{PlaylistResolution, StreamResolver};
+use radio_slate::application::{AudioPlayback, PlaybackService, PlayerExit, ReconnectPolicy};
 use radio_slate::domain::{PlaybackError, PlaybackState, Station};
-use radio_slate::infrastructure::playlist::{PlaylistResolution, StreamResolver};
-use radio_slate::infrastructure::{AudioPlayback, InMemoryStationRepository, PlayerExit};
+use radio_slate::infrastructure::{InMemoryStationRepository, curl_resolver};
 
 #[derive(Default)]
 struct RecordingPlayer {
@@ -81,7 +81,7 @@ fn playback_service_transitions_through_play_and_stop() {
     let station = Station::new("Echo", "https://example.test/stream", "news").unwrap();
     let repository = InMemoryStationRepository::with_seed_stations(vec![station.clone()]);
     let player = RecordingPlayer::default();
-    let mut service = PlaybackService::new(repository, player);
+    let mut service = PlaybackService::new(repository, player, curl_resolver());
 
     service.select_station(&station.id).unwrap();
     let playing = service.play_selected().unwrap();
@@ -107,8 +107,7 @@ fn switch_during_slow_playlist_resolution_does_not_overwrite_new_station() {
         saw_cancel: Arc::clone(&saw_cancel),
     });
 
-    let mut service =
-        PlaybackService::new(repository, RecordingPlayer::default()).with_resolver(resolver);
+    let mut service = PlaybackService::new(repository, RecordingPlayer::default(), resolver);
 
     service.select_station(&station_a.id).unwrap();
     let buffering = service.play_selected().unwrap();
@@ -179,8 +178,12 @@ fn play_then_drop_recovers_with_reconnect_without_losing_station() {
         stable_after: Duration::from_secs(10),
         start_timeout: Duration::from_secs(5),
     };
-    let mut service = PlaybackService::new(repository, SharedPlayer(Arc::clone(&player)))
-        .with_reconnect_policy(policy);
+    let mut service = PlaybackService::new(
+        repository,
+        SharedPlayer(Arc::clone(&player)),
+        curl_resolver(),
+    )
+    .with_reconnect_policy(policy);
     service.select_station(&station.id).unwrap();
     service.play_selected().unwrap();
 
