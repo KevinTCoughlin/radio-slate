@@ -51,13 +51,20 @@ impl AudioLevels {
 /// Smooth a frame against the previous published frame using spec ballistics:
 /// `next = prev + (raw - prev) * (raw > prev ? 0.7 : 0.18)`.
 pub fn smooth_levels(prev: &[f32], raw: &[f32]) -> Vec<f32> {
+    let sanitize = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     let len = prev.len().max(raw.len());
     (0..len)
         .map(|i| {
-            let p = prev.get(i).copied().unwrap_or(0.0);
-            let r = raw.get(i).copied().unwrap_or(0.0);
+            let p = prev.get(i).copied().map_or(0.0, sanitize);
+            let r = raw.get(i).copied().map_or(0.0, sanitize);
             let coeff = if r > p { 0.7 } else { 0.18 };
-            p + (r - p) * coeff
+            (p + (r - p) * coeff).clamp(0.0, 1.0)
         })
         .collect()
 }
@@ -90,9 +97,21 @@ impl AutoGain {
         let elapsed_secs = self
             .last_update_ms
             .map_or(0.0, |prev| now_ms.saturating_sub(prev) as f32 / 1000.0);
-        self.last_update_ms = Some(now_ms);
-        let loudest = levels.bands.iter().copied().fold(0.0_f32, f32::max);
-        self.reference = (self.reference - Self::DECAY_PER_SEC * elapsed_secs)
+        // A stale frame must not make the next frame count elapsed time twice.
+        self.last_update_ms = Some(self.last_update_ms.map_or(now_ms, |prev| prev.max(now_ms)));
+        let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let loudest = levels
+            .bands
+            .iter()
+            .copied()
+            .map(sanitize)
+            .fold(0.0_f32, f32::max);
+        let base_reference = if self.reference.is_finite() {
+            self.reference
+        } else {
+            Self::MIN_REFERENCE
+        };
+        self.reference = (base_reference - Self::DECAY_PER_SEC * elapsed_secs)
             .max(loudest)
             .max(Self::MIN_REFERENCE);
         let inv = 1.0 / self.reference;
@@ -100,7 +119,7 @@ impl AutoGain {
             bands: levels
                 .bands
                 .iter()
-                .map(|&v| (v * inv).clamp(0.0, 1.0))
+                .map(|&v| (sanitize(v) * inv).clamp(0.0, 1.0))
                 .collect(),
         }
     }
@@ -147,6 +166,10 @@ impl AudioSpectrumAnalyzer {
         if frame_size < 8
             || !frame_size.is_power_of_two()
             || band_count == 0
+            || !min_freq.is_finite()
+            || !max_freq.is_finite()
+            || !floor_db.is_finite()
+            || !tilt_per_octave.is_finite()
             || min_freq <= 0.0
             || max_freq <= min_freq
             || floor_db >= 0.0
@@ -157,12 +180,18 @@ impl AudioSpectrumAnalyzer {
             .map(|n| 0.5 - 0.5 * (TAU * n as f32 / frame_size as f32).cos())
             .collect();
         let ratio = max_freq / min_freq;
-        let band_tilts = (0..band_count)
+        if !ratio.is_finite() {
+            return None;
+        }
+        let band_tilts: Vec<f32> = (0..band_count)
             .map(|band| {
                 let center = min_freq * ratio.powf((band as f32 + 0.5) / band_count as f32);
                 tilt_per_octave * (center / TILT_PIVOT_HZ).log2()
             })
             .collect();
+        if !band_tilts.iter().all(|tilt| tilt.is_finite()) {
+            return None;
+        }
         Some(Self {
             frame_size,
             band_count,
@@ -406,5 +435,84 @@ mod tests {
                 .len(),
             DEFAULT_BAND_COUNT
         );
+    }
+
+    #[test]
+    fn analyzer_rejects_non_finite_config_parameters() {
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, f32::NAN, 16_000.0, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, f32::NAN, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, f32::INFINITY, -60.0, 3.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, f32::NAN, 3.0).is_none());
+        assert!(
+            AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, f32::NEG_INFINITY, 3.0).is_none()
+        );
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::NAN).is_none());
+        assert!(
+            AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::INFINITY).is_none()
+        );
+    }
+
+    #[test]
+    fn auto_gain_does_not_count_elapsed_time_twice_after_a_stale_frame() {
+        let mut ag = AutoGain::new();
+        let loud = AudioLevels { bands: vec![1.0] };
+        let quiet = AudioLevels { bands: vec![0.5] };
+        ag.apply(&loud, 1_000);
+        let current = ag.apply(&quiet, 2_000);
+        assert_eq!(ag.apply(&quiet, 1_500), current);
+        assert_eq!(ag.apply(&quiet, 2_000), current);
+
+        let later = ag.apply(&quiet, 3_000);
+        assert!((later.bands[0] - 0.5 / 0.7).abs() < 1e-5);
+    }
+
+    #[test]
+    fn auto_gain_sanitizes_non_finite_bands_without_poisoning_reference() {
+        let mut ag = AutoGain::new();
+        let bad = ag.apply(
+            &AudioLevels {
+                bands: vec![f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.15],
+            },
+            0,
+        );
+        assert!(
+            bad.bands
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        );
+        assert_eq!(bad.bands[0], 0.0);
+        assert_eq!(bad.bands[1], 0.0);
+        assert_eq!(bad.bands[2], 0.0);
+        assert!((bad.bands[3] - 0.5).abs() < 1e-5);
+        assert!(ag.reference.is_finite());
+
+        // Subsequent normal frames must still scale normally instead of collapsing to 0.
+        let next = ag.apply(&AudioLevels { bands: vec![0.15] }, 100);
+        assert!((next.bands[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn smooth_levels_sanitizes_non_finite_and_out_of_range_inputs() {
+        let smoothed = smooth_levels(
+            &[0.5, f32::NAN, f32::INFINITY, -1.0],
+            &[f32::NAN, 0.5, f32::NEG_INFINITY, f32::MAX],
+        );
+        assert_eq!(smoothed.len(), 4);
+        assert!(
+            smoothed
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+            "smoothed levels must stay finite in 0..=1: {smoothed:?}"
+        );
+        // A poisoned prev frame must recover on the next valid raw frame.
+        let recovered = smooth_levels(&[f32::NAN, f32::INFINITY], &[0.5, 0.5]);
+        assert!((recovered[0] - 0.35).abs() < 1e-5);
+        assert!((recovered[1] - 0.35).abs() < 1e-5);
+    }
+
+    #[test]
+    fn analyzer_rejects_overflowing_frequency_ratio_and_tilt() {
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 1e-30, 1e30, -60.0, 0.0).is_none());
+        assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::MAX).is_none());
     }
 }

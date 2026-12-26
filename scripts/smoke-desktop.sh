@@ -45,6 +45,7 @@ else
   binary="$HOME/.local/bin/shoutkit"
   data="$XDG_DATA_HOME"
   cmp "$binary" "$work/shoutkit/bin/shoutkit"
+  test -s "$data/doc/shoutkit/LICENSES-THIRD-PARTY.txt"
 fi
 desktop-file-validate "$data/applications/shoutkit.desktop"
 test -s "$data/icons/hicolor/scalable/apps/shoutkit.svg"

@@ -3,7 +3,6 @@
 use std::{cmp::Ordering, fmt, path::PathBuf};
 
 use serde::Deserialize;
-use url::Url;
 
 /// GitHub Releases API endpoint for radio-slate / ShoutKit.
 pub const RELEASES_API_URL: &str =
@@ -475,25 +474,19 @@ fn normalize_sha256_hex(raw: &str) -> Option<String> {
     }
 }
 
-fn validate_release_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let after_scheme = trimmed.strip_prefix("https://")?;
-    if after_scheme.is_empty() || after_scheme.starts_with(['/', '\\']) {
-        return None;
-    }
-    let parsed = Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "https"
-        || parsed.host_str().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return None;
-    }
-    Some(trimmed.to_owned())
+/// Validate an HTTPS release URL (no control characters, whitespace,
+/// backslashes, or embedded credentials; must have an explicit host).
+pub fn validate_release_url(raw: &str) -> Option<String> {
+    let sanitized = crate::core::directory::sanitize_http_url(raw)?;
+    sanitized.starts_with("https://").then_some(sanitized)
+}
+
+fn has_leading_zero(part: &str) -> bool {
+    part.len() > 1 && part.starts_with('0')
 }
 
 fn parse_ascii_u64(part: &str) -> Option<u64> {
-    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+    if part.is_empty() || has_leading_zero(part) || !part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     part.parse::<u64>().ok()
@@ -506,6 +499,7 @@ fn is_valid_prerelease(pre: &str) -> bool {
                 && ident
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !(has_leading_zero(ident) && ident.bytes().all(|b| b.is_ascii_digit()))
         })
 }
 
@@ -581,6 +575,17 @@ mod tests {
                 "expected None for {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn version_parser_rejects_leading_zeroes_in_numeric_identifiers() {
+        for invalid in ["01.2.3", "1.02.3", "1.2.03", "1.2.3-01", "1.2.3-rc.01"] {
+            assert!(
+                ReleaseVersion::parse(invalid).is_none(),
+                "accepted {invalid}"
+            );
+        }
+        assert!(ReleaseVersion::parse("0.0.0-0.01rc+001").is_some());
     }
 
     #[test]
@@ -845,5 +850,50 @@ mod tests {
             Some(digest.as_str())
         );
         assert!(parse_sha256_manifest(&manifest, "missing.tar.gz").is_none());
+    }
+
+    #[test]
+    fn evaluate_releases_rejects_control_chars_whitespace_and_backslashes_in_url() {
+        let bad_urls = [
+            "https://\n/no-host",
+            "https://example.test/release\n/injected",
+            "https://example.test/release\r\n--flag",
+            "https://example.test/release\t/tab",
+            "https://example.test/release\0evil",
+            "https://example.test/release with spaces",
+            r"https://example.test\@evil.test/v9.3.0",
+            "https://@example.test/v9.2.0",
+        ];
+
+        for bad_url in bad_urls {
+            let json = serde_json::json!([
+                {"tag_name": "v9.9.0", "html_url": bad_url}
+            ])
+            .to_string();
+            assert_eq!(
+                evaluate_releases_json(&json, "0.2.0", false).unwrap(),
+                UpdateCheckState::UpToDate {
+                    current: ReleaseVersion::parse("0.2.0").unwrap(),
+                },
+                "expected malformed release URL to be rejected: {bad_url:?}"
+            );
+        }
+
+        let mixed = serde_json::json!([
+            {"tag_name": "v9.9.0", "html_url": "https://\n/no-host"},
+            {"tag_name": "v9.8.0", "html_url": "https://example.test/release\0evil"},
+            {"tag_name": "v0.3.0", "html_url": "https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.3.0"}
+        ])
+        .to_string();
+        match evaluate_releases_json(&mixed, "0.2.0", false).unwrap() {
+            UpdateCheckState::UpdateAvailable { latest, .. } => {
+                assert_eq!(latest.tag_name, "v0.3.0");
+                assert_eq!(
+                    latest.html_url,
+                    "https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.3.0"
+                );
+            }
+            other => panic!("expected UpdateAvailable for v0.3.0, got {other:?}"),
+        }
     }
 }

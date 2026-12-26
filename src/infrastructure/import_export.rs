@@ -68,12 +68,16 @@ fn read_pls(content: &str) -> ImportReport {
         };
         let key = key.trim().to_ascii_lowercase();
         let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
         if let Some(idx) = pls_index(&key, "file") {
-            files.insert(idx, value.to_string());
-        } else if let Some(idx) = pls_index(&key, "title") {
+            if value.is_empty() {
+                // Report a missing URL unless another line provides one.
+                files.entry(idx).or_default();
+            } else {
+                files.insert(idx, value.to_string());
+            }
+        } else if let Some(idx) = pls_index(&key, "title")
+            && !value.is_empty()
+        {
             titles.insert(idx, value.to_string());
         }
     }
@@ -498,6 +502,19 @@ Version=2
                 r#"File2 "Bad": station url must use http or https"#,
                 "File3: station url host must not contain whitespace",
             ]
+        );
+    }
+
+    #[test]
+    fn read_pls_reports_blank_file_entries_without_erasing_valid_urls() {
+        let pls = "[playlist]\nFile1=http://a.test/live\nFile1=\nTitle1=Good\nFile2=  \nTitle2=Missing Stream\nFile3=\nFile3=https://b.test/live\nTitle3=Also Good\n";
+        let report = read_pls(pls);
+        let names: Vec<_> = report.stations.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Good", "Also Good"]);
+        let skipped: Vec<_> = report.skipped.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            skipped,
+            [r#"File2 "Missing Stream": station id, name, url, and genre must all be set"#]
         );
     }
 

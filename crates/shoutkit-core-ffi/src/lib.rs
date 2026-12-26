@@ -371,4 +371,32 @@ mod tests {
             CacheLookupResult::NotCached
         ));
     }
+
+    #[test]
+    fn ffi_equalizer_and_auto_gain_handle_adversarial_floats() {
+        let inverted = equalizer_band_levels(EqualizerPreset::BassBoost, 5, 12.0, -12.0);
+        assert_eq!(inverted.len(), 5);
+        assert!(
+            inverted
+                .iter()
+                .all(|g| g.is_finite() && (-12.0..=12.0).contains(g))
+        );
+
+        let nan_bounds = equalizer_band_levels(EqualizerPreset::Vocal, 5, f32::NAN, 12.0);
+        assert_eq!(nan_bounds, vec![0.0; 5]);
+
+        let analyzer = SpectrumAnalyzerHandle::new();
+        let bad = analyzer.apply_auto_gain(vec![f32::INFINITY, f32::NAN, 0.15], 0);
+        assert!(bad.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        let next = analyzer.apply_auto_gain(vec![0.15], 100);
+        assert!((next[0] - 0.5).abs() < 1e-5);
+
+        let smoothed = smooth_audio_levels(vec![f32::NAN, 0.5], vec![0.5, f32::INFINITY]);
+        assert!(
+            smoothed
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+            "FFI smooth_audio_levels must stay finite in 0..=1: {smoothed:?}"
+        );
+    }
 }

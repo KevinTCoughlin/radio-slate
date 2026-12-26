@@ -26,8 +26,8 @@ verify_and_stage() (
 verify_and_stage linux SHA256SUMS \
     radio-slate-linux-x86_64.tar.gz shoutkit-linux-x86_64.tar.gz "shoutkit-core-$cargo_version.crate"
 
-for platform in macos windows; do
-    archive="shoutkit-v$release_version-$platform-arm64.zip"
+for platform in macos-arm64 windows-arm64 windows-x64; do
+    archive="shoutkit-v$release_version-$platform.zip"
     verify_and_stage "$platform" "$archive.sha256" "$archive"
 done
 
@@ -48,6 +48,7 @@ verify_and_stage fedora "$rpm.sha256" "$rpm"
         "shoutkit-core-$cargo_version.crate" \
         "shoutkit-v$release_version-macos-arm64.zip" \
         "shoutkit-v$release_version-windows-arm64.zip" \
+        "shoutkit-v$release_version-windows-x64.zip" \
         "$rpm" > SHA256SUMS
     sha256sum --check SHA256SUMS
 )

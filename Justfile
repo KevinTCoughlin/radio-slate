@@ -16,6 +16,12 @@ test:
 package:
     cargo package -p shoutkit-core --locked
 
+# Rewrite the notices shipped with every download, after changing dependencies.
+# Needs cargo-about: cargo install cargo-about --version 0.9.3 --locked --features cli
+licenses:
+    cargo about generate --offline --locked --fail --all-features \
+        --output-file assets/LICENSES-THIRD-PARTY.txt packaging/licenses.hbs
+
 bootstrap:
     bash scripts/bootstrap.sh
 

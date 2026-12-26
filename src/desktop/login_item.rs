@@ -48,11 +48,11 @@ pub(crate) fn is_running_from_app_bundle() -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn approval_hint(enabled: bool) -> &'static str {
     if !is_running_from_app_bundle() {
-        "SMAppService requires running from an installed ShoutKit.app bundle."
+        "Available when ShoutKit runs as an installed app."
     } else if enabled {
-        "If ShoutKit does not open at login, allow it in System Settings → General → Login Items."
+        "If ShoutKit does not open at login, allow it in System Settings > General > Login Items."
     } else {
-        "Uses macOS SMAppService. You may need to approve ShoutKit in System Settings → General → Login Items."
+        "Open ShoutKit when you sign in. macOS may ask you to allow it in System Settings."
     }
 }
 

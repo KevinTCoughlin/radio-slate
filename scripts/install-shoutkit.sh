@@ -11,6 +11,8 @@ command -v curl >/dev/null || { echo "Install curl for station search and playli
 
 case "$#:${1:-}" in
   0:)
+    # rustup's PATH change only reaches new terminals.
+    command -v cargo >/dev/null || PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     target=${CARGO_TARGET_DIR:-target}
     # Avoid a memory-intensive whole-program LTO pass over the GPU stack.
     CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
@@ -32,7 +34,8 @@ stage=$(mktemp "$bin.XXXXXX")
 trap 'rm -f "$stage"' EXIT
 install -m755 "$source_bin" "$stage"
 mv -fT "$stage" "$bin"
-install -Dm644 -t "$data/doc/shoutkit" LICENSE assets/LICENSE-{LUCIDE,APACHE}
+install -Dm644 -t "$data/doc/shoutkit" LICENSE assets/LICENSE-{LUCIDE,APACHE} \
+  assets/LICENSES-THIRD-PARTY.txt
 install -Dm644 assets/shoutkit.svg "$data/icons/hicolor/scalable/apps/shoutkit.svg"
 mkdir -p "$data/applications"
 cat > "$launcher" <<DESKTOP

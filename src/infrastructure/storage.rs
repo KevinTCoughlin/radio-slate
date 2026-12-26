@@ -77,6 +77,42 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Rename `path` to `<path>.bak`, or to a timestamped `.bak` when that name is
+/// taken, and return the new name.
+pub(crate) fn move_aside(path: &Path) -> anyhow::Result<PathBuf> {
+    let backup = unique_backup_path(path);
+    fs::rename(path, &backup)?;
+    Ok(backup)
+}
+
+fn unique_backup_path(path: &Path) -> PathBuf {
+    let primary = append_suffix(path, ".bak");
+    if !primary.exists() {
+        return primary;
+    }
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis());
+    for n in 0..10_000 {
+        let suffix = if n == 0 {
+            format!(".{millis}.bak")
+        } else {
+            format!(".{millis}.{n}.bak")
+        };
+        let candidate = append_suffix(path, &suffix);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    append_suffix(path, &format!(".{millis}.bak"))
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut backed = path.as_os_str().to_owned();
+    backed.push(suffix);
+    PathBuf::from(backed)
+}
+
 pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = path

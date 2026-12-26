@@ -136,6 +136,21 @@ fn reads_the_format_from_the_body_not_the_name() {
     assert_eq!(sniff_format("http://x"), PlaylistFormat::M3u);
 }
 
+#[test]
+fn ignores_commented_out_tags_when_detecting_xml_playlists() {
+    let xspf = "<?xml version='1.0'?>\n<!-- Example: <asx> -->\n\
+                <playlist><trackList><track><location>https://radio.example/live</location>\
+                </track></trackList></playlist>";
+    let expected = ["https://radio.example/live"];
+    assert_eq!(sniff_format(xspf), PlaylistFormat::Xspf);
+    assert_eq!(playlist_entries(xspf, BASE).urls, expected);
+
+    let fragment = "<!-- <ref href='https://old.example/live'/> -->\n\
+                    <location>https://radio.example/live</location>";
+    assert_eq!(sniff_format(fragment), PlaylistFormat::Xspf);
+    assert_eq!(playlist_entries(fragment, BASE).urls, expected);
+}
+
 // ── PLS ───────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -239,6 +254,153 @@ fn decodes_only_predefined_and_numeric_entities() {
         "a&béA<&nbsp;&#0;&#xD800;"
     );
     assert_eq!(decode_xml_text("&#x1F4FB;&#99999999;"), "📻&#99999999;");
+}
+
+#[test]
+fn skips_self_closing_xspf_locations_before_a_playable_track() {
+    for empty in [
+        "<location/>",
+        "<location />",
+        "<location xml:base=\"feeds/\"/>",
+    ] {
+        let playlist = format!(
+            "<playlist><trackList><track>{empty}</track>\
+             <track><location>https://radio.example/live</location></track></trackList></playlist>"
+        );
+        assert_eq!(
+            parse_xspf(&playlist),
+            ["https://radio.example/live"],
+            "{empty}"
+        );
+    }
+}
+
+#[test]
+fn self_closing_tracklist_does_not_leak_playlist_location() {
+    for empty_tracklist in ["<trackList/>", "<trackList />", "<trackList></trackList>"] {
+        let playlist = format!(
+            "<playlist><location>https://radio.example/playlist.xspf</location>\
+             {empty_tracklist}</playlist>"
+        );
+        assert!(
+            parse_xspf(&playlist).is_empty(),
+            "{empty_tracklist} should not fall back to the playlist-level <location>"
+        );
+        assert!(
+            playlist_entries(&playlist, "https://radio.example/other.xspf")
+                .urls
+                .is_empty(),
+            "{empty_tracklist} should yield no playable entries"
+        );
+    }
+}
+
+#[test]
+fn ignores_playlist_location_after_tracklist_end_or_self_closing_tracklist() {
+    let trailing_after_closed = "<playlist><trackList>\
+        <track><location>https://radio.example/live.mp3</location></track>\
+        </trackList><location>https://radio.example/playlist.xspf</location></playlist>";
+    assert_eq!(
+        parse_xspf(trailing_after_closed),
+        ["https://radio.example/live.mp3"]
+    );
+    assert_eq!(
+        playlist_entries(trailing_after_closed, "https://radio.example/other.xspf").urls,
+        ["https://radio.example/live.mp3"]
+    );
+
+    let trailing_after_spaced_close = "<playlist><trackList>\
+        <track><location>https://radio.example/live.mp3</location></track>\
+        </TRACKLIST \n><location>https://radio.example/playlist.xspf</location></playlist>";
+    assert_eq!(
+        parse_xspf(trailing_after_spaced_close),
+        ["https://radio.example/live.mp3"]
+    );
+
+    for empty_tracklist in [
+        "<trackList/>",
+        "<trackList />",
+        "<trackList xml:base=\"feeds/\"/>",
+        "<trackList></trackList>",
+    ] {
+        let playlist = format!(
+            "<playlist>{empty_tracklist}\
+             <location>https://radio.example/playlist.xspf</location></playlist>"
+        );
+        assert!(
+            parse_xspf(&playlist).is_empty(),
+            "{empty_tracklist} should not scan past the empty trackList into playlist <location>"
+        );
+        assert!(
+            playlist_entries(&playlist, "https://radio.example/other.xspf")
+                .urls
+                .is_empty(),
+            "{empty_tracklist} should yield no playable entries"
+        );
+    }
+
+    // An unclosed <location> inside <trackList> must not swallow </trackList>
+    // and match a trailing playlist-level </location>.
+    assert!(
+        parse_xspf(
+            "<playlist><trackList><track><location>https://radio.example/a</track>\
+         </trackList><location>https://radio.example/playlist.xspf</location></playlist>"
+        )
+        .is_empty()
+    );
+
+    // An unclosed <trackList ... open tag has no track list body.
+    assert!(
+        parse_xspf(
+            "<playlist><location>https://radio.example/playlist.xspf</location><trackList attr=\"x\""
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn playlist_without_tracklist_does_not_leak_playlist_location() {
+    for playlist in [
+        "<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">\
+         <title>Empty Station</title>\
+         <location>https://radio.example/playlist.xspf</location>\
+         </playlist>",
+        "<playlist>\
+         <location>https://radio.example/playlist.xspf</location>\
+         <!-- <trackList><track><location>https://radio.example/live.mp3</location></track></trackList> -->\
+         </playlist>",
+        "<PLAYLIST>\
+         <location>https://radio.example/other.xspf</location>\
+         </PLAYLIST>",
+    ] {
+        assert!(
+            parse_xspf(playlist).is_empty(),
+            "playlist without <trackList> must not return playlist-level <location>: {playlist}"
+        );
+        assert!(
+            playlist_entries(playlist, "https://radio.example/source.xspf")
+                .urls
+                .is_empty(),
+            "playlist without <trackList> must yield no playable entries: {playlist}"
+        );
+    }
+}
+
+#[test]
+fn trims_xspf_cdata_and_entity_whitespace_and_skips_blank_locations() {
+    let playlist = "<playlist><trackList>\
+        <track><location><![CDATA[   ]]></location></track>\
+        <track><location>&#x20;&#9;</location></track>\
+        <track><location><![CDATA[  https://radio.example/live?a=1&b=2  ]]></location></track>\
+        <track><location>&#x20;https://radio.example/backup?a=1&amp;b=2&#x20;</location></track>\
+        </trackList></playlist>";
+    assert_eq!(
+        parse_xspf(playlist),
+        [
+            "https://radio.example/live?a=1&b=2",
+            "https://radio.example/backup?a=1&b=2",
+        ]
+    );
 }
 
 #[test]
@@ -550,6 +712,7 @@ fn parse_a_mebibyte_of_adversarial_repeats_in_linear_time() {
             "<trackList><location>{}",
             "</location ".repeat(1024 * 1024 / 11)
         ),
+        format!("<trackList>{}", "</trackList ".repeat(1024 * 1024 / 12)),
     ] {
         let elapsed = slowest_parse(&text);
         assert!(
@@ -679,10 +842,8 @@ proptest! {
         for parse in [parse_pls, parse_m3u, parse_xspf, parse_asx] {
             for entry in parse(&text) {
                 prop_assert!(!entry.is_empty());
+                prop_assert_eq!(entry.trim(), entry.as_str());
             }
-        }
-        for entry in parse_pls(&text).into_iter().chain(parse_m3u(&text)) {
-            prop_assert_eq!(entry.trim(), entry.as_str());
         }
         let _ = sniff_format(&text);
         let _ = is_hls(&text);
