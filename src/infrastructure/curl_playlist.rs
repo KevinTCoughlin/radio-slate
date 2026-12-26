@@ -88,8 +88,11 @@ impl CurlPlaylistSource {
             None => request.command()?,
         };
         // No `--fail`: the response is judged by its headers.
+        // `--http0.9` allows legacy SHOUTcast v1 `ICY 200 OK` responses;
+        // `parse_head` still rejects non-HTTP/non-ICY responses.
         command
             .args([
+                "--http0.9",
                 "--suppress-connect-headers",
                 "--dump-header",
                 "-",
@@ -323,7 +326,7 @@ impl Output {
     /// headers and went on to the next URL.
     fn next_is_head(&mut self) -> bool {
         while self.buffer.len() < 5 && self.fill() {}
-        self.buffer.starts_with(b"HTTP/")
+        self.buffer.starts_with(b"HTTP/") || self.buffer.starts_with(b"ICY ")
     }
 
     /// The body, at most `max_bytes` of it.
