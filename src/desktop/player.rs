@@ -30,6 +30,7 @@ impl<P: AudioPlayback + Default> Player<P> {
     ) -> Self {
         let store = InMemoryStationRepository::with_seed_stations(vec![station.clone()]);
         let service = PlaybackService::new(store, P::default());
+        service.allow_live_sound();
         service.set_equalizer_preset(equalizer);
         service.set_volume_percent(volume_percent);
         Self {
@@ -46,9 +47,14 @@ impl<P: AudioPlayback + Default> Player<P> {
     }
 
     pub fn set_volume_percent(&mut self, volume_percent: u8) {
-        let clamped = volume_percent.min(100);
-        self.volume_percent = clamped;
-        self.service.set_volume_percent(clamped);
+        self.volume_percent = volume_percent.min(100);
+        self.service.set_volume_percent(self.volume_percent);
+    }
+
+    /// Whether the station is on but its player did not take the latest
+    /// equalizer or volume. mpv takes them while it plays; ffplay cannot.
+    pub fn needs_restart_for_sound(&self) -> bool {
+        self.active() && !self.service.sound_is_current()
     }
 
     pub fn state(&self) -> PlaybackState {
@@ -116,6 +122,56 @@ mod tests {
         fn playback_started(&self) -> Option<bool> {
             Some(false)
         }
+    }
+
+    /// Takes sound changes while it runs if `LIVE`, like mpv and unlike ffplay.
+    #[derive(Default)]
+    struct Running<const LIVE: bool> {
+        volume: std::cell::Cell<u8>,
+        started_with: std::cell::Cell<Option<u8>>,
+    }
+    impl<const LIVE: bool> AudioPlayback for Running<LIVE> {
+        fn play_station(&self, _: &Station) -> Result<(), PlaybackError> {
+            self.started_with.set(Some(self.volume.get()));
+            Ok(())
+        }
+        fn stop_playback(&self) -> Result<(), PlaybackError> {
+            self.started_with.set(None);
+            Ok(())
+        }
+        fn set_volume_percent(&self, volume: u8) {
+            self.volume.set(volume);
+        }
+        fn sound_is_current(&self) -> bool {
+            LIVE || self
+                .started_with
+                .get()
+                .is_none_or(|volume| volume == self.volume.get())
+        }
+    }
+
+    #[test]
+    fn only_a_player_that_missed_a_sound_change_needs_a_restart() -> anyhow::Result<()> {
+        let station = super::super::directory::featured()?.remove(0);
+
+        let mut live = Player::<Running<true>>::new(station.clone());
+        live.play(station.clone())?;
+        live.set_volume_percent(10);
+        assert!(!live.needs_restart_for_sound());
+
+        let mut fixed = Player::<Running<false>>::new(station.clone());
+        fixed.set_volume_percent(20);
+        assert!(!fixed.needs_restart_for_sound(), "nothing is playing");
+        fixed.play(station.clone())?;
+        assert!(!fixed.needs_restart_for_sound());
+        fixed.set_volume_percent(10);
+        assert!(fixed.needs_restart_for_sound());
+        fixed.set_volume_percent(20);
+        assert!(!fixed.needs_restart_for_sound(), "back where it was");
+        fixed.set_volume_percent(10);
+        fixed.play(station)?;
+        assert!(!fixed.needs_restart_for_sound(), "the restart applied it");
+        Ok(())
     }
 
     #[test]

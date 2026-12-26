@@ -53,7 +53,37 @@ jobs:
           SHOUTKIT_NATIVE_SMOKE: "1"
         run: cargo "+1.100.1-$TARGET" test --locked --release --features desktop --target "$TARGET" --test native-desktop-smoke
       - name: Verify architecture and package the release executable
+        env:
+          # Only for release and nightly builds, and empty until the secrets
+          # exist. CONTRIBUTING.md says how to make them.
+          CERTIFICATE_P12: ${{ inputs.release_version != '' && secrets.MACOS_CERTIFICATE_P12 || '' }}
+          CERTIFICATE_PASSWORD: ${{ inputs.release_version != '' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          NOTARY_KEY: ${{ inputs.release_version != '' && secrets.MACOS_NOTARY_KEY || '' }}
+          SHOUTKIT_NOTARY_KEY_ID: ${{ inputs.release_version != '' && secrets.MACOS_NOTARY_KEY_ID || '' }}
+          SHOUTKIT_NOTARY_ISSUER: ${{ inputs.release_version != '' && secrets.MACOS_NOTARY_ISSUER || '' }}
         run: |
+          if [[ -n $CERTIFICATE_P12 ]]; then
+            : "${CERTIFICATE_PASSWORD:?}" "${NOTARY_KEY:?}"
+            private=$(mktemp -d)
+            trap 'rm -rf "$private"' EXIT
+            keychain="$private/signing.keychain-db"
+            keychain_password=$(openssl rand -hex 24)
+            base64 --decode <<< "$CERTIFICATE_P12" > "$private/certificate.p12"
+            security create-keychain -p "$keychain_password" "$keychain"
+            security set-keychain-settings -t 3600 "$keychain"
+            security unlock-keychain -p "$keychain_password" "$keychain"
+            security import "$private/certificate.p12" -k "$keychain" -f pkcs12 \
+              -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: \
+              -s -k "$keychain_password" "$keychain" > /dev/null
+            security list-keychains -d user -s "$keychain" login.keychain-db
+            SHOUTKIT_CODESIGN_IDENTITY=$(security find-identity -v -p codesigning "$keychain" |
+              awk '/Developer ID Application:/ { print $2; exit }')
+            : "${SHOUTKIT_CODESIGN_IDENTITY:?no Developer ID Application certificate in MACOS_CERTIFICATE_P12}"
+            SHOUTKIT_NOTARY_KEY="$private/notary.p8"
+            printf '%s\n' "$NOTARY_KEY" > "$SHOUTKIT_NOTARY_KEY"
+            export SHOUTKIT_CODESIGN_IDENTITY SHOUTKIT_NOTARY_KEY
+          fi
           pkgid=$(cargo "+1.100.1-$TARGET" pkgid --locked -p radio-slate)
           # Cargo prints either path#version or path#name@version.
           cargo_version=${pkgid##*#}
@@ -67,14 +97,21 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Windows ARM64
-    runs-on: windows-11-arm
+    name: Windows ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: ARM64, arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { label: x64, arch: x64, runner: windows-2025, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     defaults:
       run:
         shell: pwsh
     env:
-      TARGET: aarch64-pc-windows-msvc
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
       RELEASE_VERSION: ${{ inputs.release_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,19 +119,19 @@ jobs:
           persist-credentials: false
       - name: Verify native host and install Rust
         run: |
-          if ($env:RUNNER_ARCH -ne 'ARM64' -or
-              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
-            throw 'Expected a Windows ARM64 runner'
+          if ($env:RUNNER_ARCH -ne $env:ARCH -or
+              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne $env:ARCH) {
+            throw "Expected a Windows $env:ARCH runner"
           }
           rustup toolchain install "1.100.1-$env:TARGET" --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((rustc "+1.100.1-$env:TARGET" -vV) -notcontains "host: $env:TARGET") {
-            throw 'Expected native ARM64 Rust'
+            throw "Expected native $env:ARCH Rust"
           }
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: windows-arm64-release
+          key: windows-${{ matrix.arch }}-release
       - name: Compile release binaries and run tests natively
         run: |
           cargo "+1.100.1-$env:TARGET" test -p shoutkit-core --locked --release --target $env:TARGET
@@ -112,9 +149,9 @@ jobs:
           $cargoVersion = ($pkgid -split '[#@]')[-1]
           $version = if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION } else { $cargoVersion }
           ./packaging/native/windows.ps1 -Binary "target/$env:TARGET/release/shoutkit.exe" `
-            -Version $version -Destination dist
+            -Version $version -Architecture $env:ARCH -Destination dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: shoutkit-windows-arm64
+          name: shoutkit-windows-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error

@@ -18,6 +18,7 @@ use crate::ui::metadata::{
     StationMetadata, format_metadata, parse_bitrate_from_url, parse_stream_title,
 };
 use crate::ui::quit_signals::{exit_status, quit_gtk_on_signals};
+use crate::ui::settings;
 use crate::ui::shortcuts::{ShortcutAction, shortcut_action_for_key};
 
 pub fn tray_toggle_label(state: &PlaybackState) -> &'static str {
@@ -189,7 +190,10 @@ pub fn run_tray() -> anyhow::Result<()> {
         eprintln!("radio-slate: warning: {warning}");
     }
     let mut service = PlaybackService::new(repository, HttpAudioPlayer::new());
-    let _ = service.select_default_station();
+    let config = settings::load();
+    if let Some(warning) = settings::apply(&config, &mut service) {
+        eprintln!("radio-slate: warning: {warning}");
+    }
     let initial_label = current_station(&service).map_or_else(
         || "Play".to_string(),
         |station| format!("Play {}", station.name),
@@ -204,7 +208,7 @@ pub fn run_tray() -> anyhow::Result<()> {
     let mpris_handle = spawn_mpris_service(mpris_cmd_tx);
     let mpris_handle_arc = mpris_handle.map(Arc::new);
 
-    let mut indicator = AppIndicator::new("radio-slate", "audio-x-generic");
+    let mut indicator = AppIndicator::new("radio-slate", &config.tray_icon);
     indicator.set_status(AppIndicatorStatus::Active);
 
     let mut menu = gtk::Menu::new();
@@ -325,6 +329,21 @@ pub fn run_tray() -> anyhow::Result<()> {
         }
         glib::ControlFlow::Continue
     });
+
+    // The tray has no volume control, so silence would look like a fault.
+    if config.volume_percent == 0 {
+        eprintln!("radio-slate: warning: playing silently, because the saved volume is 0");
+        send_notification(
+            "radio-slate",
+            "The saved volume is 0, so stations play silently. Turn it up in ShoutKit.",
+        );
+    }
+
+    if config.tray_autoplay {
+        let mut state = recover_lock(&state);
+        toggle_playback(&mut state, &toggle, &metadata);
+        sync_mpris(&state.service, mpris_handle_arc.as_deref());
+    }
 
     // SIGTERM, SIGINT and SIGHUP quit the loop like the Quit item, so the
     // player is stopped below rather than left playing.

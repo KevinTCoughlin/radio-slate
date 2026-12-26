@@ -106,19 +106,16 @@ pub fn parse_response(bytes: &[u8]) -> Result<Option<AlbumArt>, serde_json::Erro
     let Some(thumbnail) = first
         .artwork_url100
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .and_then(crate::directory::sanitize_http_url)
     else {
         return Ok(None);
     };
     let track_view_url = first
         .track_view_url
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .and_then(crate::directory::sanitize_http_url);
     Ok(Some(AlbumArt {
-        artwork_url: upscale(thumbnail),
+        artwork_url: upscale(&thumbnail),
         track_view_url,
     }))
 }
@@ -240,6 +237,51 @@ mod tests {
     fn empty_results_are_ok_none_while_bad_json_errors() {
         assert_eq!(parse_response(br#"{"results":[]}"#).unwrap(), None);
         assert!(parse_response(b"<html>502</html>").is_err());
+    }
+
+    #[test]
+    fn rejects_unsafe_artwork_and_track_view_urls() {
+        for bad_artwork in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://example.test/100x100bb.jpg",
+            "https://user:pass@example.test/100x100bb.jpg",
+            "https://@example.test/100x100bb.jpg",
+            "https:///no-host/100x100bb.jpg",
+            "https:example.test/100x100bb.jpg",
+            r"https://example.test\@evil.test/100x100bb.jpg",
+            "https://example.test/100x100bb with spaces.jpg",
+            "--output=/tmp/pwned",
+            "https://example.test/100x100bb.jpg\nEvil: 1",
+        ] {
+            let body = serde_json::json!({
+                "resultCount": 1,
+                "results": [{
+                    "artworkUrl100": bad_artwork,
+                    "trackViewUrl": "https://music.apple.com/us/album/id123"
+                }]
+            })
+            .to_string();
+            assert_eq!(
+                parse_response(body.as_bytes()).unwrap(),
+                None,
+                "unsafe artworkUrl100 must be rejected: {bad_artwork:?}"
+            );
+        }
+
+        let bad_track_view = br#"{
+            "resultCount": 1,
+            "results": [{
+                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg",
+                "trackViewUrl": "javascript:alert(1)"
+            }]
+        }"#;
+        let art = parse_response(bad_track_view).unwrap().unwrap();
+        assert_eq!(
+            art.artwork_url,
+            "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg"
+        );
+        assert_eq!(art.track_view_url, None);
     }
 
     #[test]

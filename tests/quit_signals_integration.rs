@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const FAKE_MPV: &str = r#"#!/bin/sh
+echo "$@" > "$FAKE_MPV_PID.args"
 echo $$ > "$FAKE_MPV_PID"
 echo radio-slate:playback-started
 exec sleep 300
@@ -27,6 +28,14 @@ exec sleep 300
 
 fn running(pid: u32) -> bool {
     // Gone, or a zombie waiting for its new parent to reap it.
+    if !cfg!(target_os = "linux") {
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+        return !state.is_empty() && !state.starts_with('Z');
+    }
     fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|stat| {
@@ -57,6 +66,10 @@ fn library(config_home: &Path) {
 }
 
 fn play(root: &TempDir) -> (Child, u32) {
+    play_with(root, Command::new(env!("CARGO_BIN_EXE_radio-slate")))
+}
+
+fn play_with(root: &TempDir, mut command: Command) -> (Child, u32) {
     let bin = root.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     let mpv = bin.join("mpv");
@@ -67,7 +80,7 @@ fn play(root: &TempDir) -> (Child, u32) {
     let pid_file = root.path().join("mpv.pid");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
 
-    let child = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+    let child = command
         .arg("--play")
         .env("PATH", path)
         .env("XDG_CONFIG_HOME", &config_home)
@@ -118,5 +131,81 @@ fn a_quit_signal_stops_mpv_before_radio_slate_exits() {
         }
         assert!(!left, "SIG{signal} left mpv {mpv_pid} running");
         assert_eq!(status.unwrap().code(), Some(code), "SIG{signal}");
+    }
+}
+
+#[test]
+fn play_uses_the_saved_volume_and_equalizer() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("config/radio-slate");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.json"),
+        r#"{"volume_percent":35,"equalizer_preset":"bass_boost"}"#,
+    )
+    .unwrap();
+
+    let (mut child, _) = play(&root);
+    kill(child.id(), "TERM");
+    child.wait().unwrap();
+
+    let args = fs::read_to_string(root.path().join("mpv.pid.args")).unwrap();
+    assert!(args.contains("--volume=35"), "{args}");
+    assert!(args.contains("--af="), "{args}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nohup_keeps_playing_after_a_hang_up() {
+    let root = TempDir::new().unwrap();
+    let mut nohup = Command::new("nohup");
+    nohup.arg(env!("CARGO_BIN_EXE_radio-slate"));
+    let (mut child, mpv_pid) = play_with(&root, nohup);
+
+    kill(child.id(), "HUP");
+    // Longer than --play takes to act on a signal.
+    std::thread::sleep(Duration::from_millis(800));
+    let exited = child.try_wait().unwrap();
+    let playing = running(mpv_pid);
+
+    kill(child.id(), "TERM");
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert!(exited.is_none(), "the hang-up ended radio-slate");
+    assert!(playing, "the hang-up stopped mpv");
+}
+
+#[test]
+fn a_reader_that_went_away_stops_playback_quietly() {
+    let root = TempDir::new().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let mpv = bin.join("mpv");
+    fs::write(&mpv, FAKE_MPV).unwrap();
+    fs::set_permissions(&mpv, fs::Permissions::from_mode(0o755)).unwrap();
+    library(&root.path().join("config"));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+        .arg("--play")
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("XDG_STATE_HOME", root.path().join("state"))
+        .env("FAKE_MPV_PID", root.path().join("mpv.pid"))
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    // mpv may have been stopped before it wrote its pid.
+    if let Ok(pid) = fs::read_to_string(root.path().join("mpv.pid"))
+        && let Ok(pid) = pid.trim().parse()
+    {
+        assert!(!running(pid), "mpv {pid} was left running");
     }
 }

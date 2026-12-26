@@ -7,21 +7,21 @@
 [![Fuzz](https://github.com/KevinTCoughlin/radio-slate/actions/workflows/fuzz.yml/badge.svg)](https://github.com/KevinTCoughlin/radio-slate/actions/workflows/fuzz.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Live internet radio across macOS, Linux, Windows, CLI, and mobile — zero accounts, zero tracking.**
+**A free internet radio player for macOS, Linux and Windows, with a command line player and a Linux tray. No account, no ads, no analytics.**
 
 [Project Website](https://kevintcoughlin.com/radio-slate/) · [Releases](https://github.com/KevinTCoughlin/radio-slate/releases) · [Nightly Builds](https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly) · [Playback Parity](docs/playback-parity.md) · [Contributor Guide](CONTRIBUTING.md)
 
-![ShoutKit GPUI on macOS with Liquid Glass backdrop and Radio Paradise album art](docs/assets/shoutkit-macos.png)
+![ShoutKit playing Radio Swiss Jazz beside a list of stations](docs/assets/shoutkit-macos.png)
 
 ## Highlights
 
-- **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 ARM64**, featuring macOS Liquid Glass (`Blurred`) windowing, optional borderless titlebar, and native application menus.
-- **Mobile Feature Parity**: 5-band equalizer (`Normal`, `Warm`, `Bright`, `Bass`, `Vocal`), sleep timer (`Off`, `15m`, `30m`, `45m`, `60m`), Recent Stations & Heard Tracks, iTunes Search album art with a Privacy toggle, station favicons, and an Open Source Licenses viewer.
+- **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 (x64 and ARM64)**, with light and dark themes, an optional translucent window, full keyboard control, and native menus on macOS.
+- **Listening Tools**: equalizer presets (`Flat`, `Bass`, `Vocal`, `Treble`), sleep timer (15, 30, 60 or 90 minutes), recent stations and heard tracks, and album artwork from iTunes Search that you can turn off.
 - **Native OS Media & File Dialogs**: Control Center / Now Playing on macOS and SMTC on Windows (`souvlaki`), MPRIS D-Bus + desktop notifications on Linux, plus native Open/Save dialogs (`rfd`) for importing `.pls`/`.m3u`/`.m3u8`/`.json` playlists and exporting backups.
 - **Shared Core (`crates/shoutkit-core` & `crates/shoutkit-core-ffi`)**: MIT-licensed platform-neutral core with UniFFI Swift and Kotlin bindings powering playlist parsing, ICY track filtering, artwork validation, equalizer presets, Radio Browser search, and timers.
 - **Radio Slate CLI & Tray (`radio-slate`)**: Headless CLI playback (`--play`, `--list`, `--status`, `--add-station`, `--import`, `--export`, `--verbose` tracing) and Linux GTK/AppIndicator tray (`--tray`) sharing the same `stations.json` library.
 
-![ShoutKit playing Radio Paradise on Fedora](docs/assets/shoutkit.png)
+![The ShoutKit library in the light theme](docs/assets/shoutkit-macos-light.png)
 
 ## Quick Start
 
@@ -70,9 +70,9 @@ bash scripts/install-shoutkit.sh
 
 Convenience helpers are also included for [Fedora](scripts/install-fedora.sh) (`bash scripts/install-fedora.sh`), [Ubuntu / WSL2](scripts/install-ubuntu.sh) (`bash scripts/install-ubuntu.sh`), and [Steam Deck / SteamOS Desktop Mode](scripts/install-steamos.sh) (`bash scripts/install-steamos.sh [--enable-autostart]`). For a temporary run without installing, use `cargo run --locked --features desktop --bin shoutkit`.
 
-### Windows 11 ARM64 (Source)
+### Windows 11 (Source)
 
-Requires Rust 1.100.1+ (`aarch64-pc-windows-msvc`), Visual Studio ARM64 C++ build tools, and the Windows SDK (`fxc.exe`) with Direct3D 11. Place an ARM64 `mpv.exe` or `ffplay.exe` build directory on your user `PATH` and restart ShoutKit after editing `PATH`:
+Requires Rust 1.100.1+ (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`), the matching Visual Studio C++ build tools, and the Windows SDK (`fxc.exe`) with Direct3D 11. Place an `mpv.exe` or `ffplay.exe` build directory on your user `PATH` and restart ShoutKit after editing `PATH`:
 
 ```sh
 cargo run --locked --features desktop --bin shoutkit
@@ -86,11 +86,13 @@ Three release tracks publish from `.github/workflows/`:
 
 | Channel | Trigger | Artifacts |
 |---|---|---|
-| **Stable** (`vX.Y.Z`) | Tag matching `Cargo.toml` on `main` | Linux x86-64 CLI & desktop tarballs, Fedora 44 RPM, macOS ARM64 ZIP, Windows ARM64 ZIP, `shoutkit-core` `.crate`, `SHA256SUMS` |
+| **Stable** (`vX.Y.Z`) | Tag matching `Cargo.toml` on `main` | Linux x86-64 CLI & desktop tarballs, Fedora 44 RPM, macOS ARM64 ZIP, Windows x64 and ARM64 ZIPs, `shoutkit-core` `.crate`, `SHA256SUMS` |
 | **Alpha** (`vX.Y.Z-alpha.N`) | Prerelease tag on `main` (or manual `workflow_dispatch`) | Same verified matrix, marked GitHub prerelease |
 | **Nightly** (`nightly`) | Daily at `06:17 UTC` (when `main` advances) or manual dispatch | Rolling prerelease attached to tag `nightly` |
 
 ### Install a Linux release bundle
+
+The Linux downloads need glibc 2.39 or newer, as in Ubuntu 24.04, Debian 13 and Fedora 40. Build from source on older systems.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
@@ -100,30 +102,58 @@ bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 
 ### Install the Fedora RPM
 
-Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.2.0`):
+Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.3.0`):
 
 ```sh
-sha256sum --check shoutkit-0.2.0-1.fc44.x86_64.rpm.sha256
-sudo dnf install ./shoutkit-0.2.0-1.fc44.x86_64.rpm
+sha256sum --check shoutkit-0.3.0-1.fc44.x86_64.rpm.sha256
+sudo dnf install ./shoutkit-0.3.0-1.fc44.x86_64.rpm
 ```
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
 
-### Install a native ARM64 release bundle
+### Install a macOS or Windows release bundle
 
 Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 
-- **macOS 15+ Apple Silicon**: verify with `shasum -a 256 -c shoutkit-vX.Y.Z-macos-arm64.zip.sha256`, extract, and open `ShoutKit.app` (CI archives are not Developer ID signed or notarized).
-- **Windows 11 ARM64**: verify `(Get-FileHash .\shoutkit-vX.Y.Z-windows-arm64.zip -Algorithm SHA256).Hash` against `.sha256`, extract, and launch `ShoutKit\shoutkit.exe` (unsigned).
+- **macOS 15+ Apple Silicon**: verify with `shasum -a 256 -c shoutkit-vX.Y.Z-macos-arm64.zip.sha256`, extract, and open `ShoutKit.app`. The release notes say whether the app is signed and notarized. macOS does not open an unsigned download by itself; the source install above avoids that.
+- **Windows 11**: use `windows-x64` on Intel and AMD, `windows-arm64` on ARM. Verify `(Get-FileHash .\shoutkit-vX.Y.Z-windows-x64.zip -Algorithm SHA256).Hash` against `.sha256`, extract, and launch `ShoutKit\shoutkit.exe` (unsigned).
 
 ## Listening & Controls
 
-- **Discover**: Starts silent with 8 featured stations. Type to filter locally by name or genre; press Enter or click Search to query Radio Browser (up to 50 results).
-- **Recent**: Switch between recently played stations and heard tracks (click a track row to copy artist and title).
+- **Discover**: Starts silent with featured and popular stations. Pick a genre, type to filter the list, or press Enter to search Radio Browser.
+- **Recent**: Switch between recently played stations and heard tracks (select a track to copy its artist and title).
 - **Library**: Saved bookmarks live in `radio-slate/stations.json` under `$XDG_CONFIG_HOME` / `~/.config` (Linux), `~/Library/Application Support` (macOS), or `%APPDATA%` (Windows). Shared across ShoutKit, CLI, and tray.
-- **Settings**: Audio (5-band EQ, volume), Playback (sleep timer), Appearance (Liquid Glass & Hide Window Bar on macOS), Privacy (iTunes artwork toggle, clear history), Library & Backup (native Open/Save dialogs plus clipboard M3U/JSON/path copy), and Open Source Licenses.
-- **Shortcuts**: `Space` play/stop, `←` / `→` previous/next station, `Ctrl+F` (`⌘F`) search, `Esc` leave search, `⌘,` / `Settings…`, `Ctrl+Q` (`⌘Q`) quit.
+- **Settings**: General (open at login, artwork lookup, listening history, import and backup), Audio (equalizer and sleep timer), Appearance (theme, translucent window, title bar on macOS), Diagnostics, and About (updates and licenses).
+- **Shortcuts** (use `Ctrl` for `⌘` on Linux and Windows): `Space` play/stop, `←` / `→` previous/next station, `↑` / `↓` and `Enter` choose from the list, `⌘F` search, `Esc` leave search, `⌘D` save or remove the station, `⌘1` / `⌘2` / `⌘3` Discover, Recent and Library, `⌘,` Settings, `⌘W` close the window, `⌘Q` quit.
+- On macOS, closing the window while a station is playing keeps it playing. Click the Dock icon to bring the window back, or quit to stop.
+- With `mpv`, volume, mute and equalizer changes apply while the station plays, over a private IPC socket (a named pipe on Windows). With `ffplay`, or if `mpv` does not answer, the station reconnects once to apply them.
 - With `mpv`, a stream whose playback position stalls for 30 seconds reconnects using the same backoff budget (3 retries at 2s, 4s, 8s; reset after 30s of stable playback).
+
+## Settings & Files
+
+ShoutKit saves what you change in its Settings to `config.json`, a plain JSON file you can also edit by hand. The CLI and tray read it when they start. Quit ShoutKit before editing, because it writes the whole file whenever a setting changes.
+
+| Files | Linux | macOS | Windows |
+|---|---|---|---|
+| `config.json`, `stations.json` | `~/.config/radio-slate/` | `~/Library/Application Support/radio-slate/` | `%APPDATA%\radio-slate\` |
+| `state.json` (history), `popular-cache.json`, `logs/shoutkit.log` | `~/.local/state/radio-slate/` | same folder | same folder |
+
+An absolute `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the first or second location on every platform. **Settings → Diagnostics** shows the folders in use.
+
+| Key | Default | Used by | Meaning |
+|---|---|---|---|
+| `volume_percent` | `70` | all | Volume from 0 to 100. The CLI and tray have no volume control, so 0 plays silently there |
+| `equalizer_preset` | `"normal"` | all | `"normal"` (Flat), `"bass_boost"`, `"vocal"` or `"treble"` |
+| `default_station_url` | KEXP | CLI, tray | Stream URL of the saved station to start with. The built-in KEXP URL means the first station in your library |
+| `tray_autoplay` | `false` | tray | Start playing when the tray starts |
+| `tray_icon` | `"audio-x-generic"` | tray | Icon theme name for the tray |
+| `fetch_album_artwork` | `true` | ShoutKit | Look up artwork with iTunes Search |
+| `appearance` | `"system"` | ShoutKit | `"system"`, `"light"` or `"dark"` |
+| `window_glass` | `true` on macOS and Windows, `false` on Linux | ShoutKit | Translucent window |
+| `hide_titlebar` | `false` | ShoutKit | Hide the title bar (macOS) |
+| `include_prereleases` | `false` | ShoutKit | Include prereleases and nightly builds when checking for updates |
+
+Keys you leave out use their defaults. If the file cannot be read, the apps say so and use the defaults. ShoutKit then keeps your version as `config.json.bak` before saving a new one. Set `RUST_LOG` (for example `RUST_LOG=radio_slate=debug`) for more detailed logs.
 
 ## CLI & Linux Tray
 
@@ -135,6 +165,7 @@ radio-slate --add-station https://stream.radioparadise.com/mp3-192 --name "Radio
 radio-slate --import stations.m3u
 radio-slate --export backup.json
 radio-slate --play --verbose
+radio-slate --version
 radio-slate --tray   # Linux GTK/AppIndicator tray
 ```
 

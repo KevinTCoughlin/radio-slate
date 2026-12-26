@@ -266,3 +266,29 @@ fn add_station_saves_the_playlist_link_as_typed_without_fetching_it() {
         .collect();
     assert!(urls.contains(&link), "{urls:?}");
 }
+
+#[test]
+fn version_names_the_program_and_its_version() {
+    let output = run_cli(&["--version"]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        concat!("radio-slate ", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_is_an_error_without_a_panic() {
+    let config_home = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_radio-slate"))
+        .arg("--list")
+        .env("XDG_CONFIG_HOME", config_home.path())
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("failed to write output:"), "{stderr}");
+}

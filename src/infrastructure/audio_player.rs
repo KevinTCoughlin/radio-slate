@@ -1,16 +1,22 @@
 use std::{
     io::{BufRead, BufReader, Read, pipe},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use crate::{
-    core::playback::{EqualizerPreset, mpv_audio_filter},
+    core::playback::{EqualizerPreset, ffplay_audio_filter, mpv_audio_filter},
     domain::{PlaybackError, Station},
 };
 
+use super::mpv_control::{Endpoint, RunningSound, Sound};
 use super::process::background_command;
+#[cfg(any(windows, target_os = "macos"))]
+use super::process::find_player;
 
 /// How a player process that was not stopped by radio-slate ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,11 +106,24 @@ pub trait AudioPlayback {
         None
     }
 
-    /// Configure the active equalizer preset for subsequent stream launches.
+    /// Configure the active equalizer preset for subsequent stream launches,
+    /// and for the running one when [`AudioPlayback::allow_live_sound`] works.
     fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}
 
-    /// Configure the playback volume percentage (`0..=100`) for subsequent stream launches.
+    /// Configure the playback volume percentage (`0..=100`), like
+    /// [`AudioPlayback::set_equalizer_preset`].
     fn set_volume_percent(&self, _volume_percent: u8) {}
+
+    /// Open a way to change the sound of players started from now on while
+    /// they run. Off by default: only an app with sound controls needs it.
+    fn allow_live_sound(&self) {}
+
+    /// Whether the running player, if there is one, has the configured
+    /// equalizer and volume. Changes reach it in the background, so give them
+    /// a moment; if this is still `false`, only a restart applies them.
+    fn sound_is_current(&self) -> bool {
+        false
+    }
 
     /// Whether a player process is still running.
     ///
@@ -121,13 +140,26 @@ pub struct HttpAudioPlayer {
     observation: Mutex<Option<SharedObservation>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
-    equalizer: Mutex<EqualizerPreset>,
-    volume_percent: Mutex<u8>,
+    /// The configured sound, which the running player may not have yet.
+    sound: Mutex<Sound>,
+    running_sound: Mutex<Option<RunningSound>>,
+    live_sound: AtomicBool,
 }
 
 impl HttpAudioPlayer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn change_sound(&self, change: impl FnOnce(&mut Sound)) {
+        let sound = {
+            let mut sound = recover_lock(&self.sound);
+            change(&mut sound);
+            *sound
+        };
+        if let Some(running) = &*recover_lock(&self.running_sound) {
+            running.change_to(sound);
+        }
     }
 }
 
@@ -138,13 +170,17 @@ impl Default for HttpAudioPlayer {
             observation: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
-            equalizer: Mutex::new(EqualizerPreset::default()),
-            volume_percent: Mutex::new(70),
+            sound: Mutex::new(Sound {
+                equalizer: EqualizerPreset::default(),
+                volume_percent: 70,
+            }),
+            running_sound: Mutex::new(None),
+            live_sound: AtomicBool::new(false),
         }
     }
 }
 
-fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -271,6 +307,26 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<St
     args
 }
 
+fn ffplay_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-nodisp",
+        "-autoexit",
+        "-vn",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-volume",
+    ]
+    .map(str::to_owned)
+    .into();
+    args.push(volume_percent.min(100).to_string());
+    if let Some(filter) = ffplay_audio_filter(equalizer) {
+        args.extend(["-af".to_owned(), filter]);
+    }
+    args.push(url.to_owned());
+    args
+}
+
 /// mpv defaults to retaining up to 50 MiB of played stream history for seeking.
 /// Radio cannot seek, and on an endless stream that buffer grows memory over
 /// time. Setting `0` drops timed ICY `StreamTitle` updates after the initial
@@ -293,7 +349,31 @@ fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
+        let truncated = line.len() as u64 == MAX_OUTPUT_LINE && !line.ends_with(b"\n");
         recover_lock(observation).observe(&line, Instant::now());
+        if truncated && discard_until_newline(&mut reader).is_err() {
+            return;
+        }
+    }
+}
+
+/// Drain the remainder of an overlong line up to and including its trailing
+/// newline (or EOF) without buffering it, so the tail is never parsed as a
+/// fresh observation line.
+fn discard_until_newline(reader: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => return Ok(()),
+            Ok(buf) => buf,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = available.len();
+        reader.consume(len);
     }
 }
 
@@ -315,36 +395,16 @@ pub fn observe_playback_output(
 }
 
 fn player_command(name: &str) -> std::io::Result<Command> {
-    // Finder does not inherit the interactive shell's PATH. On Windows, avoid
-    // Command's implicit current/executable-directory search and .cmd wrappers.
+    // On Windows, avoid Command's implicit current/executable-directory search
+    // and .cmd wrappers.
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let file = if cfg!(windows) {
-            format!("{name}.exe")
-        } else {
-            name.to_owned()
-        };
-        let path = std::env::var_os("PATH");
-        let fallback = if cfg!(target_os = "macos") {
-            Some("/opt/homebrew/bin")
-        } else {
-            None
-        };
-        let program = path
-            .as_deref()
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .chain(fallback.map(std::path::PathBuf::from))
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(&file))
-            .find(|path| path.is_file())
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("{file} not found on PATH"),
-                )
-            })?;
-        Ok(background_command(program))
+        find_player(name).map(background_command).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{name} not found on PATH"),
+            )
+        })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     Ok(background_command(name))
@@ -352,18 +412,31 @@ fn player_command(name: &str) -> std::io::Result<Command> {
 
 type SharedObservation = Arc<Mutex<PlaybackObservation>>;
 
+struct Spawned {
+    child: Child,
+    observation: Option<SharedObservation>,
+    sound: RunningSound,
+}
+
 /// Starts mpv and observes its playback. Falls back to ffplay on spawn failure.
-fn spawn_player(
-    url: &str,
-    equalizer: EqualizerPreset,
-    volume_percent: u8,
-) -> Result<(Child, Option<SharedObservation>), PlaybackError> {
+/// With `live_sound`, mpv also listens for sound changes.
+fn spawn_player(url: &str, sound: Sound, live_sound: bool) -> Result<Spawned, PlaybackError> {
+    let Sound {
+        equalizer,
+        volume_percent,
+    } = sound;
+    let endpoint = live_sound.then(Endpoint::create).and_then(|endpoint| {
+        endpoint
+            .inspect_err(|error| tracing::debug!(%error, "sound changes will restart mpv"))
+            .ok()
+    });
     let mpv = player_command("mpv").and_then(|mut command| {
         // Older mpv releases put status lines on stderr and the start marker
         // on stdout. A shared pipe keeps both in order for the reader.
         let (output, writer) = pipe()?;
         let child = command
             .args(mpv_args(url, equalizer, volume_percent))
+            .args(endpoint.as_ref().map(Endpoint::mpv_arg))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -380,24 +453,20 @@ fn spawn_player(
                 .spawn(move || watch_playback(output, &observed))
                 .ok();
             // Without its output there is no telling, and so no ceiling.
-            Ok((child, watched.map(|_| observation)))
+            Ok(Spawned {
+                child,
+                observation: watched.map(|_| observation),
+                sound: match endpoint {
+                    Some(endpoint) => RunningSound::controlled(sound, endpoint),
+                    None => RunningSound::fixed(sound),
+                },
+            })
         }
         Err(mpv_error) => player_command("ffplay")
             .and_then(|mut command| {
                 let (output, writer) = pipe()?;
-                let volume = volume_percent.min(100).to_string();
                 let child = command
-                    .args([
-                        "-nodisp",
-                        "-autoexit",
-                        "-vn",
-                        "-nostats",
-                        "-loglevel",
-                        "info",
-                        "-volume",
-                        &volume,
-                        url,
-                    ])
+                    .args(ffplay_args(url, equalizer, volume_percent))
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(writer)
@@ -411,7 +480,11 @@ fn spawn_player(
                     .name("ffplay-output".to_string())
                     .spawn(move || watch_playback(output, &observed))
                     .ok();
-                (child, watched.map(|_| observation))
+                Spawned {
+                    child,
+                    observation: watched.map(|_| observation),
+                    sound: RunningSound::fixed(sound),
+                }
             })
             .map_err(|error| {
                 PlaybackError::PlayerUnavailable(format!(
@@ -425,11 +498,12 @@ impl AudioPlayback for HttpAudioPlayer {
     fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
         self.stop_playback()?;
 
-        let equalizer = *recover_lock(&self.equalizer);
-        let volume_percent = *recover_lock(&self.volume_percent);
-        let (child, observation) = spawn_player(&station.url, equalizer, volume_percent)?;
-        recover_lock(&self.active_child).replace(child);
-        *recover_lock(&self.observation) = observation;
+        let sound = *recover_lock(&self.sound);
+        let live_sound = self.live_sound.load(Ordering::Relaxed);
+        let spawned = spawn_player(&station.url, sound, live_sound)?;
+        recover_lock(&self.active_child).replace(spawned.child);
+        *recover_lock(&self.observation) = spawned.observation;
+        recover_lock(&self.running_sound).replace(spawned.sound);
         recover_lock(&self.started).replace(Instant::now());
         recover_lock(&self.last_exit).take();
         Ok(())
@@ -441,6 +515,8 @@ impl AudioPlayback for HttpAudioPlayer {
         if let Some(child) = child {
             finish_child(child);
         }
+        // After mpv is gone, so it cannot put its socket back.
+        recover_lock(&self.running_sound).take();
         Ok(())
     }
 
@@ -454,6 +530,7 @@ impl AudioPlayback for HttpAudioPlayer {
             Ok(Some(status)) => {
                 slot.take();
                 drop(slot);
+                recover_lock(&self.running_sound).take();
                 let ran = recover_lock(&self.started)
                     .take()
                     .map_or(Duration::ZERO, |started| started.elapsed());
@@ -467,6 +544,7 @@ impl AudioPlayback for HttpAudioPlayer {
                 if let Some(child) = failed {
                     finish_child(child);
                 }
+                recover_lock(&self.running_sound).take();
                 recover_lock(&self.last_exit).replace(PlayerExit::Interrupted);
                 false
             }
@@ -499,11 +577,22 @@ impl AudioPlayback for HttpAudioPlayer {
     }
 
     fn set_equalizer_preset(&self, preset: EqualizerPreset) {
-        *recover_lock(&self.equalizer) = preset;
+        self.change_sound(|sound| sound.equalizer = preset);
     }
 
     fn set_volume_percent(&self, volume_percent: u8) {
-        *recover_lock(&self.volume_percent) = volume_percent.min(100);
+        self.change_sound(|sound| sound.volume_percent = volume_percent.min(100));
+    }
+
+    fn allow_live_sound(&self) {
+        self.live_sound.store(true, Ordering::Relaxed);
+    }
+
+    fn sound_is_current(&self) -> bool {
+        let sound = *recover_lock(&self.sound);
+        recover_lock(&self.running_sound)
+            .as_ref()
+            .is_none_or(|running| running.is(sound))
     }
 }
 
@@ -519,7 +608,8 @@ mod tests {
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
         EqualizerPreset, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
-        STARTED_MARKER, TITLE_PREFIX, classify_exit, mpv_args, recover_lock, watch_playback,
+        STARTED_MARKER, TITLE_PREFIX, classify_exit, ffplay_args, mpv_args, recover_lock,
+        watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -732,6 +822,19 @@ mod tests {
     }
 
     #[test]
+    fn ffplay_applies_volume_and_equalizer_before_the_url() {
+        let url = "https://radio.example/live.mp3";
+        let flat = ffplay_args(url, EqualizerPreset::Normal, 40);
+        assert!(!flat.contains(&"-af".to_owned()));
+        assert!(flat.windows(2).any(|pair| pair == ["-volume", "40"]));
+
+        let bass = ffplay_args(url, EqualizerPreset::BassBoost, 40);
+        let at = bass.iter().position(|arg| arg == "-af").unwrap();
+        assert!(bass[at + 1].starts_with("equalizer=f=60"));
+        assert_eq!(bass.last().unwrap(), url);
+    }
+
+    #[test]
     fn mpv_prints_start_and_position_to_its_pipe() {
         let args = mpv_args(
             "https://radio.example/live.mp3",
@@ -855,6 +958,62 @@ mod tests {
         let output = format!("noise\r\n{STARTED_MARKER}\nmore\n");
         watch_playback(output.as_bytes(), &observation);
         assert!(recover_lock(&observation).started);
+    }
+
+    #[test]
+    fn watch_playback_drains_overlong_lines_without_spoofing_markers() {
+        let pad = "x".repeat(super::MAX_OUTPUT_LINE as usize);
+        let mut mpv_output = String::new();
+        mpv_output.push_str(&pad);
+        mpv_output.push_str(STARTED_MARKER);
+        mpv_output.push('\n');
+        mpv_output.push_str(&pad);
+        mpv_output.push_str(POSITION_PREFIX);
+        mpv_output.push_str("42.0\n");
+        mpv_output.push_str(&pad);
+        mpv_output.push_str(TITLE_PREFIX);
+        mpv_output.push_str("Spoofed - Track\n");
+
+        let mpv_obs = Mutex::new(PlaybackObservation::for_mpv(
+            "https://radio.example/live.mp3",
+        ));
+        watch_playback(mpv_output.as_bytes(), &mpv_obs);
+        {
+            let guard = recover_lock(&mpv_obs);
+            assert!(!guard.started, "overlong line tail must not trigger start");
+            assert_eq!(
+                guard.last_progress, None,
+                "overlong line tail must not update progress"
+            );
+            assert_eq!(
+                guard.current_title, None,
+                "overlong line tail must not set title"
+            );
+        }
+
+        // A line ending on the exact MAX_OUTPUT_LINE boundary must not consume the next line.
+        let mut exact_then_real = "y".repeat(super::MAX_OUTPUT_LINE as usize - 1);
+        exact_then_real.push('\n');
+        exact_then_real.push_str(&format!("{TITLE_PREFIX}Real Artist - Real Song\n"));
+        watch_playback(exact_then_real.as_bytes(), &mpv_obs);
+        assert_eq!(
+            recover_lock(&mpv_obs).current_title.as_deref(),
+            Some("Real Artist - Real Song")
+        );
+
+        let mut ffplay_output = format!("{pad}StreamTitle: Spoofed - Track\n");
+        let ffplay_obs = Mutex::new(PlaybackObservation::for_ffplay(
+            "https://radio.example/live.mp3",
+        ));
+        watch_playback(ffplay_output.as_bytes(), &ffplay_obs);
+        assert_eq!(recover_lock(&ffplay_obs).current_title, None);
+
+        ffplay_output.push_str("StreamTitle: Burial - Archangel\n");
+        watch_playback(ffplay_output.as_bytes(), &ffplay_obs);
+        assert_eq!(
+            recover_lock(&ffplay_obs).current_title.as_deref(),
+            Some("Burial - Archangel")
+        );
     }
 
     #[test]

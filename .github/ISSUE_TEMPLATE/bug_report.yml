@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting an issue with ShoutKit. If you are using the desktop app, you can generate a redacted report via **Help -> Export Diagnostics…** and paste it below.
+        Thanks for reporting an issue with ShoutKit. If you are using the desktop app, you can generate a redacted report via **Settings > Diagnostics > Export Diagnostics…** and paste it below.
 
   - type: input
     id: os-version
@@ -20,8 +20,8 @@ body:
     id: app-version
     attributes:
       label: ShoutKit version
-      description: Version shown in ShoutKit -> About (or `shoutkit --version`).
-      placeholder: 0.2.0
+      description: Version shown in **Settings > About**, or in the name of the file you downloaded.
+      placeholder: 0.3.0
     validations:
       required: true
 
@@ -42,7 +42,7 @@ body:
     id: audio-backend
     attributes:
       label: Audio backend
-      description: Which audio backend is ShoutKit using (visible in Diagnostics)?
+      description: Which audio backend is ShoutKit using? See "Player" in **Settings > Diagnostics**.
       options:
         - mpv
         - ffplay
@@ -74,7 +74,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics report / log excerpt
-      description: Run **Help -> Export Diagnostics…** (credentials and URL query tokens are redacted automatically) and paste the relevant output below.
+      description: Run **Settings > Diagnostics > Export Diagnostics…** (credentials and URL query tokens are redacted automatically) and paste the relevant output below.
       render: text
     validations:
       required: false

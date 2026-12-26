@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <script>document.documentElement.classList.add('js');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShoutKit &amp; Radio Slate — Live Internet Radio for macOS, Linux &amp; Windows</title>
-  <meta name="description" content="Free, open-source internet radio desktop player, CLI, Linux tray, and shared Rust/UniFFI core. Zero accounts, zero analytics, Liquid Glass UI, OS media controls, and Radio Browser search." />
+  <title>ShoutKit: Free Internet Radio for macOS, Linux and Windows</title>
+  <meta name="description" content="A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads." />
   <link rel="canonical" href="https://kevintcoughlin.com/radio-slate/" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="author" content="Kevin Coughlin" />
@@ -15,16 +16,16 @@
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="ShoutKit · Radio Slate" />
   <meta property="og:url" content="https://kevintcoughlin.com/radio-slate/" />
-  <meta property="og:title" content="ShoutKit — Live internet radio with zero tracking" />
-  <meta property="og:description" content="Native GPUI desktop app for macOS, Linux, and Windows, CLI/tray companion, and shared Rust/UniFFI core. Zero accounts, zero ads, zero telemetry." />
+  <meta property="og:title" content="ShoutKit: free internet radio for your desktop" />
+  <meta property="og:description" content="A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads." />
   <meta property="og:image" content="https://kevintcoughlin.com/radio-slate/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="ShoutKit desktop player on macOS showing Radio Paradise artwork and featured stations" />
+  <meta property="og:image:alt" content="ShoutKit playing Radio Swiss Jazz beside a list of stations" />
   <meta property="og:locale" content="en_US" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="ShoutKit — Live internet radio with zero tracking" />
-  <meta name="twitter:description" content="Native GPUI desktop app, CLI/tray, and shared Rust/UniFFI core for macOS, Linux, and Windows." />
+  <meta name="twitter:title" content="ShoutKit: free internet radio for your desktop" />
+  <meta name="twitter:description" content="A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads." />
   <meta name="twitter:image" content="https://kevintcoughlin.com/radio-slate/og-image.png" />
 
   <script type="application/ld+json">
@@ -35,13 +36,13 @@
         "@type": "SoftwareApplication",
         "@id": "https://kevintcoughlin.com/radio-slate/#app",
         "name": "ShoutKit (Radio Slate)",
-        "description": "Open-source internet radio desktop player built with Rust and Zed's GPUI, alongside the Radio Slate CLI, Linux tray, and shoutkit-core UniFFI library.",
+        "description": "A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads.",
         "url": "https://kevintcoughlin.com/radio-slate/",
         "image": "https://kevintcoughlin.com/radio-slate/og-image.png",
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Internet Radio Player",
-        "operatingSystem": "macOS 15+ (Apple Silicon), Linux (Wayland/X11), Windows 11 ARM64",
-        "softwareVersion": "0.2.0",
+        "operatingSystem": "macOS 15+ (Apple Silicon), Linux (Wayland/X11), Windows 11",
+        "softwareVersion": "0.3.0",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
         "downloadUrl": "https://github.com/KevinTCoughlin/radio-slate/releases/latest",
@@ -58,23 +59,15 @@
             "name": "Does ShoutKit collect analytics or require an account?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. ShoutKit has zero analytics, zero ads, and no accounts. Recent stations and heard tracks are stored locally, and iTunes album art lookup can be toggled off in Settings."
+              "text": "No. ShoutKit has no analytics, no ads and no accounts. Recent stations and heard tracks stay on your computer. Album artwork lookup sends the artist and song title to Apple, and you can turn it off in Settings."
             }
           },
           {
             "@type": "Question",
-            "name": "What audio backends are required?",
+            "name": "What else do I need to install?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "ShoutKit uses mpv (0.32 or newer, recommended for timed ICY track transitions and stall detection) or ffplay installed separately from your OS package manager."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Are mobile clients supported?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Shared playback rules, ICY metadata parsing, artwork lookup, Radio Browser directory normalization, sleep timer, and equalizer logic live in the MIT shoutkit-core crate and UniFFI Swift/Kotlin bindings in shoutkit-core-ffi."
+              "text": "ShoutKit plays audio with mpv (0.32 or newer, recommended) or ffplay. Install one of them separately, for example with Homebrew, DNF or APT."
             }
           }
         ]
@@ -117,6 +110,7 @@
     code, pre { font-family: var(--mono); }
     :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
     .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 22px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .skip { position: absolute; left: -999px; }
     .skip:focus { left: 12px; top: 12px; z-index: 200; background: var(--mint); color: var(--mint-ink); padding: 8px 12px; border-radius: 6px; font-weight: 650; }
 
@@ -160,6 +154,7 @@
     }
     .brand:hover { color: var(--mint); text-decoration: none; }
     .brand-dot {
+      flex-shrink: 0;
       width: 10px;
       height: 10px;
       border-radius: 50%;
@@ -246,7 +241,7 @@
 
     .showcase {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
       gap: 20px;
       margin-top: 12px;
     }
@@ -300,17 +295,25 @@
       border-color: var(--mint);
       color: var(--mint);
     }
-    .install-panel { display: none; }
-    .install-panel.active { display: block; }
+    .js .install-panel { display: none; }
+    .js .install-panel.active { display: block; }
+    html:not(.js) .tabs, html:not(.js) .copy-btn { display: none; }
+    .install-panel + .install-panel { margin-top: 14px; }
+    .panel-note { color: var(--muted); font-size: 0.92rem; max-width: 680px; margin: 0 0 22px; }
+    .keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px 32px; }
+    .keys div { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    .keys dd { color: var(--muted); font-size: 0.93rem; text-align: right; }
+    kbd { font-family: var(--sans); font-size: 0.82rem; color: var(--white); background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 6px; padding: 3px 9px; margin-right: 5px; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
     .code-card {
       position: relative;
+      min-width: 0;
       background: var(--bg-2);
       border: 1px solid var(--border);
       border-left: 3px solid var(--mint);
       border-radius: 10px;
       padding: 18px 20px;
-      overflow-x: auto;
-      margin-bottom: 14px;
+      margin-bottom: 10px;
     }
     .code-card .label {
       display: block;
@@ -322,6 +325,7 @@
       font-weight: 700;
     }
     .code-card pre {
+      overflow-x: auto;
       font-size: 0.88rem;
       color: var(--white);
       line-height: 1.55;
@@ -397,16 +401,20 @@
       color: var(--muted);
     }
     .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+    @media (max-width: 760px) {
+      nav .inner { flex-direction: column; align-items: stretch; gap: 8px; }
+      .nav-links { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+      .hero { padding-top: 40px; }
+    }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
   <div class="promo-bar">
-    <strong>Release Channels:</strong>
-    Desktop bundles &amp; Fedora 44 RPM for Linux, macOS Apple Silicon &amp; Windows ARM64.
-    <a href="https://github.com/KevinTCoughlin/radio-slate/releases">Browse Releases →</a>
-    <a href="https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly">Nightly Builds →</a>
+    <strong>ShoutKit</strong> is out for macOS, Linux and Windows.
+    <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Release notes →</a>
+    <a href="https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly">Nightly builds →</a>
   </div>
 
   <nav aria-label="Primary">
@@ -415,7 +423,8 @@
       <ul class="nav-links">
         <li><a href="#install">Install</a></li>
         <li><a href="#features">Features</a></li>
-        <li><a href="#core">Shared Core</a></li>
+        <li><a href="#shortcuts">Shortcuts</a></li>
+        <li><a href="#core">Shared core</a></li>
         <li><a href="#releases">Releases</a></li>
         <li><a href="#faq">FAQ</a></li>
         <li><a href="https://github.com/KevinTCoughlin/radio-slate">GitHub</a></li>
@@ -425,145 +434,188 @@
 
   <main id="main" class="wrap">
     <header class="hero">
-      <p class="kicker">Rust 2024 · Zed GPUI · MIT Licensed</p>
-      <h1>Live internet radio.<br /><span>Zero accounts. Zero tracking.</span></h1>
+      <p class="kicker">Free · Open source · MIT licensed</p>
+      <h1>Live internet radio.<br /><span>No account. No ads.</span></h1>
       <p class="lead">
-        ShoutKit pairs a GPU-rendered desktop player with the Radio Slate CLI, Linux tray,
-        and shared UniFFI Rust core. Tune in immediately, search Radio Browser, and keep one
-        local station library across every client.
+        A free internet radio player for macOS, Linux and Windows. Pick a station and it plays.
+        Search thousands more, save the ones you like, and see what song is on.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/radio-slate/releases">Download Release</a>
-        <a class="btn btn-secondary" href="#install">Build from Source</a>
+        <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Download</a>
+        <a class="btn btn-secondary" href="#install">Install steps</a>
         <a class="btn btn-secondary" href="https://github.com/KevinTCoughlin/radio-slate">View on GitHub</a>
       </div>
-      <div class="pill-row" aria-label="Supported platforms">
+      <div class="pill-row" role="group" aria-label="Supported platforms">
         <span class="pill">macOS 15+ Apple Silicon</span>
-        <span class="pill">Linux Wayland &amp; X11 + Tray</span>
+        <span class="pill">Linux x86-64 (Wayland and X11)</span>
         <span class="pill">Fedora 44 RPM</span>
-        <span class="pill">Windows 11 ARM64</span>
-        <span class="pill">iOS &amp; Android (UniFFI Core)</span>
+        <span class="pill">Windows 11</span>
       </div>
 
       <div class="showcase">
         <figure>
-          <img src="assets/shoutkit-macos.png" alt="ShoutKit GPUI on macOS showing Liquid Glass backdrop, Radio Paradise artwork, and featured stations" width="1050" height="740" />
-          <figcaption>ShoutKit GPUI on macOS Apple Silicon with Liquid Glass windowing, live artwork, and featured dial.</figcaption>
+          <img src="assets/shoutkit-macos.png" alt="ShoutKit in the dark theme. Radio Swiss Jazz is playing on the left, with a search field, genres and a station list on the right." width="1920" height="1332" />
+          <figcaption>Discover: featured and popular stations, by genre or by search.</figcaption>
         </figure>
         <figure>
-          <img src="assets/shoutkit.png" alt="ShoutKit on Fedora playing Radio Paradise alongside bookmarked stations" width="1050" height="740" />
-          <figcaption>ShoutKit on Fedora Linux sharing the same local stations.json library with the CLI and GTK tray.</figcaption>
+          <img src="assets/shoutkit-macos-light.png" alt="ShoutKit in the light theme, showing four saved stations in the library." width="1920" height="1332" />
+          <figcaption>Library: your saved stations, here in the light theme.</figcaption>
         </figure>
       </div>
     </header>
 
     <section id="install">
-      <h2>Install in minutes</h2>
+      <h2>Install</h2>
       <p class="section-sub">
-        Install <strong>mpv</strong> (0.32+, recommended) or <strong>ffplay</strong> on your system,
-        then install ShoutKit from source or verify a prebuilt release archive.
+        ShoutKit plays audio with <strong>mpv</strong> (0.32 or newer, recommended) or <strong>ffplay</strong>.
+        Neither is included, so install one of them first.
       </p>
 
       <div class="tabs" role="tablist" aria-label="Operating system install commands">
-        <button class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-macos" id="tab-macos">macOS (Apple Silicon)</button>
-        <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-linux" id="tab-linux">Linux (Fedora / Ubuntu / SteamOS)</button>
-        <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-windows" id="tab-windows">Windows 11 ARM64</button>
-        <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-cli" id="tab-cli">CLI &amp; Tray</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-macos" id="tab-macos">macOS (Apple Silicon)</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-linux" id="tab-linux">Linux</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-windows" id="tab-windows">Windows 11</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-cli" id="tab-cli">Command line</button>
       </div>
 
       <div class="install-panel active" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos">
         <div class="code-card">
-          <span class="label">Source build + Apple Silicon optimized ShoutKit GPUI.app</span>
-          <button class="copy-btn" data-copy="brew install mpv&#10;git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-macos.sh">Copy</button>
-          <pre><code>brew install mpv
+          <span class="label">macOS: build and install (recommended)</span>
+          <button class="copy-btn" type="button" aria-label="Copy: macOS: build and install (recommended)" data-copy="brew install mpv&#10;git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-macos.sh">Copy</button>
+          <pre tabindex="0"><code>brew install mpv
 git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
 bash scripts/install-macos.sh</code></pre>
         </div>
-        <p class="section-sub" style="margin-bottom:0">
-          Tunes automatically for your local Apple Silicon CPU (<code>MACOSX_DEPLOYMENT_TARGET=15.0</code>), signs with your Keychain Developer identity if available, and installs <code>/Applications/ShoutKit GPUI.app</code>. Use <code>--fast</code> for thin-LTO iteration.
-        </p>
+        <p class="panel-note">Needs Rust 1.100.1 or newer and the Xcode Command Line Tools. Installs <code>/Applications/ShoutKit GPUI.app</code>, signed with your own developer identity if you have one.</p>
+        <div class="code-card">
+          <span class="label">macOS: check the prebuilt app</span>
+          <button class="copy-btn" type="button" aria-label="Copy: macOS: check the prebuilt app" data-copy="shasum -a 256 -c shoutkit-v*-macos-arm64.zip.sha256">Copy</button>
+          <pre tabindex="0"><code>shasum -a 256 -c shoutkit-v*-macos-arm64.zip.sha256</code></pre>
+        </div>
+        <p class="panel-note">The <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> also has a ZIP with <code>ShoutKit.app</code>. It is not notarized by Apple, so macOS may refuse to open it. If it does, leave macOS security on and build from source instead.</p>
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux">
         <div class="code-card">
-          <span class="label">Fedora 44 / Workstation</span>
-          <button class="copy-btn" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-fedora.sh&#10;bash scripts/install-shoutkit.sh">Copy</button>
-          <pre><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
+          <span class="label">Fedora 44</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Fedora 44" data-copy="sha256sum --check shoutkit-*.fc44.x86_64.rpm.sha256&#10;sudo dnf install mpv ./shoutkit-*.fc44.x86_64.rpm">Copy</button>
+          <pre tabindex="0"><code>sha256sum --check shoutkit-*.fc44.x86_64.rpm.sha256
+sudo dnf install mpv ./shoutkit-*.fc44.x86_64.rpm</code></pre>
+        </div>
+        <p class="panel-note">Download the RPM and its <code>.sha256</code> file from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
+        <div class="code-card">
+          <span class="label">Ubuntu 24.04 and others (x86-64)</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Ubuntu 24.04 and others (x86-64)" data-copy="sudo apt-get install curl mpv&#10;sha256sum --check --ignore-missing SHA256SUMS&#10;tar -xzf shoutkit-linux-x86_64.tar.gz&#10;bash shoutkit/scripts/install-shoutkit.sh --prebuilt&#10;~/.local/bin/shoutkit">Copy</button>
+          <pre tabindex="0"><code>sudo apt-get install curl mpv
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf shoutkit-linux-x86_64.tar.gz
+bash shoutkit/scripts/install-shoutkit.sh --prebuilt
+~/.local/bin/shoutkit</code></pre>
+        </div>
+        <p class="panel-note">Download <code>shoutkit-linux-x86_64.tar.gz</code> and <code>SHA256SUMS</code> from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
+        <div class="code-card">
+          <span class="label">Build from source (Ubuntu)</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Build from source (Ubuntu)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-ubuntu.sh&#10;bash scripts/install-shoutkit.sh">Copy</button>
+          <pre tabindex="0"><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
-bash scripts/install-fedora.sh
+bash scripts/install-ubuntu.sh
 bash scripts/install-shoutkit.sh</code></pre>
         </div>
+        <p class="panel-note">On Fedora, use <code>install-fedora.sh</code> instead of <code>install-ubuntu.sh</code>. Both also install the command line player.</p>
         <div class="code-card">
-          <span class="label">Ubuntu 24.04 &amp; SteamOS Desktop Mode</span>
-          <button class="copy-btn" data-copy="bash scripts/install-ubuntu.sh   # Ubuntu / WSL2&#10;bash scripts/install-steamos.sh  # Steam Deck Desktop Mode tray">Copy</button>
-          <pre><code>bash scripts/install-ubuntu.sh   # Ubuntu / WSL2
-bash scripts/install-steamos.sh  # Steam Deck Desktop Mode tray</code></pre>
+          <span class="label">Steam Deck (Desktop Mode, tray player)</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Steam Deck (Desktop Mode, tray player)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-steamos.sh">Copy</button>
+          <pre tabindex="0"><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
+cd radio-slate
+bash scripts/install-steamos.sh</code></pre>
         </div>
+        <p class="panel-note">Install Rust and mpv or ffplay first; the script stops if either is missing.</p>
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
         <div class="code-card">
-          <span class="label">Windows 11 ARM64 (verify release ZIP with PowerShell)</span>
-          <button class="copy-btn" data-copy="(Get-FileHash .\shoutkit-v0.2.0-windows-arm64.zip -Algorithm SHA256).Hash&#10;Expand-Archive .\shoutkit-v0.2.0-windows-arm64.zip -DestinationPath .\ShoutKit&#10;.\ShoutKit\shoutkit.exe">Copy</button>
-          <pre><code>(Get-FileHash .\shoutkit-v0.2.0-windows-arm64.zip -Algorithm SHA256).Hash
-Expand-Archive .\shoutkit-v0.2.0-windows-arm64.zip -DestinationPath .\ShoutKit
+          <span class="label">Windows 11 (PowerShell)</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Windows 11 (PowerShell)" data-copy="$zip = (Get-Item shoutkit-v*-windows-*.zip).Name&#10;$want = (Get-Content &quot;$zip.sha256&quot;).Split(&quot; &quot;)[0]&#10;(Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True&#10;Expand-Archive $zip -DestinationPath .&#10;.\ShoutKit\shoutkit.exe">Copy</button>
+          <pre tabindex="0"><code>$zip = (Get-Item shoutkit-v*-windows-*.zip).Name
+$want = (Get-Content "$zip.sha256").Split(" ")[0]
+(Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True
+Expand-Archive $zip -DestinationPath .
 .\ShoutKit\shoutkit.exe</code></pre>
         </div>
+        <p class="panel-note">Download the <code>windows-x64</code> ZIP (<code>windows-arm64</code> on an ARM PC) and its <code>.sha256</code> file from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first. ShoutKit also needs an <code>mpv.exe</code> or <code>ffplay.exe</code> in a folder on your <code>PATH</code>; restart ShoutKit after adding it. The app is not signed. If Windows blocks it, leave the protection on and build from source instead.</p>
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli">
         <div class="code-card">
-          <span class="label">Radio Slate CLI &amp; Linux AppIndicator Tray</span>
-          <button class="copy-btn" data-copy="cargo install --path . --locked&#10;radio-slate --play&#10;radio-slate --list --format json&#10;radio-slate --tray">Copy</button>
-          <pre><code>cargo install --path . --locked
+          <span class="label">Command line player and Linux tray</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Command line player and Linux tray" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;cargo install --path . --locked&#10;radio-slate --play&#10;radio-slate --list --format json&#10;radio-slate --tray   # Linux only">Copy</button>
+          <pre tabindex="0"><code>git clone https://github.com/KevinTCoughlin/radio-slate.git
+cd radio-slate
+cargo install --path . --locked
 radio-slate --play
 radio-slate --list --format json
-radio-slate --tray</code></pre>
+radio-slate --tray   # Linux only</code></pre>
         </div>
+        <p class="panel-note">Needs Rust 1.100.1 or newer, and mpv or ffplay. Shares its saved stations with the desktop app. On Linux, install the packages listed in the <a href="https://github.com/KevinTCoughlin/radio-slate#linux-fedora--ubuntu--wsl2">README</a> first.</p>
       </div>
     </section>
 
     <section id="features">
       <h2>Built for daily listening</h2>
-      <p class="section-sub">Desktop parity with mobile ShoutKit features, backed by strict workspace lints and zero unsafe Rust.</p>
+      <p class="section-sub">Everything you need to find a station and leave it on.</p>
       <div class="grid">
         <article class="card">
-          <span class="tag">Desktop UI</span>
-          <h3>Liquid Glass &amp; Native Menus</h3>
-          <p>macOS <code>Blurred</code> window chrome with optional borderless titlebar, native app menus, dark slate palette, and crisp keyboard navigation.</p>
+          <span class="tag">Discover</span>
+          <h3>Thousands of stations</h3>
+          <p>Start with featured and popular stations, choose a genre, or search the community-run Radio Browser directory.</p>
         </article>
         <article class="card">
-          <span class="tag">Live Metadata</span>
-          <h3>ICY Titles &amp; Album Artwork</h3>
-          <p>Reads live <code>mpv</code> track updates across stream transitions, fetches album art via iTunes Search (with an off switch), and caches station favicons.</p>
+          <span class="tag">Now playing</span>
+          <h3>Song titles and artwork</h3>
+          <p>See the current song and its album cover when the station sends track titles. Artwork lookup can be turned off.</p>
         </article>
         <article class="card">
-          <span class="tag">OS Controls</span>
-          <h3>Control Center, SMTC &amp; MPRIS</h3>
-          <p>Integrates natively with macOS Now Playing, Windows System Media Transport Controls (<code>souvlaki</code>), and Linux MPRIS D-Bus + <code>notify-send</code>.</p>
+          <span class="tag">Controls</span>
+          <h3>Works with your media keys</h3>
+          <p>Shows up in Now Playing on macOS, the media controls on Windows, and MPRIS players on Linux.</p>
         </article>
         <article class="card">
-          <span class="tag">Playback Tools</span>
-          <h3>5-Band EQ &amp; Sleep Timer</h3>
-          <p>Switch between Normal, Warm, Bright, Bass, and Vocal EQ curves or set a 15–60 minute countdown timer directly in the player and Settings.</p>
+          <span class="tag">Listening</span>
+          <h3>Sleep timer and equalizer</h3>
+          <p>Stop after 15, 30, 60 or 90 minutes. Choose the Flat, Bass, Vocal or Treble sound.</p>
         </article>
         <article class="card">
-          <span class="tag">Portability</span>
-          <h3>Native Import &amp; Backup</h3>
-          <p>Open <code>.pls</code>, <code>.m3u</code>, <code>.m3u8</code>, or <code>.json</code> playlists and save backups using native OS file dialogs, sharing one <code>stations.json</code> with CLI and tray.</p>
+          <span class="tag">Library</span>
+          <h3>Take your stations with you</h3>
+          <p>Import <code>.pls</code>, <code>.m3u</code>, <code>.m3u8</code> or <code>.json</code> files and save a backup whenever you like.</p>
         </article>
         <article class="card">
           <span class="tag">Privacy</span>
-          <h3>Zero Telemetry &amp; Local History</h3>
-          <p>Recent Stations and Heard Tracks stay on disk. Built-in Open Source Licenses inspector and <code>cargo-deny</code> license/advisory enforcement.</p>
+          <h3>Your listening stays yours</h3>
+          <p>No analytics and no account. Recent stations and heard tracks are kept only on your computer, and you can clear them.</p>
         </article>
       </div>
     </section>
 
+    <section id="shortcuts">
+      <h2>Keyboard shortcuts</h2>
+      <p class="section-sub">On Linux and Windows, use Ctrl where this list says ⌘.</p>
+      <dl class="keys">
+        <div><dt><kbd>Space</kbd></dt><dd>Play or stop</dd></div>
+        <div><dt><kbd>←</kbd><kbd>→</kbd></dt><dd>Previous or next station</dd></div>
+        <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Move through the list</dd></div>
+        <div><dt><kbd>Enter</kbd></dt><dd>Play the selected station</dd></div>
+        <div><dt><kbd>⌘F</kbd></dt><dd>Search</dd></div>
+        <div><dt><kbd>⌘D</kbd></dt><dd>Save or remove the station</dd></div>
+        <div><dt><kbd>⌘1</kbd><kbd>⌘2</kbd><kbd>⌘3</kbd></dt><dd>Discover, Recent, Library</dd></div>
+        <div><dt><kbd>⌘,</kbd></dt><dd>Settings</dd></div>
+      </dl>
+    </section>
+
     <section id="core">
-      <h2>Shared Rust Core &amp; Reliability</h2>
-      <p class="section-sub">One verified engine across Desktop, CLI, Tray, iOS, and Android.</p>
+      <h2>Shared Rust core</h2>
+      <p class="section-sub">For developers: the same tested Rust code runs the desktop app, the command line player and the tray, with Swift and Kotlin bindings for other apps.</p>
       <div class="grid">
         <article class="card">
           <span class="tag">Multi-Platform</span>
@@ -584,8 +636,8 @@ radio-slate --tray</code></pre>
     </section>
 
     <section id="releases">
-      <h2>Release Channels</h2>
-      <p class="section-sub">Every release attaches verified <code>SHA256SUMS</code> and platform checksums for Linux x86-64, Fedora 44 RPM, macOS ARM64, Windows ARM64, and the <code>shoutkit-core</code> source crate.</p>
+      <h2>Release channels</h2>
+      <p class="section-sub">Every release attaches verified <code>SHA256SUMS</code> and platform checksums for Linux x86-64, Fedora 44 RPM, macOS ARM64, Windows x64 and ARM64, and the <code>shoutkit-core</code> source crate.</p>
       <div class="grid">
         <article class="card">
           <span class="tag">Stable (vX.Y.Z)</span>
@@ -606,19 +658,23 @@ radio-slate --tray</code></pre>
     </section>
 
     <section id="faq">
-      <h2>Frequently Asked Questions</h2>
+      <h2>Questions</h2>
       <div class="faq-list">
         <details>
-          <summary>Why do I install mpv or ffplay separately?</summary>
-          <p>Radio Slate delegates audio decoding and stream transport to your system's <code>mpv</code> (0.32+, recommended) or <code>ffplay</code> so codecs stay maintained by Homebrew, DNF, APT, or your trusted Windows build without bundling large LGPL/GPL binaries.</p>
+          <summary>What does ShoutKit send over the internet?</summary>
+          <p>When it opens, ShoutKit gets the list of popular stations from Radio Browser and loads station logos from the stations' own sites. Your searches and genre choices also go to Radio Browser, and playing a station connects to that station. If artwork lookup is on, the artist and song title go to Apple to find the cover. Checking for updates asks GitHub, and only happens when you choose it. Nothing is sent to us.</p>
         </details>
         <details>
-          <summary>Do ShoutKit GPUI, the CLI, and the Linux tray share one library?</summary>
+          <summary>Why do I install mpv or ffplay separately?</summary>
+          <p>They do the audio decoding. Installing them yourself means Homebrew, DNF or APT keeps them up to date, and ShoutKit stays small.</p>
+        </details>
+        <details>
+          <summary>Do the desktop app, command line player and tray share one library?</summary>
           <p>Yes. Bookmarks and imports write atomically to the same <code>radio-slate/stations.json</code> file under <code>$XDG_CONFIG_HOME</code> / <code>~/.config</code> on Linux, <code>~/Library/Application Support</code> on macOS, or <code>%APPDATA%</code> on Windows.</p>
         </details>
         <details>
           <summary>Are prebuilt macOS and Windows archives signed?</summary>
-          <p>CI release archives are not Apple Developer ID notarized or Authenticode signed. When building locally on macOS via <code>scripts/install-macos.sh</code>, the script automatically signs with your Keychain Developer identity when present.</p>
+          <p>Not yet. They are not notarized by Apple or signed for Windows, so your system may refuse to open them. If that happens, leave its protection on and build from source instead. Every download comes with a checksum you can verify.</p>
         </details>
       </div>
     </section>
@@ -636,28 +692,46 @@ radio-slate --tray</code></pre>
     </footer>
   </main>
 
+  <p id="copy-status" class="sr-only" role="status"></p>
+
   <script>
-    const tabs = document.querySelectorAll('[role="tab"]');
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
     const panels = document.querySelectorAll('[role="tabpanel"]');
-    tabs.forEach((tab) => {
-      tab.addEventListener('click', () => {
-        tabs.forEach((t) => t.setAttribute('aria-selected', 'false'));
-        panels.forEach((p) => p.classList.remove('active'));
-        tab.setAttribute('aria-selected', 'true');
-        document.getElementById(tab.getAttribute('aria-controls')).classList.add('active');
+    const select = (tab, focus) => {
+      tabs.forEach((t) => {
+        t.setAttribute('aria-selected', String(t === tab));
+        t.tabIndex = t === tab ? 0 : -1;
+      });
+      panels.forEach((p) => p.classList.toggle('active', p.id === tab.getAttribute('aria-controls')));
+      if (focus) tab.focus();
+    };
+    tabs.forEach((tab, i) => {
+      tab.addEventListener('click', () => select(tab));
+      tab.addEventListener('keydown', (e) => {
+        const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        select(tabs[(to + tabs.length) % tabs.length], true);
       });
     });
 
+    // Open on the visitor's own system; macOS is already selected.
+    const agent = navigator.userAgent;
+    if (/Windows/.test(agent)) select(document.getElementById('tab-windows'));
+    else if (/Linux/.test(agent) && !/Android/.test(agent)) select(document.getElementById('tab-linux'));
+
+    const status = document.getElementById('copy-status');
     document.querySelectorAll('.copy-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const text = btn.getAttribute('data-copy');
-        if (!text) return;
+        let message = 'Copied';
         try {
-          await navigator.clipboard.writeText(text);
-          const prev = btn.textContent;
-          btn.textContent = 'Copied';
-          setTimeout(() => { btn.textContent = prev; }, 1600);
-        } catch (_) {}
+          await navigator.clipboard.writeText(btn.dataset.copy);
+        } catch (_) {
+          message = 'Copy failed';
+        }
+        btn.textContent = message;
+        status.textContent = message;
+        setTimeout(() => { btn.textContent = 'Copy'; status.textContent = ''; }, 1600);
       });
     });
   </script>

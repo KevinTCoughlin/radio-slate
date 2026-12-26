@@ -117,10 +117,18 @@ pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageKind> {
         return Some(ImageKind::Bmp);
     }
     let head = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
-    let prefix = std::str::from_utf8(&head[..head.len().min(256)])
-        .ok()?
-        .trim_start()
-        .to_ascii_lowercase();
+    let window = &head[..head.len().min(256)];
+    let valid = match std::str::from_utf8(window) {
+        Ok(text) => text,
+        // Truncating at 256 bytes can split a multi-byte UTF-8 character;
+        // accept the valid prefix before the split while still rejecting
+        // genuinely malformed UTF-8 or a truncated short input.
+        Err(err) if head.len() > window.len() && err.error_len().is_none() => {
+            std::str::from_utf8(&window[..err.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    let prefix = valid.trim_start().to_ascii_lowercase();
     if prefix.starts_with("<svg") || (prefix.starts_with("<?xml") && prefix.contains("<svg")) {
         return Some(ImageKind::Svg);
     }
@@ -186,5 +194,44 @@ mod tests {
             Some("text/plain"),
             b"<svg viewBox=\"0 0 24 24\">"
         ));
+    }
+
+    #[test]
+    fn sniffs_utf8_svg_when_multibyte_char_straddles_256_byte_window() {
+        // Place a 3-byte UTF-8 em-dash ('—') at byte index 255..258 so slicing
+        // at byte 256 cuts right through the middle of the character.
+        let mut svg = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- ");
+        svg.push_str(&"a".repeat(255 - svg.len()));
+        svg.push('—');
+        svg.push_str(" --><rect width=\"10\" height=\"10\"/></svg>");
+        assert!(svg.len() > 256);
+        assert!(!svg.is_char_boundary(256));
+
+        assert_eq!(
+            detect_image(svg.as_bytes()).map(|(kind, _)| kind),
+            Some(ImageKind::Svg)
+        );
+
+        // XML-prolog SVG with a UTF-8 BOM and a 4-byte emoji straddling byte 256.
+        let mut xml_svg = Vec::from(UTF8_BOM);
+        let mut body = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg><!-- ");
+        body.push_str(&"b".repeat(254 - body.len()));
+        body.push('🎵');
+        body.push_str(" --></svg>");
+        assert!(!body.is_char_boundary(256));
+        xml_svg.extend_from_slice(body.as_bytes());
+        assert_eq!(
+            detect_image(&xml_svg).map(|(kind, _)| kind),
+            Some(ImageKind::Svg)
+        );
+
+        // Genuinely invalid UTF-8 bytes or a short truncated sequence must still be rejected.
+        let mut invalid = b"<svg><!-- ".to_vec();
+        invalid.extend_from_slice(&[0xFF, 0xFE]);
+        invalid.extend_from_slice(&vec![b'x'; 300]);
+        assert!(detect_image(&invalid).is_none());
+
+        let short_truncated = b"<svg><!-- \xE2\x80";
+        assert!(detect_image(short_truncated).is_none());
     }
 }

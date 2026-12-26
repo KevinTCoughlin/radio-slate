@@ -5572,7 +5572,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radio-slate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -5590,6 +5590,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shoutkit-core",
+ "signal-hook",
  "souvlaki",
  "tempfile",
  "thiserror 2.0.21",
@@ -6514,7 +6515,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shoutkit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6523,11 +6524,21 @@ dependencies = [
 
 [[package]]
 name = "shoutkit-core-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "shoutkit-core",
  "thiserror 2.0.21",
  "uniffi",
+]
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
 ]
 
 [[package]]

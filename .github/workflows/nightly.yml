@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -29,10 +30,10 @@ jobs:
       short-sha: ${{ steps.check.outputs.short_sha }}
       commit-sha: ${{ steps.check.outputs.commit_sha }}
     steps:
-      - name: Check out main
+      # Use the same event commit as the reusable build pipeline.
+      - name: Check out the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           persist-credentials: false
       - name: Check whether main moved since the last nightly
         id: check
@@ -70,6 +71,7 @@ jobs:
     uses: ./.github/workflows/release-pipeline.yml
     with:
       release_version: ${{ needs.prepare.outputs.release-version }}
+    secrets: inherit
 
   publish:
     if: needs.prepare.outputs.should-run == 'true'
@@ -88,10 +90,7 @@ jobs:
       - name: Require verified artifact and main ancestry
         env:
           VERIFIED_ARTIFACT_ID: ${{ needs.pipeline.outputs.artifact-id }}
-        run: |
-          test -n "$VERIFIED_ARTIFACT_ID"
-          git fetch origin main --depth=1
-          git merge-base --is-ancestor HEAD FETCH_HEAD
+        run: bash scripts/verify-release-ancestry.sh
       - name: Download verified release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -104,7 +103,12 @@ jobs:
           SHORT_SHA: ${{ needs.prepare.outputs.short-sha }}
           COMMIT_SHA: ${{ needs.prepare.outputs.commit-sha }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.release-version }}
+          MACOS_SIGNED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
         run: |
+          macos="macOS ARM64 app is ad-hoc signed (not Developer ID notarized)"
+          if [[ "$MACOS_SIGNED" == "true" ]]; then
+            macos="macOS ARM64 app is Developer ID signed and notarized"
+          fi
           title="Nightly (${RELEASE_DATE} · ${SHORT_SHA})"
           recent_commits=$(git log -n 10 --pretty=format:'- %h %s')
           notes=$(printf '%s\n' \
@@ -115,7 +119,7 @@ jobs:
             "" \
             "### Notes" \
             "- Verify downloads with \`SHA256SUMS\`." \
-            "- macOS ARM64 app is ad-hoc signed (not Developer ID notarized); Windows ARM64 binary is unsigned; Fedora 44 RPM is unsigned." \
+            "- ${macos}; Windows binaries are unsigned; Fedora 44 RPM is unsigned." \
             "- Install \`mpv\` or \`ffplay\` separately for portable desktop/CLI bundles.")
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \

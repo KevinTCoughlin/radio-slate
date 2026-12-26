@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     core::{metadata::AudioTrackInfo, playback::EqualizerPreset},
     domain::Station,
-    infrastructure::storage::{APP_DIR, atomic_write, config_root, state_root},
+    infrastructure::storage::{APP_DIR, atomic_write, config_root, move_aside, state_root},
 };
 
 pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
@@ -25,8 +26,9 @@ fn default_window_glass() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
+/// Keep the standard window controls until someone asks for a bare window.
 fn default_hide_titlebar() -> bool {
-    cfg!(target_os = "macos")
+    false
 }
 
 /// Preferred color appearance for the desktop UI.
@@ -52,23 +54,19 @@ impl AppearanceMode {
     }
 }
 
+/// The user's settings. A key missing from the file has its default value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub volume_percent: u8,
     pub default_station_url: String,
     pub tray_autoplay: bool,
     pub tray_icon: String,
-    #[serde(default = "default_fetch_album_artwork")]
     pub fetch_album_artwork: bool,
-    #[serde(default)]
     pub equalizer_preset: EqualizerPreset,
-    #[serde(default = "default_window_glass")]
     pub window_glass: bool,
-    #[serde(default = "default_hide_titlebar")]
     pub hide_titlebar: bool,
-    #[serde(default)]
     pub appearance: AppearanceMode,
-    #[serde(default)]
     pub include_prereleases: bool,
 }
 
@@ -157,6 +155,52 @@ impl AppState {
         self.heard_tracks.truncate(MAX_HEARD_TRACKS);
         true
     }
+
+    fn sanitized(mut self) -> Self {
+        self.last_station_url = self.last_station_url.and_then(|url| {
+            let trimmed = url.trim();
+            Station::new("_", trimmed, "_")
+                .is_ok()
+                .then(|| trimmed.to_owned())
+        });
+
+        let mut seen_urls = HashSet::new();
+        let mut recent = Vec::with_capacity(self.recent_stations.len().min(MAX_RECENT_STATIONS));
+        for mut station in self.recent_stations {
+            station.normalize();
+            if station.validate().is_ok() && seen_urls.insert(station.url.clone()) {
+                recent.push(station);
+                if recent.len() >= MAX_RECENT_STATIONS {
+                    break;
+                }
+            }
+        }
+        self.recent_stations = recent;
+
+        let mut heard = Vec::with_capacity(self.heard_tracks.len().min(MAX_HEARD_TRACKS));
+        for entry in self.heard_tracks {
+            let title = entry.title.trim();
+            if title.is_empty() {
+                continue;
+            }
+            heard.push(HeardTrack {
+                title: title.to_owned(),
+                artist: entry
+                    .artist
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                station_name: entry.station_name.trim().to_owned(),
+            });
+            if heard.len() >= MAX_HEARD_TRACKS {
+                break;
+            }
+        }
+        self.heard_tracks = heard;
+
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,14 +263,39 @@ impl FileStore {
     }
 
     pub fn load_config_or_default(&self) -> AppConfig {
-        self.load_config().unwrap_or_else(|_| AppConfig::default())
+        self.load_config().unwrap_or_default()
+    }
+
+    /// The settings, or the defaults and the reason the file could not be used.
+    /// Callers show the reason, so settings never reset without a word.
+    pub fn load_config_with_warning(&self) -> (AppConfig, Option<String>) {
+        match self.load_config() {
+            Ok(config) => (config, None),
+            Err(error) => (AppConfig::default(), Some(format!("{error:#}"))),
+        }
     }
 
     pub fn load_state_or_default(&self) -> AppState {
         self.load_state().unwrap_or_default()
     }
 
+    /// Save the settings. A file that could not be loaded, such as one with a
+    /// typo from a hand edit, is first renamed to `config.json.bak` (or a
+    /// timestamped `.bak`), so it is never overwritten.
     pub fn save_config(&self, config: &AppConfig) -> anyhow::Result<()> {
+        if let Err(error) = self.load_config() {
+            let backup = move_aside(&self.config_path).with_context(|| {
+                format!(
+                    "failed backing up unreadable {}",
+                    self.config_path.display()
+                )
+            })?;
+            tracing::warn!(
+                error = format!("{error:#}"),
+                backup = %backup.display(),
+                "kept a copy of settings that could not be read"
+            );
+        }
         self.write_json(&self.config_path, config)
     }
 
@@ -241,7 +310,9 @@ impl FileStore {
 
         let raw = fs::read_to_string(&self.config_path)
             .with_context(|| format!("failed reading {}", self.config_path.display()))?;
-        let parsed = serde_json::from_str::<AppConfig>(&raw)
+        // Some editors add a byte order mark.
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let parsed = serde_json::from_str::<AppConfig>(raw)
             .with_context(|| format!("failed parsing {}", self.config_path.display()))?;
         Ok(parsed.sanitized())
     }
@@ -253,8 +324,9 @@ impl FileStore {
 
         let raw = fs::read_to_string(&self.state_path)
             .with_context(|| format!("failed reading {}", self.state_path.display()))?;
-        serde_json::from_str::<AppState>(&raw)
-            .with_context(|| format!("failed parsing {}", self.state_path.display()))
+        let parsed = serde_json::from_str::<AppState>(&raw)
+            .with_context(|| format!("failed parsing {}", self.state_path.display()))?;
+        Ok(parsed.sanitized())
     }
 
     fn write_json<T: Serialize>(&self, path: &Path, payload: &T) -> anyhow::Result<()> {
@@ -340,6 +412,70 @@ mod tests {
     }
 
     #[test]
+    fn partial_config_keeps_its_values_and_defaults_the_rest() {
+        let root = unique_path("partial");
+        fs::create_dir_all(&root).unwrap();
+        let store = FileStore::with_paths(root.join("config.json"), root.join("state.json"));
+        fs::write(
+            root.join("config.json"),
+            "\u{feff}{\"appearance\":\"dark\"}",
+        )
+        .unwrap();
+
+        let (config, warning) = store.load_config_with_warning();
+
+        assert_eq!(warning, None);
+        assert_eq!(
+            config,
+            AppConfig {
+                appearance: AppearanceMode::Dark,
+                ..AppConfig::default()
+            }
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saving_over_an_unreadable_config_backs_it_up() {
+        let root = unique_path("unreadable");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let backup = root.join("config.json.bak");
+        let store = FileStore::with_paths(path.clone(), root.join("state.json"));
+        let typo = r#"{"volume_percent":42,"appearance":"drak"}"#;
+        fs::write(&path, typo).unwrap();
+
+        let (config, warning) = store.load_config_with_warning();
+        assert_eq!(config, AppConfig::default());
+        assert!(warning.unwrap().contains("drak"));
+        // Loading leaves the file where the user can fix it.
+        assert_eq!(fs::read_to_string(&path).unwrap(), typo);
+        assert!(!backup.exists());
+
+        store.save_config(&config).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), typo);
+        assert_eq!(store.load_config().unwrap(), config);
+
+        // A second bad file does not replace the first backup.
+        fs::write(&path, "{").unwrap();
+        store.save_config(&config).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), typo);
+        let backups = fs::read_dir(&root)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".bak")
+            })
+            .count();
+        assert_eq!(backups, 2);
+
+        // Saving over a good file makes no backup.
+        store.save_config(&config).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn legacy_config_defaults_appearance_and_prereleases() {
         let legacy_json = r#"{
             "volume_percent": 55,
@@ -367,5 +503,107 @@ mod tests {
             let decoded: AppearanceMode = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, mode);
         }
+    }
+
+    #[test]
+    fn load_state_sanitizes_recent_stations_and_caps_history() {
+        let root = unique_path("sanitize-state");
+        fs::create_dir_all(&root).unwrap();
+        let state_path = root.join("state.json");
+        let store = FileStore::with_paths(root.join("config.json"), state_path.clone());
+
+        let mut recent = vec![
+            serde_json::json!({
+                "id": "station-valid",
+                "name": " KEXP ",
+                "url": " https://kexp.streamguys1.com/kexp160.aac ",
+                "genre": " eclectic ",
+                "favicon": "https://user:secret@kexp.org/logo.png"
+            }),
+            serde_json::json!({
+                "id": "station-valid-dup",
+                "name": "KEXP Duplicate",
+                "url": "https://kexp.streamguys1.com/kexp160.aac",
+                "genre": "eclectic"
+            }),
+            serde_json::json!({
+                "id": "station-file",
+                "name": "Local File",
+                "url": "file:///etc/passwd",
+                "genre": "bad"
+            }),
+            serde_json::json!({
+                "id": "station-flag",
+                "name": "Flag Injection",
+                "url": "--script=/tmp/evil.lua",
+                "genre": "bad"
+            }),
+            serde_json::json!({
+                "id": "station-ctrl",
+                "name": "Bad\nName",
+                "url": "https://example.test/ctrl",
+                "genre": "bad"
+            }),
+        ];
+        for i in 0..30 {
+            recent.push(serde_json::json!({
+                "id": format!("station-extra-{i}"),
+                "name": format!("Extra {i}"),
+                "url": format!("https://extra{i}.example.test/live"),
+                "genre": "jazz",
+                "favicon": format!("https://extra{i}.example.test/icon.png")
+            }));
+        }
+
+        let mut heard = vec![
+            serde_json::json!({
+                "title": "   ",
+                "artist": "Nobody",
+                "station_name": "KEXP"
+            }),
+            serde_json::json!({
+                "title": " Weird Fishes ",
+                "artist": " Radiohead ",
+                "station_name": " KEXP "
+            }),
+        ];
+        for i in 0..105 {
+            heard.push(serde_json::json!({
+                "title": format!("Song {i}"),
+                "artist": null,
+                "station_name": "KEXP"
+            }));
+        }
+
+        let payload = serde_json::json!({
+            "last_station_url": "file:///etc/passwd",
+            "recent_stations": recent,
+            "heard_tracks": heard
+        });
+        fs::write(&state_path, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+
+        let loaded = store.load_state().unwrap();
+        assert_eq!(loaded.last_station_url, None);
+        assert_eq!(loaded.recent_stations.len(), super::MAX_RECENT_STATIONS);
+        assert_eq!(loaded.recent_stations[0].name, "KEXP");
+        assert_eq!(
+            loaded.recent_stations[0].url,
+            "https://kexp.streamguys1.com/kexp160.aac"
+        );
+        assert_eq!(loaded.recent_stations[0].genre, "eclectic");
+        assert_eq!(loaded.recent_stations[0].favicon, None);
+        assert!(loaded.recent_stations.iter().all(|s| s.validate().is_ok()));
+        assert!(
+            loaded
+                .recent_stations
+                .iter()
+                .all(|s| s.name != "KEXP Duplicate")
+        );
+        assert_eq!(loaded.heard_tracks.len(), super::MAX_HEARD_TRACKS);
+        assert_eq!(loaded.heard_tracks[0].title, "Weird Fishes");
+        assert_eq!(loaded.heard_tracks[0].artist.as_deref(), Some("Radiohead"));
+        assert_eq!(loaded.heard_tracks[0].station_name, "KEXP");
+
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -1,10 +1,13 @@
-# cargo-deny 0.22 (the version pinned in CI). Checked for the Ubuntu
-# x86_64 graph, which is the gtk/glib stack this crate actually builds.
-# macOS-only dependencies of notify-rust are outside that graph; there is
-# no macOS CI job.
+# cargo-deny 0.22 (the version pinned in CI). Checked for every platform that
+# has a release build.
 
 [graph]
-targets = ["x86_64-unknown-linux-gnu"]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc",
+]
 all-features = true
 
 [advisories]
@@ -38,6 +41,11 @@ allow = [
 ]
 # Limit the additional licenses to the crates pulled in by the GPUI desktop.
 exceptions = [
+    # Runs while building for macOS; none of it is shipped.
+    { crate = "cbindgen", allow = ["MPL-2.0"] },
+    # Windows-only and under crates that only macOS and Linux use, so it shows
+    # up when the platforms are checked together but is not built for any.
+    { crate = "dwrote", allow = ["MPL-2.0"] },
     { crate = "enum-iterator", allow = ["0BSD"] },
     { crate = "enum-iterator-derive", allow = ["0BSD"] },
     { crate = "arrayref", allow = ["BSD-2-Clause"] },

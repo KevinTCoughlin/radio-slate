@@ -1,4 +1,4 @@
-ShoutKit for Windows 11 on ARM64
+ShoutKit for Windows 11
 
 This is a portable ZIP, not an installer. The executable is not Authenticode
 signed. Keep Windows security protections enabled. If your system or policy

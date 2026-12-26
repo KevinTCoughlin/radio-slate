@@ -41,6 +41,8 @@ impl InstallTarget {
             Self::MacOsAppBundle(path) => path,
             #[cfg(target_os = "linux")]
             Self::LinuxBinary(path) => path,
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            _ => unreachable!("no install target exists on this platform"),
         }
     }
 }
@@ -288,18 +290,20 @@ fn download_https_to_file(url: &str, dest: &Path, max_bytes: u64, timeout_secs: 
 }
 
 fn compute_file_sha256(path: &Path) -> Result<String> {
+    // Read through stdin: given a path with a backslash, as on Windows, these
+    // tools escape the name and put a backslash before the digest.
+    let file = fs::File::open(path).context("failed opening update for checksum")?;
+
     #[cfg(target_os = "macos")]
     let output = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
-        .arg(path)
-        .stdin(Stdio::null())
+        .stdin(file)
         .output()
         .context("failed running shasum")?;
 
     #[cfg(not(target_os = "macos"))]
     let output = Command::new("sha256sum")
-        .arg(path)
-        .stdin(Stdio::null())
+        .stdin(file)
         .output()
         .context("failed running sha256sum")?;
 
@@ -332,6 +336,8 @@ fn install_verified_archive(archive_path: &Path, target: &InstallTarget) -> Resu
             install_linux_tarball(archive_path, dest_exe)?;
             Ok(dest_exe.clone())
         }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        _ => bail!("cannot install {} on this platform", archive_path.display()),
     }
 }
 
@@ -510,13 +516,12 @@ fn install_linux_tarball(archive_path: &Path, dest_exe: &Path) -> Result<()> {
         .context("failed running tar to extract update")?;
     ensure!(status.success(), "tar extraction failed with {status}");
 
-    let extracted_bin = [
-        extract_dir.path().join("shoutkit"),
-        extract_dir.path().join("shoutkit").join("shoutkit"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-    .ok_or_else(|| anyhow!("update tarball did not contain a shoutkit executable"))?;
+    // The layout made by scripts/package-shoutkit.sh.
+    let extracted_bin = extract_dir.path().join("shoutkit/bin/shoutkit");
+    ensure!(
+        extracted_bin.is_file(),
+        "update archive is missing shoutkit/bin/shoutkit"
+    );
 
     let parent = dest_exe
         .parent()
@@ -542,13 +547,42 @@ mod tests {
     #[test]
     fn compute_file_sha256_matches_known_digest() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sample.bin");
+        let name = if cfg!(windows) {
+            "sample.bin"
+        } else {
+            r"sam\ple.bin"
+        };
+        let file = dir.path().join(name);
         fs::write(&file, b"shoutkit-update-test").unwrap();
-        let digest = compute_file_sha256(&file).unwrap();
-        assert_eq!(digest.len(), 64);
-        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
-        // Re-running produces identical lowercase digest.
-        assert_eq!(digest, compute_file_sha256(&file).unwrap());
+        assert_eq!(
+            compute_file_sha256(&file).unwrap(),
+            "9157ead5c40667ad6fd42ed2756253b0b8a516f114f5f5aa1397cc9fef0971e7"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_install_replaces_the_binary_from_a_packaged_release() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let new_exe = dir.path().join("new-build");
+        fs::write(&new_exe, b"new-binary").unwrap();
+        let archive = dir.path().join("shoutkit-linux-x86_64.tar.gz");
+        let packaged = Command::new("bash")
+            .arg("scripts/package-shoutkit.sh")
+            .args([&new_exe, &archive])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .unwrap();
+        assert!(packaged.success());
+
+        let dest = dir.path().join("shoutkit");
+        fs::write(&dest, b"old-binary").unwrap();
+        install_linux_tarball(&archive, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new-binary");
+        let mode = fs::metadata(&dest).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[cfg(target_os = "macos")]

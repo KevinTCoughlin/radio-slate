@@ -89,12 +89,31 @@ pub fn parse_m3u(text: &str) -> Vec<String> {
 pub fn parse_xspf(text: &str) -> Vec<String> {
     let body = strip_xml_comments(text);
     let bytes = body.as_bytes();
-    let tracks = first_tag(bytes, b"<tracklist", 0, bytes.len());
-    let mut tag_end = NextByte::new(b'>', bytes.len());
+    let (mut cursor, limit) = match first_tag(bytes, b"<tracklist", 0, bytes.len()) {
+        Some(open) => {
+            let mut open_end = NextByte::new(b'>', bytes.len());
+            let Some(end) = open_end.index_from(bytes, open + b"<tracklist".len()) else {
+                return Vec::new();
+            };
+            if bytes[end - 1] == b'/' {
+                return Vec::new();
+            }
+            let start = end + 1;
+            let limit = next_close_tag(bytes, b"</tracklist", start)
+                .map_or(bytes.len(), |(close_start, _)| close_start);
+            (start, limit)
+        }
+        // A <playlist> without a <trackList> has no tracks; do not fall back to
+        // scanning the playlist-level <location> element.
+        None if first_tag(bytes, b"<playlist", 0, bytes.len()).is_some() => return Vec::new(),
+        None => (0, bytes.len()),
+    };
+    let slice = &bytes[..limit];
+    let mut tag_end = NextByte::new(b'>', limit);
     let mut urls = Vec::new();
-    let mut cursor = tracks.unwrap_or(0);
-    while let Some(content_start) = next_location_open(bytes, cursor, &mut tag_end) {
-        let Some((close_start, close_end)) = next_location_close(bytes, content_start) else {
+    while let Some(content_start) = next_location_open(slice, cursor, &mut tag_end) {
+        let Some((close_start, close_end)) = next_close_tag(slice, b"</location", content_start)
+        else {
             break;
         };
         let url = unwrap_cdata(&body[content_start..close_start]);
@@ -185,19 +204,26 @@ pub fn sniff_format(text: &str) -> PlaylistFormat {
     if has_literal(bytes, head, b"#extm3u") && head + 7 <= head_end {
         return PlaylistFormat::M3u;
     }
-    if first_tag(bytes, b"<asx", head, head_end).is_some() {
+    // Like the XML parsers, ignore commented-out markup when choosing a format.
+    let xml = strip_xml_comments(&text[start..]);
+    let xml_head_end = xml
+        .char_indices()
+        .nth(SNIFF_LENGTH)
+        .map_or(xml.len(), |(offset, _)| offset);
+    let xml = xml.as_bytes();
+    if first_tag(xml, b"<asx", 0, xml_head_end).is_some() {
         return PlaylistFormat::Asx;
     }
-    if first_tag(bytes, b"<playlist", head, head_end).is_some() {
+    if first_tag(xml, b"<playlist", 0, xml_head_end).is_some() {
         return PlaylistFormat::Xspf;
     }
     if has_pls_key_line(bytes, start) {
         return PlaylistFormat::Pls;
     }
-    if next_asx_attributes(bytes, start).is_some() {
+    if next_asx_attributes(xml, 0).is_some() {
         return PlaylistFormat::Asx;
     }
-    if first_tag(bytes, b"<location", start, bytes.len()).is_some() {
+    if first_tag(xml, b"<location", 0, xml.len()).is_some() {
         return PlaylistFormat::Xspf;
     }
     PlaylistFormat::M3u
@@ -282,12 +308,16 @@ fn index_of(bytes: &[u8], literal: &[u8], start: usize, end: usize) -> Option<us
     })
 }
 
-/// The first `name` followed by white space or `>`, in `[start, end)`.
+/// The first `name` followed by white space, `>`, or `/>`, in `[start, end)`.
 fn first_tag(bytes: &[u8], name: &[u8], start: usize, end: usize) -> Option<usize> {
     let mut search = start;
     while let Some(open) = index_of(bytes, name, search, end) {
         let after = open + name.len();
-        if after < end && (bytes[after] == b'>' || is_space(bytes[after])) {
+        if after < end
+            && (bytes[after] == b'>'
+                || is_space(bytes[after])
+                || (bytes[after] == b'/' && after + 1 < end && bytes[after + 1] == b'>'))
+        {
             return Some(open);
         }
         search = open + 1;
@@ -380,9 +410,8 @@ fn has_pls_key_line(bytes: &[u8], start: usize) -> bool {
     false
 }
 
-/// Just past the `>` of the next `<location>` open tag at or after `start`:
-/// what `<location(?:\s[^>]{0,200})?>` matches, without rescanning from every
-/// `<location `.
+/// Just past the `>` of the next non-self-closing `<location>` open tag at or
+/// after `start`, without rescanning from every `<location `.
 fn next_location_open(bytes: &[u8], start: usize, tag_end: &mut NextByte) -> Option<usize> {
     let mut search = start;
     while let Some(open) = index_of(bytes, b"<location", search, bytes.len()) {
@@ -393,22 +422,29 @@ fn next_location_open(bytes: &[u8], start: usize, tag_end: &mut NextByte) -> Opt
             return Some(end + 1);
         }
         if is_space(bytes[after]) && end - (after + 1) <= MAX_LOCATION_ATTRIBUTES {
-            return Some(end + 1);
+            if bytes[end - 1] != b'/' {
+                return Some(end + 1);
+            }
+            // An empty element has no text or closing tag to scan for.
+            search = end + 1;
+        } else {
+            search = after;
         }
-        search = after;
     }
     None
 }
 
-/// The next `</location\s*>` at or after `start`, as its start and its end.
-fn next_location_close(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+/// The next closing `tag` (such as `</location` or `</tracklist`) followed by
+/// optional ASCII white space and `>`, at or after `start`, as its start and
+/// its end.
+fn next_close_tag(bytes: &[u8], tag: &[u8], start: usize) -> Option<(usize, usize)> {
     let mut search = start;
-    while let Some(close) = index_of(bytes, b"</location", search, bytes.len()) {
-        let end = skip_spaces(bytes, close + 10, bytes.len());
+    while let Some(close) = index_of(bytes, tag, search, bytes.len()) {
+        let end = skip_spaces(bytes, close + tag.len(), bytes.len());
         if end < bytes.len() && bytes[end] == b'>' {
             return Some((close, end + 1));
         }
-        search = close + 1;
+        search = end;
     }
     None
 }
@@ -488,8 +524,8 @@ fn attribute_value(
     }
 }
 
-/// A `<location>`'s text: the inside of a CDATA section as it is, or anything
-/// else with its references decoded.
+/// A `<location>`'s text: the trimmed inside of a CDATA section as it is, or
+/// anything else with its references decoded and trimmed.
 fn unwrap_cdata(text: &str) -> String {
     let trimmed = text.trim();
     // Case-sensitive, as XML is.
@@ -497,8 +533,8 @@ fn unwrap_cdata(text: &str) -> String {
         .strip_prefix("<![CDATA[")
         .and_then(|inner| inner.strip_suffix("]]>"))
     {
-        Some(inner) => inner.to_string(),
-        None => decode_xml_text(trimmed),
+        Some(inner) => inner.trim().to_string(),
+        None => decode_xml_text(trimmed).trim().to_string(),
     }
 }
 
