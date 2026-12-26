@@ -23,6 +23,10 @@ if ($offset -lt 0 -or $offset -gt $pe.Length - 6 -or
     [BitConverter]::ToUInt16($pe, $offset + 4) -ne 0xaa64) {
     throw 'Expected an ARM64 PE executable'
 }
+# Windows does not come with this DLL, so the app would not start everywhere.
+if ([Text.Encoding]::ASCII.GetString($pe).Contains('VCRUNTIME140.dll')) {
+    throw 'Expected a statically linked C runtime (see .cargo/config.toml)'
+}
 
 $Destination = (New-Item -Path $Destination -ItemType Directory -Force).FullName
 $filename = "shoutkit-v$Version-windows-arm64.zip"
@@ -32,13 +36,13 @@ $root = Join-Path $stage 'ShoutKit'
 try {
     New-Item -Path $root -ItemType Directory -Force | Out-Null
     Copy-Item -LiteralPath $Binary -Destination (Join-Path $root 'shoutkit.exe')
-    Copy-Item -LiteralPath LICENSE,assets/LICENSE-LUCIDE,assets/LICENSE-APACHE -Destination $root
+    Copy-Item -LiteralPath LICENSE,assets/LICENSE-LUCIDE,assets/LICENSE-APACHE,assets/LICENSES-THIRD-PARTY.txt -Destination $root
     Copy-Item -LiteralPath packaging/native/windows.txt -Destination (Join-Path $root 'START-HERE.txt')
     Compress-Archive -LiteralPath $root -DestinationPath $archive -Force
 
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $stage 'check')
     $extracted = Join-Path $stage 'check/ShoutKit'
-    foreach ($file in @('shoutkit.exe', 'LICENSE', 'LICENSE-LUCIDE', 'LICENSE-APACHE', 'START-HERE.txt')) {
+    foreach ($file in @('shoutkit.exe', 'LICENSE', 'LICENSE-LUCIDE', 'LICENSE-APACHE', 'LICENSES-THIRD-PARTY.txt', 'START-HERE.txt')) {
         if ((Get-FileHash -LiteralPath (Join-Path $root $file)).Hash -ne
             (Get-FileHash -LiteralPath (Join-Path $extracted $file)).Hash) {
             throw "Archive did not preserve $file"
