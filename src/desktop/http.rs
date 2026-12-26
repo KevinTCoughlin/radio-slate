@@ -8,10 +8,13 @@ use std::{
     io::Read,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
 };
 
 use anyhow::{Result, ensure};
-use radio_slate::infrastructure::process::curl_command;
+use radio_slate::infrastructure::process::CurlRequest;
+
+pub(crate) const USER_AGENT: &str = concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FetchPolicy {
@@ -70,28 +73,20 @@ impl BoundedFetch {
     }
 
     pub(crate) fn command(url: &str, policy: FetchPolicy) -> Result<Command> {
-        let mut command = curl_command()?;
-        command.args(["--disable", "--silent", "--fail", "--globoff"]);
-        let proto = if policy.allow_http {
-            "=https,http"
-        } else {
-            "=https"
-        };
-        if policy.follow_redirects {
-            command.args(["--location", "--max-redirs", "5", "--proto-redir", proto]);
+        let mut command = CurlRequest {
+            url,
+            allow_http: policy.allow_http,
+            follow_redirects: policy.follow_redirects,
+            timeout: Duration::from_secs(policy.timeout_secs),
+            user_agent: USER_AGENT,
         }
-        command.args(["--proto", proto, "--max-time"]);
-        command.arg(policy.timeout_secs.to_string());
-        command.arg("--max-filesize");
-        command.arg(policy.max_bytes.to_string());
+        .command()?;
+        command
+            .args(["--fail", "--max-filesize"])
+            .arg(policy.max_bytes.to_string());
         if let Some(accept) = policy.accept {
             command.args(["--header", &format!("Accept: {accept}")]);
         }
-        command.args([
-            "--user-agent",
-            concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
-        ]);
-        command.args(["--url", url]);
         Ok(command)
     }
 

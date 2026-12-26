@@ -10,12 +10,13 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use radio_slate::infrastructure::{ReleaseAsset, parse_sha256_manifest, process::curl_command};
+use radio_slate::infrastructure::{ReleaseAsset, parse_sha256_manifest, process::CurlRequest};
 
+use super::http::USER_AGENT;
 #[cfg(target_os = "macos")]
 use super::login_item;
 
@@ -243,33 +244,19 @@ fn download_https_to_file(url: &str, dest: &Path, max_bytes: u64, timeout_secs: 
         url.starts_with("https://"),
         "refusing non-HTTPS update download URL"
     );
-    let mut cmd = curl_command()?;
-    cmd.args([
-        "--disable",
-        "--silent",
-        "--show-error",
-        "--fail",
-        "--globoff",
-        "--location",
-        "--max-redirs",
-        "5",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-    ])
-    .arg(timeout_secs.to_string())
-    .arg("--max-filesize")
-    .arg(max_bytes.to_string())
-    .args([
-        "--user-agent",
-        concat!("ShoutKitDesktop/", env!("CARGO_PKG_VERSION")),
-        "--output",
-    ])
-    .arg(dest)
-    .arg(url)
-    .stdin(Stdio::null());
+    let mut cmd = CurlRequest {
+        url,
+        allow_http: false,
+        follow_redirects: true,
+        timeout: Duration::from_secs(timeout_secs),
+        user_agent: USER_AGENT,
+    }
+    .command()?;
+    cmd.args(["--show-error", "--fail", "--max-filesize"])
+        .arg(max_bytes.to_string())
+        .arg("--output")
+        .arg(dest)
+        .stdin(Stdio::null());
 
     let output = cmd.output().context("failed running curl")?;
     if !output.status.success() {

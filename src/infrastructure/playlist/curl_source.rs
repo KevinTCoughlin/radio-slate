@@ -26,18 +26,13 @@ use url::Url;
 
 use super::entries::{self, MAX_BYTES};
 use super::resolver::{PlaylistResponse, PlaylistSource};
-use crate::infrastructure::{
-    import_export::playlist_text,
-    process::{background_command, curl_command},
-};
+use crate::infrastructure::{import_export::playlist_text, process::CurlRequest};
 
 /// Most header bytes read across every response of one request, redirects
 /// included.
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 /// Bytes of the body checked for a NUL, which text never has and audio does.
 const BINARY_SNIFF_BYTES: usize = 512;
-/// Redirects followed, as browsers allow far more than a playlist needs.
-const MAX_REDIRECTS: &str = "5";
 /// Time `curl` gets past the deadline to exit on its own before it is killed.
 const KILL_GRACE: Duration = Duration::from_millis(250);
 /// How often the watchdog checks whether the request was abandoned.
@@ -71,35 +66,26 @@ impl CurlPlaylistSource {
     }
 
     fn command(&self, url: &Url, timeout: Duration) -> std::io::Result<Command> {
-        let mut command = match &self.program {
-            Some(program) => background_command(program),
-            None => curl_command()?,
+        let request = CurlRequest {
+            url: url.as_str(),
+            allow_http: true,
+            follow_redirects: true,
+            timeout,
+            user_agent: &self.user_agent,
         };
-        // `-q` must come first: it keeps a user's ~/.curlrc out of the request.
+        let mut command = match &self.program {
+            Some(program) => request.command_for(program),
+            None => request.command()?,
+        };
+        // No `--fail`: the response is judged by its headers.
         command
-            .arg("-q")
             .args([
-                "--silent",
-                "--location",
-                "--max-redirs",
-                MAX_REDIRECTS,
-                "--proto",
-                "=http,https",
-                "--proto-redir",
-                "=http,https",
-                "--globoff",
                 "--suppress-connect-headers",
                 "--dump-header",
                 "-",
                 "--output",
                 "-",
-                "--max-time",
             ])
-            .arg(format!("{:.3}", timeout.as_secs_f64().max(0.001)))
-            .arg("--user-agent")
-            .arg(&self.user_agent)
-            .arg("--url")
-            .arg(url.as_str())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
