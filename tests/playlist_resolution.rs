@@ -518,6 +518,11 @@ fn playlist_server() -> (String, Arc<Mutex<Vec<String>>>) {
             "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n".to_string(),
             vec![0xFF; 4096],
         ),
+        "/icy.pls" => Reply::Endless(
+            "ICY 200 OK\r\ncontent-type: audio/mpeg\r\nicy-name: Test\r\n\r\n".to_string(),
+            vec![0xFF; 4096],
+        ),
+        "/redirect-to-icy.pls" => http("302 Found", &[("Location", "/icy.pls")], b""),
         "/binary.pls" => Reply::Endless(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_string(),
             vec![0x49, 0x44, 0x33, 0x00, 0x01, 0x02],
@@ -587,6 +592,28 @@ fn curl_refuses_what_is_not_a_playlist() {
         PlaylistResponse::Media
     );
     // None of the endless bodies is read to the timeout.
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn curl_recognizes_direct_and_redirected_icy_media_streams() {
+    if !have_curl() {
+        return;
+    }
+    let (base, _) = playlist_server();
+    let timeout = Duration::from_secs(5);
+    let started = Instant::now();
+    assert_eq!(fetch(&base, "/icy.pls", timeout), PlaylistResponse::Media);
+    assert_eq!(
+        fetch(&base, "/redirect-to-icy.pls", timeout),
+        PlaylistResponse::Media
+    );
+    // Endless ICY audio streams must be classified from their headers without
+    // waiting for the timeout.
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "{:?}",
