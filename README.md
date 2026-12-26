@@ -100,7 +100,7 @@ tar -xf shoutkit-linux-x86_64.tar.*
 bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ```
 
-Releases after 0.4.0 have ShoutKit as a smaller `.tar.xz`. Their `.tar.gz` holds the same files, so that 0.4.0 can update itself.
+Version 0.4.0 and older come as a `.tar.gz` instead.
 
 ### Install the Fedora RPM
 

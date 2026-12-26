@@ -467,12 +467,9 @@ fn select_platform_asset(
     os: &str,
     arch: &str,
 ) -> Option<ReleaseAsset> {
-    // Linux releases have the same files as .tar.xz and, for 0.4.0, which knows
-    // no other name, as .tar.gz. 0.4.0 itself was released only as .tar.gz.
     let matched = assets
         .iter()
-        .filter(|asset| matches_platform_asset(&asset.name, os, arch))
-        .max_by_key(|asset| asset.name.ends_with(".tar.xz"))?;
+        .find(|asset| matches_platform_asset(&asset.name, os, arch))?;
     let download_url = validate_release_url(&matched.browser_download_url)?;
     let sha256 = matched
         .digest
@@ -497,6 +494,7 @@ fn select_platform_asset(
 fn matches_platform_asset(name: &str, os: &str, arch: &str) -> bool {
     match (os, arch) {
         ("macos", "aarch64") => name.starts_with("shoutkit-") && name.ends_with("-macos-arm64.zip"),
+        // Releases up to 0.4.0 have a .tar.gz.
         ("linux", "x86_64") => {
             name == "shoutkit-linux-x86_64.tar.xz" || name == "shoutkit-linux-x86_64.tar.gz"
         }
@@ -858,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn select_platform_asset_prefers_the_smaller_linux_archive() {
+    fn select_platform_asset_finds_either_linux_archive() {
         use super::{GitHubReleaseAsset, select_platform_asset};
 
         let asset = |name: &str| GitHubReleaseAsset {
@@ -871,8 +869,7 @@ mod tests {
         let gz = "shoutkit-linux-x86_64.tar.gz";
         let xz = "shoutkit-linux-x86_64.tar.xz";
         for (names, expected) in [
-            (vec![cli, gz, xz], Some(xz)),
-            (vec![xz, gz], Some(xz)),
+            (vec![cli, xz], Some(xz)),
             (vec![cli, gz], Some(gz)),
             (vec![cli], None),
         ] {

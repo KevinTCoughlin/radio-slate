@@ -80,10 +80,8 @@ jobs:
           cp target/package/*.crate dist/
           bash scripts/package-shoutkit.sh target/release/shoutkit dist/shoutkit-linux-x86_64.tar.xz
           bash scripts/smoke-desktop.sh dist/shoutkit-linux-x86_64.tar.xz
-          # ShoutKit 0.4.0 can only update itself from this name and format.
-          bash scripts/package-shoutkit.sh target/release/shoutkit dist/shoutkit-linux-x86_64.tar.gz
           cd dist
-          sha256sum -- *.tar.* *.crate > SHA256SUMS
+          sha256sum -- *.tar.xz *.crate > SHA256SUMS
           sha256sum --check SHA256SUMS
 
       - name: Upload workflow artifacts
