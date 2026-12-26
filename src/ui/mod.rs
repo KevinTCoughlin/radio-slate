@@ -1,7 +1,7 @@
 pub mod cli;
 #[cfg(target_os = "linux")]
 mod metadata;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod quit_signals;
 mod settings;
 #[cfg(target_os = "linux")]

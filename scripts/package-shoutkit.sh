@@ -8,6 +8,7 @@ trap 'rm -rf "$stage"' EXIT
 root="$stage/shoutkit"
 install -Dm755 "$binary" "$root/bin/shoutkit"
 install -Dm755 scripts/install-shoutkit.sh "$root/scripts/install-shoutkit.sh"
-install -Dm644 -t "$root/assets" assets/shoutkit.svg assets/LICENSE-{LUCIDE,APACHE}
+install -Dm644 -t "$root/assets" assets/shoutkit.svg assets/LICENSE-{LUCIDE,APACHE} \
+  assets/LICENSES-THIRD-PARTY.txt
 install -m644 LICENSE README.md "$root/"
 tar -C "$stage" -czf "$archive" shoutkit

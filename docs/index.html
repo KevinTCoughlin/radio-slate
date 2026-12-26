@@ -41,8 +41,8 @@
         "image": "https://kevintcoughlin.com/radio-slate/og-image.png",
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Internet Radio Player",
-        "operatingSystem": "macOS 15+ (Apple Silicon), Linux (Wayland/X11), Windows 11 ARM64",
-        "softwareVersion": "0.2.0",
+        "operatingSystem": "macOS 15+ (Apple Silicon), Linux (Wayland/X11), Windows 11",
+        "softwareVersion": "0.3.0",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
         "downloadUrl": "https://github.com/KevinTCoughlin/radio-slate/releases/latest",
@@ -449,7 +449,7 @@
         <span class="pill">macOS 15+ Apple Silicon</span>
         <span class="pill">Linux x86-64 (Wayland and X11)</span>
         <span class="pill">Fedora 44 RPM</span>
-        <span class="pill">Windows 11 ARM64</span>
+        <span class="pill">Windows 11</span>
       </div>
 
       <div class="showcase">
@@ -474,7 +474,7 @@
       <div class="tabs" role="tablist" aria-label="Operating system install commands">
         <button class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-macos" id="tab-macos">macOS (Apple Silicon)</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-linux" id="tab-linux">Linux</button>
-        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-windows" id="tab-windows">Windows 11 ARM64</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-windows" id="tab-windows">Windows 11</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-cli" id="tab-cli">Command line</button>
       </div>
 
@@ -535,15 +535,15 @@ bash scripts/install-steamos.sh</code></pre>
 
       <div class="install-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
         <div class="code-card">
-          <span class="label">Windows 11 on ARM (PowerShell)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Windows 11 on ARM (PowerShell)" data-copy="$zip = (Get-Item shoutkit-v*-windows-arm64.zip).Name&#10;$want = (Get-Content &quot;$zip.sha256&quot;).Split(&quot; &quot;)[0]&#10;(Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True&#10;Expand-Archive $zip -DestinationPath .&#10;.\ShoutKit\shoutkit.exe">Copy</button>
-          <pre tabindex="0"><code>$zip = (Get-Item shoutkit-v*-windows-arm64.zip).Name
+          <span class="label">Windows 11 (PowerShell)</span>
+          <button class="copy-btn" type="button" aria-label="Copy: Windows 11 (PowerShell)" data-copy="$zip = (Get-Item shoutkit-v*-windows-*.zip).Name&#10;$want = (Get-Content &quot;$zip.sha256&quot;).Split(&quot; &quot;)[0]&#10;(Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True&#10;Expand-Archive $zip -DestinationPath .&#10;.\ShoutKit\shoutkit.exe">Copy</button>
+          <pre tabindex="0"><code>$zip = (Get-Item shoutkit-v*-windows-*.zip).Name
 $want = (Get-Content "$zip.sha256").Split(" ")[0]
 (Get-FileHash $zip -Algorithm SHA256).Hash -eq $want   # must print True
 Expand-Archive $zip -DestinationPath .
 .\ShoutKit\shoutkit.exe</code></pre>
         </div>
-        <p class="panel-note">Download the ZIP and its <code>.sha256</code> file from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first. ShoutKit also needs an ARM64 <code>mpv.exe</code> or <code>ffplay.exe</code> in a folder on your <code>PATH</code>; restart ShoutKit after adding it. The app is not signed. If Windows blocks it, leave the protection on and build from source instead.</p>
+        <p class="panel-note">Download the <code>windows-x64</code> ZIP (<code>windows-arm64</code> on an ARM PC) and its <code>.sha256</code> file from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first. ShoutKit also needs an <code>mpv.exe</code> or <code>ffplay.exe</code> in a folder on your <code>PATH</code>; restart ShoutKit after adding it. The app is not signed. If Windows blocks it, leave the protection on and build from source instead.</p>
       </div>
 
       <div class="install-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli">
@@ -637,7 +637,7 @@ radio-slate --tray   # Linux only</code></pre>
 
     <section id="releases">
       <h2>Release channels</h2>
-      <p class="section-sub">Every release attaches verified <code>SHA256SUMS</code> and platform checksums for Linux x86-64, Fedora 44 RPM, macOS ARM64, Windows ARM64, and the <code>shoutkit-core</code> source crate.</p>
+      <p class="section-sub">Every release attaches verified <code>SHA256SUMS</code> and platform checksums for Linux x86-64, Fedora 44 RPM, macOS ARM64, Windows x64 and ARM64, and the <code>shoutkit-core</code> source crate.</p>
       <div class="grid">
         <article class="card">
           <span class="tag">Stable (vX.Y.Z)</span>

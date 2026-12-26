@@ -330,6 +330,15 @@ pub fn run_tray() -> anyhow::Result<()> {
         glib::ControlFlow::Continue
     });
 
+    // The tray has no volume control, so silence would look like a fault.
+    if config.volume_percent == 0 {
+        eprintln!("radio-slate: warning: playing silently, because the saved volume is 0");
+        send_notification(
+            "radio-slate",
+            "The saved volume is 0, so stations play silently. Turn it up in ShoutKit.",
+        );
+    }
+
     if config.tray_autoplay {
         let mut state = recover_lock(&state);
         toggle_playback(&mut state, &toggle, &metadata);

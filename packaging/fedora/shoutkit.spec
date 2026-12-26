@@ -3,10 +3,10 @@
 %global debug_package %{nil}
 
 Name:           shoutkit
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Internet radio desktop player
-License:        MIT AND ISC AND Apache-2.0
+License:        MIT AND ISC AND Apache-2.0 AND 0BSD AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND CC0-1.0 AND MPL-2.0 AND Unicode-3.0 AND Zlib
 URL:            https://github.com/KevinTCoughlin/radio-slate
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
@@ -52,7 +52,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/shoutkit.desktop
 install -Dm644 assets/shoutkit.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/shoutkit.svg
 
 %files
-%license LICENSE assets/LICENSE-LUCIDE assets/LICENSE-APACHE
+%license LICENSE assets/LICENSE-LUCIDE assets/LICENSE-APACHE assets/LICENSES-THIRD-PARTY.txt
 %doc README.md
 %{_bindir}/shoutkit
 %{_datadir}/applications/shoutkit.desktop

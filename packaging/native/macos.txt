@@ -1,7 +1,7 @@
 ShoutKit for macOS 15+ on Apple silicon (ARM64)
 
-This is a portable app, not an installer. It is not Developer ID signed or
-notarized. Keep macOS security protections enabled. If your system or policy
+This is a portable app, not an installer. Its release page says whether it is
+signed and notarized by Apple. Keep macOS security protections enabled. If your system or policy
 rejects the app, do not bypass the protection; use the source build instead.
 
 Verify the published .sha256 file, then extract the ZIP and open ShoutKit.app.

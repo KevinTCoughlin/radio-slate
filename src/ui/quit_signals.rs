@@ -8,8 +8,11 @@
 //! `128 + signal` status.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(target_os = "linux")]
 use gtk::glib;
 
 /// Hang-up: the terminal `--play` runs in was closed.
@@ -27,68 +30,80 @@ pub fn exit_status(signal: i32) -> i32 {
     128 + signal
 }
 
-/// Records the quit signals on a GLib context of its own, for a loop that
-/// is not GLib's (the `--play` loop polls [`QuitSignals::received`]).
+/// Records the quit signals for a loop that polls [`QuitSignals::received`].
 pub struct QuitSignals {
-    context: glib::MainContext,
-    received: Arc<AtomicI32>,
-    sources: Vec<glib::Source>,
+    received: Arc<AtomicUsize>,
+    /// Set once nobody polls any more, to give the signals their default
+    /// action back. Otherwise they would be ignored from then on.
+    abandoned: Arc<AtomicBool>,
 }
 
 impl QuitSignals {
     /// Start watching for [`QUIT_SIGNALS`]. Their default action, ending
     /// the process, no longer applies while this is alive.
     pub fn install() -> Self {
-        let context = glib::MainContext::new();
-        let received = Arc::new(AtomicI32::new(0));
-        let sources = QUIT_SIGNALS
-            .iter()
-            .map(|&signal| {
-                let received = Arc::clone(&received);
-                let source = glib::unix_signal_source_new(
-                    signal,
-                    Some("radio-slate-quit"),
-                    glib::Priority::DEFAULT,
-                    move || {
-                        received.store(signal, Ordering::SeqCst);
-                        glib::ControlFlow::Continue
-                    },
-                );
-                source.attach(Some(&context));
-                source
-            })
-            .collect();
+        let received = Arc::new(AtomicUsize::new(0));
+        let abandoned = Arc::new(AtomicBool::new(false));
+        for signal in QUIT_SIGNALS {
+            // `nohup` asks for the hang-up to be ignored; keep it that way.
+            if signal == SIGHUP && hangup_is_ignored() {
+                continue;
+            }
+            let watched =
+                signal_hook::flag::register_conditional_default(signal, Arc::clone(&abandoned))
+                    .and_then(|_| {
+                        let value = signal.unsigned_abs() as usize;
+                        signal_hook::flag::register_usize(signal, Arc::clone(&received), value)
+                    });
+            if let Err(error) = watched {
+                tracing::warn!(%error, signal, "cannot watch for a quit signal");
+            }
+        }
         Self {
-            context,
             received,
-            sources,
+            abandoned,
         }
     }
 
-    /// The first quit signal received so far, if any. Never blocks.
+    /// The last quit signal received so far, if any. Never blocks.
     pub fn received(&self) -> Option<i32> {
-        while self.context.iteration(false) {}
-        match self.received.load(Ordering::SeqCst) {
-            0 => None,
-            signal => Some(signal),
-        }
+        i32::try_from(self.received.load(Ordering::SeqCst))
+            .ok()
+            .filter(|&signal| signal != 0)
     }
 }
 
 impl Drop for QuitSignals {
     fn drop(&mut self) {
-        for source in &self.sources {
-            source.destroy();
-        }
+        self.abandoned.store(true, Ordering::SeqCst);
     }
+}
+
+/// Whether this process was started with `SIGHUP` ignored, as `nohup` does.
+/// Only Linux can tell without unsafe code; elsewhere the answer is no.
+fn hangup_is_ignored() -> bool {
+    std::fs::read_to_string("/proc/self/status").is_ok_and(|status| ignores_signal(&status, SIGHUP))
+}
+
+/// Read the `SigIgn` mask, in hexadecimal, from `/proc/<pid>/status`.
+fn ignores_signal(status: &str, signal: i32) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
 }
 
 /// In the tray, quit the GTK main loop on any of [`QUIT_SIGNALS`], so the
 /// code after `gtk::main()` stops the player. Returns a cell holding the
 /// signal that did it, if one did.
+#[cfg(target_os = "linux")]
 pub fn quit_gtk_on_signals() -> Arc<AtomicI32> {
     let received = Arc::new(AtomicI32::new(0));
     for signal in QUIT_SIGNALS {
+        if signal == SIGHUP && hangup_is_ignored() {
+            continue;
+        }
         let received = Arc::clone(&received);
         glib::unix_signal_add_local(signal, move || {
             // Only the first signal quits the loop. The source is then
@@ -108,7 +123,7 @@ pub fn quit_gtk_on_signals() -> Arc<AtomicI32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{QUIT_SIGNALS, exit_status};
+    use super::{QUIT_SIGNALS, exit_status, ignores_signal};
 
     #[test]
     fn exit_status_follows_the_shell_convention() {
@@ -116,5 +131,13 @@ mod tests {
         assert_eq!(exit_status(super::SIGTERM), 143);
         assert_eq!(exit_status(super::SIGHUP), 129);
         assert_eq!(QUIT_SIGNALS.len(), 3);
+    }
+
+    #[test]
+    fn reads_the_ignored_signals() {
+        let nohup = "Name:\tx\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000001001\n";
+        assert!(ignores_signal(nohup, super::SIGHUP));
+        assert!(!ignores_signal(nohup, super::SIGTERM));
+        assert!(!ignores_signal("", super::SIGHUP));
     }
 }

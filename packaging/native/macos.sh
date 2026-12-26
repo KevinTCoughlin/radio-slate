@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Package a previously built ARM64 ShoutKit release executable on macOS.
+#
+# SHOUTKIT_CODESIGN_IDENTITY signs with that identity instead of ad hoc.
+# SHOUTKIT_NOTARY_KEY (a .p8 file), SHOUTKIT_NOTARY_KEY_ID and
+# SHOUTKIT_NOTARY_ISSUER also have Apple notarize the app; that takes a
+# Developer ID Application identity.
 set -euo pipefail
 binary=${1:?provide a path to the shoutkit executable}
 version=${2:?provide the Cargo package version}
@@ -36,7 +41,7 @@ mkdir -p "$bundle/MacOS" "$bundle/Resources"
 install -m755 "$binary" "$bundle/MacOS/shoutkit"
 cmp "$binary" "$bundle/MacOS/shoutkit"
 install -m644 assets/ShoutKit.icns "$bundle/Resources/ShoutKit.icns"
-install -m644 LICENSE assets/LICENSE-{LUCIDE,APACHE} "$stage/ShoutKit/"
+install -m644 LICENSE assets/LICENSE-{LUCIDE,APACHE} assets/LICENSES-THIRD-PARTY.txt "$stage/ShoutKit/"
 install -m644 packaging/native/macos.txt "$stage/ShoutKit/START-HERE.txt"
 cat > "$bundle/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -64,11 +69,25 @@ EOF
 
 plutil -lint "$bundle/Info.plist"
 if [[ -n ${SHOUTKIT_CODESIGN_IDENTITY:-} && $SHOUTKIT_CODESIGN_IDENTITY != "-" ]]; then
-    codesign --force --deep --options runtime --entitlements "$entitlements" --sign "$SHOUTKIT_CODESIGN_IDENTITY" "$app"
+    # The notary service requires a timestamp, which takes a request to Apple.
+    timestamp=--timestamp=none
+    [[ -z ${SHOUTKIT_NOTARY_KEY:-} ]] || timestamp=--timestamp
+    codesign --force --deep --options runtime "$timestamp" --entitlements "$entitlements" --sign "$SHOUTKIT_CODESIGN_IDENTITY" "$app"
 else
     codesign --force --deep --sign - "$app"
 fi
 codesign --verify --deep --strict "$app"
+
+if [[ -n ${SHOUTKIT_NOTARY_KEY:-} ]]; then
+    ditto -c -k --keepParent "$app" "$stage/notarize.zip"
+    xcrun notarytool submit "$stage/notarize.zip" --wait --timeout 30m \
+        --key "$SHOUTKIT_NOTARY_KEY" \
+        --key-id "${SHOUTKIT_NOTARY_KEY_ID:?}" \
+        --issuer "${SHOUTKIT_NOTARY_ISSUER:?}"
+    # Fails if the app was not accepted, because then there is no ticket.
+    xcrun stapler staple "$app"
+    spctl --assess --type execute --verbose=2 "$app"
+fi
 
 # ditto preserves the app layout, signature, and executable mode. Read back the delivered archive.
 ditto -c -k --keepParent "$stage/ShoutKit" "$dest/$archive"
@@ -79,7 +98,7 @@ test -x "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
 test -s "$extracted/ShoutKit.app/Contents/Resources/ShoutKit.icns"
 cmp "$bundle/MacOS/shoutkit" "$extracted/ShoutKit.app/Contents/MacOS/shoutkit"
 codesign --verify --deep --strict "$extracted/ShoutKit.app"
-for notice in LICENSE LICENSE-LUCIDE LICENSE-APACHE START-HERE.txt; do
+for notice in LICENSE LICENSE-LUCIDE LICENSE-APACHE LICENSES-THIRD-PARTY.txt START-HERE.txt; do
     test -s "$extracted/$notice"
 done
 (
