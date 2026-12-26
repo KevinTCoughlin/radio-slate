@@ -1,6 +1,9 @@
 # Upstream package for Fedora 44 x86-64, not a Fedora distribution submission.
 # Cargo's release profile strips the binary already.
 %global debug_package %{nil}
+# Without a debug package, Fedora's default debug info only makes the
+# whole-program link run out of memory on a 16 GB machine.
+%global rustflags_debuginfo 0
 
 Name:           shoutkit
 Version:        0.4.0

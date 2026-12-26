@@ -506,14 +506,14 @@ sudo dnf install mpv ./shoutkit-*.fc44.x86_64.rpm</code></pre>
         <p class="panel-note">Download the RPM and its <code>.sha256</code> file from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
         <div class="code-card">
           <span class="label">Ubuntu 24.04 and others (x86-64)</span>
-          <button class="copy-btn" type="button" aria-label="Copy: Ubuntu 24.04 and others (x86-64)" data-copy="sudo apt-get install curl mpv&#10;sha256sum --check --ignore-missing SHA256SUMS&#10;tar -xzf shoutkit-linux-x86_64.tar.gz&#10;bash shoutkit/scripts/install-shoutkit.sh --prebuilt&#10;~/.local/bin/shoutkit">Copy</button>
-          <pre tabindex="0"><code>sudo apt-get install curl mpv
+          <button class="copy-btn" type="button" aria-label="Copy: Ubuntu 24.04 and others (x86-64)" data-copy="sudo apt-get install curl mpv xz-utils&#10;sha256sum --check --ignore-missing SHA256SUMS&#10;tar -xf shoutkit-linux-x86_64.tar.*&#10;bash shoutkit/scripts/install-shoutkit.sh --prebuilt&#10;~/.local/bin/shoutkit">Copy</button>
+          <pre tabindex="0"><code>sudo apt-get install curl mpv xz-utils
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf shoutkit-linux-x86_64.tar.gz
+tar -xf shoutkit-linux-x86_64.tar.*
 bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ~/.local/bin/shoutkit</code></pre>
         </div>
-        <p class="panel-note">Download <code>shoutkit-linux-x86_64.tar.gz</code> and <code>SHA256SUMS</code> from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
+        <p class="panel-note">Download <code>shoutkit-linux-x86_64.tar.xz</code> (<code>.tar.gz</code> for 0.4.0) and <code>SHA256SUMS</code> from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
         <div class="code-card">
           <span class="label">Build from source (Ubuntu)</span>
           <button class="copy-btn" type="button" aria-label="Copy: Build from source (Ubuntu)" data-copy="git clone https://github.com/KevinTCoughlin/radio-slate.git&#10;cd radio-slate&#10;bash scripts/install-ubuntu.sh&#10;bash scripts/install-shoutkit.sh">Copy</button>

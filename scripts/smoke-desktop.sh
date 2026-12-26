@@ -44,7 +44,7 @@ if [[ "$input" == --installed ]]; then
   data=/usr/share
   grep -Fx "Exec=$binary" "$data/applications/shoutkit.desktop"
 else
-  tar -xzf "$input" -C "$work"
+  tar -xf "$input" -C "$work"
   bash "$work/shoutkit/scripts/install-shoutkit.sh" --prebuilt
   binary="$HOME/.local/bin/shoutkit"
   data="$XDG_DATA_HOME"

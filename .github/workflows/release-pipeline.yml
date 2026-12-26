@@ -75,13 +75,13 @@ jobs:
       - name: Assemble release artifacts
         run: |
           mkdir -p dist
-          tar -czf dist/radio-slate-linux-x86_64.tar.gz -C target/release radio-slate \
+          XZ_OPT=-9 tar -cJf dist/radio-slate-linux-x86_64.tar.xz -C target/release radio-slate \
             -C "$PWD" LICENSE README.md -C assets LICENSES-THIRD-PARTY.txt
           cp target/package/*.crate dist/
-          bash scripts/package-shoutkit.sh target/release/shoutkit dist/shoutkit-linux-x86_64.tar.gz
-          bash scripts/smoke-desktop.sh dist/shoutkit-linux-x86_64.tar.gz
+          bash scripts/package-shoutkit.sh target/release/shoutkit dist/shoutkit-linux-x86_64.tar.xz
+          bash scripts/smoke-desktop.sh dist/shoutkit-linux-x86_64.tar.xz
           cd dist
-          sha256sum -- *.tar.gz *.crate > SHA256SUMS
+          sha256sum -- *.tar.xz *.crate > SHA256SUMS
           sha256sum --check SHA256SUMS
 
       - name: Upload workflow artifacts

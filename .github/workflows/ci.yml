@@ -77,8 +77,8 @@ jobs:
 
       - name: Install the desktop bundle and exercise playback under Xvfb
         run: |
-          bash scripts/package-shoutkit.sh target/debug/shoutkit "$RUNNER_TEMP/shoutkit.tar.gz"
-          bash scripts/smoke-desktop.sh "$RUNNER_TEMP/shoutkit.tar.gz"
+          bash scripts/package-shoutkit.sh target/debug/shoutkit "$RUNNER_TEMP/shoutkit.tar.xz"
+          bash scripts/smoke-desktop.sh "$RUNNER_TEMP/shoutkit.tar.xz"
 
       - name: Validate packages
         run: cargo package -p shoutkit-core --locked

@@ -50,8 +50,8 @@ Run `just smoke-desktop` or the following from the repository root.
 
 ```sh
 cargo build --locked --features desktop --bin shoutkit --target-dir target
-bash scripts/package-shoutkit.sh target/debug/shoutkit target/shoutkit-smoke.tar.gz
-bash scripts/smoke-desktop.sh target/shoutkit-smoke.tar.gz
+bash scripts/package-shoutkit.sh target/debug/shoutkit target/shoutkit-smoke.tar.xz
+bash scripts/smoke-desktop.sh target/shoutkit-smoke.tar.xz
 ```
 
 The smoke test extracts a locally built archive, installs into a temporary

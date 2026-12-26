@@ -560,14 +560,17 @@ fn install_linux_tarball(archive_path: &Path, dest_exe: &Path) -> Result<()> {
 
     let extract_dir = TempWorkDir::new("update-extract")?;
     let status = Command::new("tar")
-        .args(["-xzf"])
+        .arg("-xf")
         .arg(archive_path)
         .arg("-C")
         .arg(extract_dir.path())
         .stdin(Stdio::null())
         .status()
         .context("failed running tar to extract update")?;
-    ensure!(status.success(), "tar extraction failed with {status}");
+    ensure!(
+        status.success(),
+        "tar extraction failed with {status}; updates need tar and xz"
+    );
 
     // The layout made by scripts/package-shoutkit.sh.
     let extracted_bin = extract_dir.path().join("shoutkit/bin/shoutkit");
@@ -682,24 +685,26 @@ mod tests {
     fn linux_install_replaces_the_binary_from_a_packaged_release() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let dir = tempfile::tempdir().unwrap();
-        let new_exe = dir.path().join("new-build");
-        fs::write(&new_exe, b"new-binary").unwrap();
-        let archive = dir.path().join("shoutkit-linux-x86_64.tar.gz");
-        let packaged = Command::new("bash")
-            .arg("scripts/package-shoutkit.sh")
-            .args([&new_exe, &archive])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .status()
-            .unwrap();
-        assert!(packaged.success());
+        for format in ["tar.xz", "tar.gz"] {
+            let dir = tempfile::tempdir().unwrap();
+            let new_exe = dir.path().join("new-build");
+            fs::write(&new_exe, b"new-binary").unwrap();
+            let archive = dir.path().join(format!("shoutkit-linux-x86_64.{format}"));
+            let packaged = Command::new("bash")
+                .arg("scripts/package-shoutkit.sh")
+                .args([&new_exe, &archive])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .status()
+                .unwrap();
+            assert!(packaged.success());
 
-        let dest = dir.path().join("shoutkit");
-        fs::write(&dest, b"old-binary").unwrap();
-        install_linux_tarball(&archive, &dest).unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"new-binary");
-        let mode = fs::metadata(&dest).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755);
+            let dest = dir.path().join("shoutkit");
+            fs::write(&dest, b"old-binary").unwrap();
+            install_linux_tarball(&archive, &dest).unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), b"new-binary");
+            let mode = fs::metadata(&dest).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -8,6 +8,9 @@ follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Downloads are smaller, and so are the installed apps.
+- The Linux downloads are now `.tar.xz` files, which are smaller still.
+  ShoutKit 0.4.0 on Linux cannot install them itself, so get the next version
+  from the release page.
 
 ## 0.4.0 (2026-12-26)
 
