@@ -158,17 +158,12 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
             .chars()
             .next()
             .filter(|&c| c == '\'' || c == '"')
+            && let Some((start, end)) = closing_quote(&trimmed_after_eq[quote.len_utf8()..], quote)
         {
-            rest = &trimmed_after_eq[quote.len_utf8()..];
-            if let Some((start, end)) = closing_quote(rest, quote) {
-                let val = rest[..start].to_owned();
-                rest = &rest[end..];
-                val
-            } else {
-                let val = rest.to_owned();
-                rest = "";
-                val
-            }
+            let body = &trimmed_after_eq[quote.len_utf8()..];
+            let val = body[..start].to_owned();
+            rest = &body[end..];
+            val
         } else if let Some(sep) = unquoted_separator(after_eq) {
             let val = after_eq[..sep].to_owned();
             rest = &after_eq[sep..];
@@ -457,6 +452,37 @@ mod tests {
         assert_eq!(
             parse_track("StreamTitle = Fleetwood Mac - Don't Stop; StreamUrl = ;"),
             AudioTrackInfo::new(Some("Don't Stop".into()), Some("Fleetwood Mac".into()))
+        );
+    }
+
+    #[test]
+    fn preserves_unquoted_fields_starting_with_a_quote() {
+        assert_eq!(
+            parse_track("title='74-'75,artist=The Connells"),
+            AudioTrackInfo::new(Some("'74-'75".into()), Some("The Connells".into()))
+        );
+        assert_eq!(
+            parse_track("artist='Til Tuesday,title=Voices Carry"),
+            AudioTrackInfo::new(Some("Voices Carry".into()), Some("'Til Tuesday".into()))
+        );
+        assert_eq!(
+            parse_track("title='Round Midnight, artist=Thelonious Monk"),
+            AudioTrackInfo::new(
+                Some("'Round Midnight".into()),
+                Some("Thelonious Monk".into())
+            )
+        );
+        assert_eq!(
+            parse_track("title=Voices Carry,artist='Til Tuesday"),
+            AudioTrackInfo::new(Some("Voices Carry".into()), Some("'Til Tuesday".into()))
+        );
+        assert_eq!(
+            parse_track("StreamTitle='Round Midnight; StreamUrl=;"),
+            AudioTrackInfo::new(Some("'Round Midnight".into()), None)
+        );
+        assert_eq!(
+            parse_track(r#"title="Hello,artist=The Band"#),
+            AudioTrackInfo::new(Some("\"Hello".into()), Some("The Band".into()))
         );
     }
 }
