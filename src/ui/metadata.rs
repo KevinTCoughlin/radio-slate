@@ -38,9 +38,12 @@ pub fn parse_bitrate_from_url(url: &str) -> Option<u32> {
 }
 
 /// Split `url` into the host, minus any IP literal, and everything after
-/// the authority. Without a `://` the whole string is searched.
+/// the authority. Recognize both absolute and scheme-relative URLs.
 fn bitrate_search_parts(url: &str) -> (&str, &str) {
-    let Some((_, after_scheme)) = url.split_once("://") else {
+    let Some(after_scheme) = url
+        .strip_prefix("//")
+        .or_else(|| url.split_once("://").map(|(_, rest)| rest))
+    else {
         return ("", url);
     };
     let end = after_scheme
@@ -128,6 +131,7 @@ mod tests {
             "http://192.168.1.10:8000/live",
             "http://10.0.0.64/stream",
             "http://wfmu.example:80/live",
+            "//radio.example:80/live",
             "http://dj:secret64@radio.example/live",
             "http://[2001:db8::80]:8000/live",
         ] {
