@@ -101,7 +101,14 @@ pub enum PlaybackError {
     /// Neither mpv nor ffplay could be started.
     #[error("{0}")]
     PlayerUnavailable(String),
-    /// Reconnects ran out: nothing started, or the stream kept dropping.
+    /// A player was found, but it crashed or gave up before playing.
+    #[error("the audio player could not run{}", .0.as_ref().map_or_default(|said| format!(": {said}")))]
+    PlayerBroken(Option<String>),
+    /// The player found nothing to play sound on.
+    #[error("no sound device is available")]
+    NoSoundDevice,
+    /// Reconnects ran out: nothing started, the stream kept
+    /// dropping, or the station could not be reached again.
     /// The message names the station, never its URL.
     #[error("{0}")]
     StreamFailed(String),

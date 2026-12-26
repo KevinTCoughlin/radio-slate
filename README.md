@@ -128,6 +128,8 @@ Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 - On macOS, closing the window while a station is playing keeps it playing. Click the Dock icon to bring the window back, or quit to stop.
 - With `mpv`, volume, mute and equalizer changes apply while the station plays, over a private IPC socket (a named pipe on Windows). With `ffplay`, or if `mpv` does not answer, the station reconnects once to apply them.
 - With `mpv`, a stream whose playback position stalls for 30 seconds reconnects using the same backoff budget (3 retries at 2s, 4s, 8s; reset after 30s of stable playback).
+- A station that has played and then cannot be reached is tried for about 10 minutes, at most 30 seconds apart, so a router restart does not end playback.
+- Your `mpv.conf` still applies, so it is the place to choose a sound device (`audio-device=...`, from `mpv --audio-device=help`). ShoutKit overrides only what decides whether a stream starts or ends: `idle`, `keep-open`, `loop-file`, `loop-playlist`, `pause`, `mute`, `force-window` and `ytdl`, plus `input-media-keys` on macOS and Windows. It does not load your `scripts` folder; to run a script anyway, name it in `mpv.conf` with `script=/path/to/script.lua`.
 
 ## Settings & Files
 

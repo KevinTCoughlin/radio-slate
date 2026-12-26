@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use crate::application::playlist::entries::{self, StreamUrlKind};
 use crate::application::playlist::{PlaylistFailure, PlaylistResolution, StreamResolver};
-use crate::application::{AudioPlayback, PlaybackSnapshot, PlayerExit, StreamCandidates};
+use crate::application::{
+    AudioPlayback, PlaybackSnapshot, PlayerExit, PlayerFault, StreamCandidates,
+};
 use crate::domain::{
     PlaybackError, PlaybackState, Station, StationId, StationRepository, StationSelection,
 };
@@ -19,6 +21,13 @@ pub struct ReconnectPolicy {
     pub max_reconnects: u32,
     /// Wait before the first reconnect, doubled for each one after it.
     pub base_delay: Duration,
+    /// The longest wait between reconnects.
+    pub max_delay: Duration,
+    /// How long a station that has played is reconnected while it cannot be
+    /// reached, whatever `max_reconnects` says: long enough for a router to
+    /// restart or a computer to find its network after sleep. Those
+    /// reconnects are not held against it once it plays again.
+    pub outage_limit: Duration,
     /// A stream that played this long before it dropped gets the whole
     /// budget back. Players without a start signal use process lifetime.
     pub stable_after: Duration,
@@ -32,6 +41,8 @@ impl Default for ReconnectPolicy {
         Self {
             max_reconnects: 3,
             base_delay: Duration::from_secs(2),
+            max_delay: Duration::from_secs(30),
+            outage_limit: Duration::from_secs(10 * 60),
             stable_after: Duration::from_secs(30),
             start_timeout: Duration::from_secs(30),
         }
@@ -46,6 +57,10 @@ struct Session {
     candidates: StreamCandidates,
     phase: Phase,
     reconnects_used: u32,
+    /// When the station last dropped after it had played.
+    dropped_at: Option<Instant>,
+    /// Reconnects since then that could not reach the station.
+    outage_reconnects: u32,
     /// Whether the station's unnamed URL has been read as a playlist once.
     checked: bool,
     handed_off: Option<Instant>,
@@ -263,6 +278,8 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             selection,
             station,
             reconnects_used: 0,
+            dropped_at: None,
+            outage_reconnects: 0,
             checked: false,
             handed_off: None,
             playing_since: None,
@@ -331,9 +348,12 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     /// reconnect tries the list again; once an entry has played, a drop
     /// reconnects to that entry only. A URL whose name says nothing about
     /// its type is read as a playlist once, after the player could not play
-    /// it. When the budget is spent playback stops with
-    /// [`PlaybackError::StreamFailed`]; when someone else stopped the player
-    /// it stops with no error.
+    /// it. A station that played and then cannot be reached is tried for
+    /// [`ReconnectPolicy::outage_limit`]. When the budget is spent playback
+    /// stops with [`PlaybackError::StreamFailed`]; when someone else stopped
+    /// the player it stops with no error. A player that cannot work here
+    /// ([`PlayerExit::Unusable`]) stops playback at once, because the station
+    /// is not at fault.
     ///
     /// A stream that has not started [`ReconnectPolicy::start_timeout`] after
     /// it was handed to the player counts as one the player could not open,
@@ -421,7 +441,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             // Not a playlist after all: the player's failure spends the
             // reconnect budget as usual.
             session.phase = Phase::Running;
-            self.schedule_reconnect(false);
+            self.schedule_reconnect(Instant::now(), false, None);
             return;
         }
         session.candidates = StreamCandidates::from_resolution(&session.station.url, resolution);
@@ -452,7 +472,24 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                 if stable {
                     session.reconnects_used = 0;
                 }
-                self.schedule_reconnect(false);
+                session.dropped_at = Some(now);
+                session.outage_reconnects = 0;
+                self.schedule_reconnect(now, false, None);
+            }
+            // It worked earlier in this session, so this may pass: the sound
+            // device may still be waking up, or mpv may be mid-update.
+            Some(PlayerExit::Unusable(_)) if session.dropped_at.is_some() => {
+                let dropped_at = session.dropped_at;
+                self.schedule_reconnect(now, false, dropped_at);
+            }
+            Some(PlayerExit::Unusable(fault)) => {
+                let error = match fault {
+                    PlayerFault::CouldNotRun => {
+                        PlaybackError::PlayerBroken(self.player.fault_details())
+                    }
+                    PlayerFault::NoSoundDevice => PlaybackError::NoSoundDevice,
+                };
+                self.finish(Some(error));
             }
             Some(PlayerExit::Failed) => {
                 if session.candidates.fall_over().is_some() {
@@ -465,21 +502,34 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                     self.playback_state = PlaybackState::Buffering(session.selection.clone());
                 } else {
                     let reread = session.candidates.is_provisional();
-                    self.schedule_reconnect(reread);
+                    let dropped_at = session.dropped_at;
+                    self.schedule_reconnect(now, reread, dropped_at);
                 }
             }
         }
     }
 
-    /// Spend one reconnect, or stop when none are left.
-    fn schedule_reconnect(&mut self, reread: bool) {
+    /// Spend one reconnect, or stop when none are left. A station that played
+    /// until `unreachable_since` and cannot be reached now is also tried until
+    /// [`ReconnectPolicy::outage_limit`] has passed.
+    fn schedule_reconnect(
+        &mut self,
+        now: Instant,
+        reread: bool,
+        unreachable_since: Option<Instant>,
+    ) {
         let policy = self.reconnect;
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if session.reconnects_used >= policy.max_reconnects {
+        let spent = session.reconnects_used + session.outage_reconnects;
+        let ride_out = unreachable_since
+            .is_some_and(|since| now.saturating_duration_since(since) < policy.outage_limit);
+        if spent >= policy.max_reconnects && !ride_out {
             let name = &session.station.name;
-            let message = if session.candidates.has_played() {
+            let message = if unreachable_since.is_some() {
+                format!("{name} stopped: the station could not be reached again")
+            } else if session.dropped_at.is_some() {
                 format!("{name} stopped: the stream kept dropping")
             } else {
                 format!("could not play {name}: no stream started")
@@ -489,8 +539,13 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         }
         let delay = policy
             .base_delay
-            .saturating_mul(1u32 << session.reconnects_used.min(16));
-        session.reconnects_used += 1;
+            .saturating_mul(1u32 << spent.min(16))
+            .min(policy.max_delay);
+        if unreachable_since.is_some() {
+            session.outage_reconnects += 1;
+        } else {
+            session.reconnects_used += 1;
+        }
         session.phase = Phase::Waiting {
             until: Instant::now() + delay,
             reread,

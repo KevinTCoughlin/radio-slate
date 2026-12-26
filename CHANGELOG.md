@@ -10,6 +10,20 @@ follow [Semantic Versioning](https://semver.org/).
 - ShoutKit can install updates itself on macOS and Linux, from Settings > About.
   With Include Pre-releases / Nightly on, it also offers nightly builds.
 
+### Changed
+
+- A station that has played keeps reconnecting for about 10 minutes when it
+  cannot be reached, instead of giving up after about 15 seconds.
+- Your `mpv.conf` still sets things like the sound device, but no longer
+  decides when a stream starts or ends. Scripts in your mpv `scripts` folder
+  are not loaded. See "Listening & Controls" in the README.
+
+### Fixed
+
+- When mpv crashes, cannot run or finds no sound device, you are told so at
+  once. Before, playback stopped without a word or the station was blamed.
+- A station that is offline fails without first running yt-dlp.
+
 ## 0.3.0 (2026-12-26)
 
 ### Added

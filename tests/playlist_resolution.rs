@@ -25,7 +25,9 @@ use radio_slate::application::playlist::{
     PlaylistFailure, PlaylistResolution, PlaylistResolver, PlaylistResponse, PlaylistSource,
     StreamResolver,
 };
-use radio_slate::application::{AudioPlayback, PlaybackService, PlayerExit, ReconnectPolicy};
+use radio_slate::application::{
+    AudioPlayback, PlaybackService, PlayerExit, PlayerFault, ReconnectPolicy,
+};
 use radio_slate::domain::{PlaybackError, PlaybackState, Station};
 use radio_slate::infrastructure::{CurlPlaylistSource, InMemoryStationRepository};
 use url::Url;
@@ -793,6 +795,8 @@ fn policy(max_reconnects: u32) -> ReconnectPolicy {
     ReconnectPolicy {
         max_reconnects,
         base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        outage_limit: Duration::ZERO,
         stable_after: Duration::from_secs(3600),
         start_timeout: Duration::from_secs(3600),
     }
@@ -942,6 +946,79 @@ fn once_an_entry_has_played_reconnects_go_to_that_entry_only() {
     assert_eq!(h.settle(), PlaybackState::Stopped);
     // S2 played, so its later failures never fall over to S3.
     assert_eq!(h.plays(), [S1, S2, S2, S2]);
+}
+
+#[test]
+fn a_station_that_played_is_tried_through_an_outage() {
+    let outage = |outage_limit| ReconnectPolicy {
+        outage_limit,
+        ..policy(1)
+    };
+    let mut exits = vec![PLAYED];
+    exits.extend([FAILED; 20]);
+    exits.push(RUNS);
+    let player = ScriptedPlayer::new(&[(S1, &exits)]);
+    let mut h = harness(
+        S1,
+        player,
+        ScriptedResolver::new(vec![]),
+        outage(Duration::from_secs(3600)),
+    );
+    h.service.play_selected().unwrap();
+    assert!(matches!(h.settle(), PlaybackState::Playing(_)));
+    assert_eq!(h.plays().len(), 22);
+
+    // It ends once the limit has passed.
+    let player = ScriptedPlayer::new(&[(S1, &[&[PLAYED][..], &[FAILED; 2000]].concat())]);
+    let mut h = harness(
+        S1,
+        player,
+        ScriptedResolver::new(vec![]),
+        outage(Duration::from_millis(100)),
+    );
+    h.service.play_selected().unwrap();
+    assert_eq!(h.settle(), PlaybackState::Stopped);
+    let error = h.service.take_playback_error().unwrap();
+    assert!(error.to_string().contains("reached again"), "{error}");
+
+    // A station that never played, and one that keeps dropping, do not get it.
+    for exit in [FAILED, PLAYED] {
+        let player = ScriptedPlayer::new(&[(S1, &[exit; 20])]);
+        let mut h = harness(
+            S1,
+            player,
+            ScriptedResolver::new(vec![]),
+            outage(Duration::from_secs(3600)),
+        );
+        h.service.play_selected().unwrap();
+        assert_eq!(h.settle(), PlaybackState::Stopped);
+        assert_eq!(h.plays().len(), 2, "{exit:?}");
+    }
+}
+
+#[test]
+fn an_unusable_player_stops_at_once_unless_it_worked_before() {
+    let no_device = Some(PlayerExit::Unusable(PlayerFault::NoSoundDevice));
+    let player = ScriptedPlayer::new(&[(S1, &[no_device]), (S2, &[RUNS])]);
+    let mut h = harness(
+        TOP,
+        player,
+        ScriptedResolver::new(vec![streams(&[S1, S2])]),
+        policy(3),
+    );
+    h.service.play_selected().unwrap();
+    assert_eq!(h.settle(), PlaybackState::Stopped);
+    assert_eq!(
+        h.service.take_playback_error(),
+        Some(PlaybackError::NoSoundDevice)
+    );
+    assert_eq!(h.plays(), [S1], "another entry would fail the same way");
+
+    let player = ScriptedPlayer::new(&[(S1, &[PLAYED, no_device, RUNS])]);
+    let mut h = harness(S1, player, ScriptedResolver::new(vec![]), policy(3));
+    h.service.play_selected().unwrap();
+    assert!(matches!(h.settle(), PlaybackState::Playing(_)));
+    assert_eq!(h.plays(), [S1, S1, S1]);
 }
 
 #[test]
@@ -1354,7 +1431,8 @@ mod properties {
 
         /// Whatever the entries do, the service keeps the shared rules:
         /// nothing falls over after an entry played, each pass through a list
-        /// that played nothing costs one reconnect, and playback ends.
+        /// that played nothing costs one reconnect, reaching the station again
+        /// returns what an outage cost, and playback ends.
         #[test]
         fn the_service_keeps_the_fall_over_rules(
             exits in prop::collection::vec(
@@ -1382,6 +1460,8 @@ mod properties {
             let mut taken = vec![0usize; urls.len()];
             let mut played: Option<&str> = None;
             let mut reconnects = 0u32;
+            // Those that could not reach the entry since it last played.
+            let mut unreached = 0u32;
             let mut previous: Option<usize> = None;
             for url in &plays {
                 let index = urls.iter().position(|u| u == url).unwrap();
@@ -1398,6 +1478,10 @@ mod properties {
                 }
                 if exits[index][taken[index]] == PLAYED {
                     played = Some(url.as_str());
+                    reconnects -= unreached;
+                    unreached = 0;
+                } else if played.is_some() {
+                    unreached += 1;
                 }
                 taken[index] += 1;
                 previous = Some(index);

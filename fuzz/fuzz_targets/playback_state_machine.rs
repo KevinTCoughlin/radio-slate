@@ -118,6 +118,8 @@ fuzz_target!(|scenario: Scenario| {
     let policy = ReconnectPolicy {
         max_reconnects: 2,
         base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        outage_limit: Duration::ZERO,
         stable_after: Duration::from_secs(1),
         start_timeout: Duration::from_secs(1),
     };
