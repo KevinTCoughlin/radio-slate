@@ -1,12 +1,12 @@
 [package]
 name = "shoutkit-core-ffi"
 version = "0.3.0"
-edition = "2024"
-rust-version = "1.100.1"
+edition.workspace = true
+rust-version.workspace = true
 description = "UniFFI Swift and Kotlin bindings for shoutkit-core"
 readme = "../../README.md"
-license = "MIT"
-repository = "https://github.com/KevinTCoughlin/radio-slate"
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]
@@ -23,8 +23,8 @@ default = []
 cli = ["uniffi/cli"]
 
 [dependencies]
-shoutkit-core = { version = "0.3.0", path = "../shoutkit-core" }
-thiserror = "2.0"
+shoutkit-core.workspace = true
+thiserror.workspace = true
 uniffi = "0.33.0"
 
 [lints]

@@ -10,7 +10,7 @@ follow [Semantic Versioning](https://semver.org/).
 - ShoutKit can install updates itself on macOS and Linux, from Settings > About.
   With Include Pre-releases / Nightly on, it also offers nightly builds.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-26)
 
 ### Added
 
