@@ -461,6 +461,9 @@ fn matches_platform_asset(name: &str, os: &str, arch: &str) -> bool {
         ("windows", "aarch64") => {
             name.starts_with("shoutkit-") && name.ends_with("-windows-arm64.zip")
         }
+        ("windows", "x86_64") => {
+            name.starts_with("shoutkit-") && name.ends_with("-windows-x64.zip")
+        }
         _ => false,
     }
 }
@@ -787,6 +790,28 @@ mod tests {
                 assert_eq!(latest.published_at.as_deref(), Some("2026-12-27T06:48:49Z"));
             }
             other => panic!("expected updated nightly UpdateAvailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn select_platform_asset_tells_windows_architectures_apart() {
+        use super::{GitHubReleaseAsset, select_platform_asset};
+
+        let assets = ["arm64", "x64"].map(|arch| {
+            let name = format!("shoutkit-v0.3.0-windows-{arch}.zip");
+            GitHubReleaseAsset {
+                browser_download_url: format!("https://example.test/{name}"),
+                name,
+                size: 1,
+                digest: None,
+            }
+        });
+        for (arch, expected) in [
+            ("aarch64", "shoutkit-v0.3.0-windows-arm64.zip"),
+            ("x86_64", "shoutkit-v0.3.0-windows-x64.zip"),
+        ] {
+            let asset = select_platform_asset(&assets, "windows", arch).unwrap();
+            assert_eq!(asset.name, expected);
         }
     }
 
