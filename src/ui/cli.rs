@@ -1,6 +1,9 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
 
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
 use serde_json::json;
 
@@ -8,17 +11,14 @@ use crate::application::PlaybackService;
 use crate::domain::{PlaybackState, Station, StationRepository, station_name_from_url};
 use crate::infrastructure::station_entries::skipped_lines;
 use crate::infrastructure::{
-    FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path, import_from_path,
-    init_tracing,
+    AudioPlayback, FileSink, HttpAudioPlayer, JsonStationRepository, export_to_path,
+    import_from_path, init_tracing,
 };
+#[cfg(unix)]
+use crate::ui::quit_signals::{QuitSignals, exit_status};
 #[cfg(target_os = "linux")]
 use crate::ui::run_tray;
 use crate::ui::settings;
-#[cfg(unix)]
-use crate::{
-    infrastructure::AudioPlayback,
-    ui::quit_signals::{QuitSignals, exit_status},
-};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
@@ -69,25 +69,15 @@ struct CliArgs {
 
     /// Import stations from a PLS, M3U/M3U8, or JSON file.
     #[arg(long, value_name = "FILE")]
-    import: Option<std::path::PathBuf>,
+    import: Option<PathBuf>,
 
     /// Export all stations to a file (.json, .m3u, or .m3u8).
     #[arg(long, value_name = "FILE")]
-    export: Option<std::path::PathBuf>,
+    export: Option<PathBuf>,
 
     /// Enable structured debug logging on stderr (or configure via RUST_LOG).
     #[arg(short, long, default_value_t = false)]
     verbose: bool,
-}
-
-/// Stop the player, then exit as `signal` asked.
-#[cfg(unix)]
-fn stop_and_exit<R: StationRepository, P: AudioPlayback>(
-    service: &mut PlaybackService<R, P>,
-    signal: i32,
-) -> ! {
-    let _ = service.stop();
-    std::process::exit(exit_status(signal));
 }
 
 fn write_stdout(text: &str) -> io::Result<()> {
@@ -96,40 +86,100 @@ fn write_stdout(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
-pub fn run() {
+/// Run the command line and return the status to exit with. Nothing below
+/// exits the process, so destructors always run and no player is left behind.
+pub fn run() -> ExitCode {
     let args = CliArgs::parse();
     init_tracing(args.verbose);
-
-    if args.tray {
-        #[cfg(target_os = "linux")]
-        {
-            if let Err(error) = run_tray() {
-                eprintln!("tray mode failed: {error}");
-                std::process::exit(1);
-            }
-            return;
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            eprintln!("tray mode is only available on Linux; use ShoutKit for desktop playback");
-            std::process::exit(1);
+    match execute(&args) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
         }
     }
+}
 
-    // Resolve the persistent station store path.
-    let store_path = match JsonStationRepository::default_path() {
-        Ok(p) => p,
-        Err(error) => {
-            eprintln!("could not determine station library path: {error}");
-            std::process::exit(1);
+fn execute(args: &CliArgs) -> Result<ExitCode> {
+    if args.tray {
+        return start_tray();
+    }
+
+    let store_path = JsonStationRepository::default_path()
+        .context("could not determine station library path")?;
+    let mut repository =
+        JsonStationRepository::open(&store_path).context("failed to open station library")?;
+    if let Some(warning) = repository.skipped_warning() {
+        eprintln!("warning: {warning}");
+    }
+    edit_library(args, &mut repository)?;
+
+    let mut service = PlaybackService::new(repository, HttpAudioPlayer::new());
+    let config = settings::load();
+    let warning = settings::apply(&config, &mut service);
+
+    if let Some(path) = &args.output {
+        let mut sink = FileSink::create(path).context("failed to open output file")?;
+        service
+            .emit_snapshot(&PlaybackState::Stopped, None, &mut sink)
+            .context("failed to write output snapshot")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // Watched before mpv starts, so a signal at any point stops it.
+    #[cfg(unix)]
+    let quit_signals = args.play.then(QuitSignals::install);
+
+    if args.play {
+        ensure!(
+            service.selected_station().is_some(),
+            "playback failed: no stations configured"
+        );
+        if let Some(warning) = warning {
+            eprintln!("warning: {warning}");
         }
-    };
+        if config.volume_percent == 0 {
+            eprintln!("warning: playing silently, because the saved volume is 0");
+        }
+        service.play_selected().context("playback failed")?;
+    }
 
-    // In JSON mode stdout carries exactly one document, so progress
-    // messages for --add-station, --import and --export go to stderr.
-    let json_output = args.format == OutputFormat::Json;
+    if let Err(error) = write_stdout(&summary(args, &service)) {
+        let _ = service.stop();
+        // A reader that has seen enough, such as `head`, is not an error.
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(ExitCode::SUCCESS);
+        }
+        return Err(error).context("failed to write output");
+    }
+
+    if args.play {
+        return wait_for_playback(
+            &mut service,
+            #[cfg(unix)]
+            quit_signals.as_ref(),
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(target_os = "linux")]
+fn start_tray() -> Result<ExitCode> {
+    run_tray().context("tray mode failed")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_tray() -> Result<ExitCode> {
+    anyhow::bail!("tray mode is only available on Linux; use ShoutKit for desktop playback")
+}
+
+/// Do what `--add-station`, `--import` and `--export` ask, in that order.
+fn edit_library(args: &CliArgs, repository: &mut JsonStationRepository) -> Result<()> {
+    // In JSON mode stdout carries exactly one document, so these progress
+    // messages go to stderr.
     let report = |message: String| {
-        if json_output {
+        if args.format == OutputFormat::Json {
             eprintln!("{message}");
         } else {
             // The summary below fails the same way, and reports it. The other
@@ -138,200 +188,194 @@ pub fn run() {
         }
     };
 
-    let mut repository = match JsonStationRepository::open(&store_path) {
-        Ok(r) => r,
-        Err(error) => {
-            eprintln!("failed to open station library: {error}");
-            std::process::exit(1);
-        }
-    };
-    if let Some(warning) = repository.skipped_warning() {
-        eprintln!("warning: {warning}");
-    }
-
-    // --add-station
     if let Some(url) = &args.add_station {
         let name = args
             .name
             .clone()
             .unwrap_or_else(|| station_name_from_url(url));
-        let genre = args.genre.clone().unwrap_or_else(|| "imported".to_string());
-        match Station::new(&name, url, &genre) {
-            Ok(station) => match repository.add(station) {
-                Ok(id) => report(format!("added station '{name}' ({id}) to library")),
-                Err(error) => {
-                    eprintln!("failed to add station: {error}");
-                    std::process::exit(1);
-                }
-            },
-            Err(error) => {
-                eprintln!("invalid station: {error}");
-                std::process::exit(1);
-            }
-        }
+        let genre = args.genre.as_deref().unwrap_or("imported");
+        let station = Station::new(&name, url, genre).context("invalid station")?;
+        let id = repository.add(station).context("failed to add station")?;
+        report(format!("added station '{name}' ({id}) to library"));
     }
 
-    // --import
-    if let Some(import_path) = &args.import {
-        match import_from_path(import_path) {
-            Ok(imported) => {
-                if !imported.skipped.is_empty() {
-                    let count = imported.skipped.len();
-                    let noun = if count == 1 { "entry" } else { "entries" };
-                    eprintln!(
-                        "warning: skipped {count} invalid {noun} in '{}':{}",
-                        import_path.display(),
-                        skipped_lines(&imported.skipped),
-                    );
-                }
-                let n = imported.stations.len();
-                match repository.add_many(imported.stations) {
-                    Ok(added) => report(format!(
-                        "imported {added} of {n} stations (duplicates skipped)"
-                    )),
-                    Err(error) => {
-                        eprintln!("import failed: {error}");
-                        std::process::exit(1);
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("failed to read import file: {error}");
-                std::process::exit(1);
-            }
+    if let Some(path) = &args.import {
+        let imported = import_from_path(path).context("failed to read import file")?;
+        if !imported.skipped.is_empty() {
+            let count = imported.skipped.len();
+            let noun = if count == 1 { "entry" } else { "entries" };
+            eprintln!(
+                "warning: skipped {count} invalid {noun} in '{}':{}",
+                path.display(),
+                skipped_lines(&imported.skipped),
+            );
         }
+        let n = imported.stations.len();
+        let added = repository
+            .add_many(imported.stations)
+            .context("import failed")?;
+        report(format!(
+            "imported {added} of {n} stations (duplicates skipped)"
+        ));
     }
 
-    // --export
-    if let Some(export_path) = &args.export {
+    if let Some(path) = &args.export {
         let stations = repository.list();
-        match export_to_path(&stations, export_path) {
-            Ok(()) => report(format!(
-                "exported {} stations to '{}'",
-                stations.len(),
-                export_path.display()
-            )),
-            Err(error) => {
-                eprintln!("export failed: {error}");
-                std::process::exit(1);
-            }
-        }
+        export_to_path(&stations, path).context("export failed")?;
+        report(format!(
+            "exported {} stations to '{}'",
+            stations.len(),
+            path.display()
+        ));
     }
+    Ok(())
+}
 
-    let player = HttpAudioPlayer::new();
-    let mut service = PlaybackService::new(repository, player);
-    let config = settings::load();
-    let warning = settings::apply(&config, &mut service);
-    let default_selection = service.selected_station();
-
-    if let Some(ref output_path) = args.output {
-        match FileSink::create(output_path) {
-            Ok(mut sink) => {
-                if let Err(error) = service.emit_snapshot(&PlaybackState::Stopped, None, &mut sink)
-                {
-                    eprintln!("failed to write output snapshot: {error}");
-                    std::process::exit(1);
-                }
-            }
-            Err(error) => {
-                eprintln!("failed to open output file: {error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-
-    // Watched before mpv starts, so a signal at any point stops it.
-    #[cfg(unix)]
-    let quit_signals = args.play.then(QuitSignals::install);
-
-    if args.play {
-        if default_selection.is_none() {
-            eprintln!("playback failed: no stations configured");
-            std::process::exit(1);
-        }
-        if let Some(warning) = warning {
-            eprintln!("warning: {warning}");
-        }
-        if config.volume_percent == 0 {
-            eprintln!("warning: playing silently, because the saved volume is 0");
-        }
-        if let Err(error) = service.play_selected() {
-            eprintln!("playback failed: {error}");
-            std::process::exit(1);
-        }
-    }
-
-    let summary = if args.format == OutputFormat::Json {
+/// What the command prints once it is ready.
+fn summary<R: StationRepository, P: AudioPlayback>(
+    args: &CliArgs,
+    service: &PlaybackService<R, P>,
+) -> String {
+    let stations = service.list_stations();
+    if args.format == OutputFormat::Json {
         let mut payload = json!({
             "ready": true,
-            "stations_available": service.list_stations().len(),
-            "default_station_selected": default_selection.is_some(),
+            "stations_available": stations.len(),
+            "default_station_selected": service.selected_station().is_some(),
             "playback_state": service.status_label(),
             "play_requested": args.play,
             "list_requested": args.list,
             "status_requested": args.status,
         });
-
         if args.list {
-            payload["stations"] = json!(service.list_stations());
+            payload["stations"] = json!(stations);
         }
         if args.status {
             payload["status"] = json!(service.status_label());
         }
-        format!("{payload}\n")
-    } else {
-        let stations = service.list_stations();
-        let mut text = format!(
-            "radio-slate ready\navailable stations: {}\nplayback state: {}\n",
-            stations.len(),
-            service.status_label()
-        );
-        if args.list {
-            for station in &stations {
-                text += &format!("{} | {} | {}\n", station.name, station.genre, station.url);
-            }
-        }
-        if args.status {
-            text += &format!("status: {}\n", service.status_label());
-        }
-        text
-    };
-    if let Err(error) = write_stdout(&summary) {
-        // `exit` runs no destructors, so stop the player first.
-        let _ = service.stop();
-        // A reader that has seen enough, such as `head`, is not an error.
-        if error.kind() == io::ErrorKind::BrokenPipe {
-            return;
-        }
-        eprintln!("failed to write output: {error}");
-        std::process::exit(1);
+        return format!("{payload}\n");
     }
 
-    // The player owns the child process and kills it on drop. Keep the
-    // service alive until that process exits so `--play` is not stopped
-    // by the command returning.
-    //
-    // On Unix also catch SIGTERM, SIGINT and SIGHUP and clean up before exit.
-    if args.play {
-        while matches!(
-            service.reconcile_playback(),
-            PlaybackState::Playing(_) | PlaybackState::Buffering(_)
-        ) {
-            #[cfg(unix)]
-            if let Some(signal) = quit_signals.as_ref().and_then(QuitSignals::received) {
-                stop_and_exit(&mut service, signal);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+    let mut text = format!(
+        "radio-slate ready\navailable stations: {}\nplayback state: {}\n",
+        stations.len(),
+        service.status_label()
+    );
+    if args.list {
+        for station in &stations {
+            text += &format!("{} | {} | {}\n", station.name, station.genre, station.url);
         }
-        // Ctrl-C reaches mpv too, which may have quit first.
+    }
+    if args.status {
+        text += &format!("status: {}\n", service.status_label());
+    }
+    text
+}
+
+/// Keep `service`, which owns the player's process, alive until playback ends
+/// or a signal asks to quit.
+fn wait_for_playback<R: StationRepository, P: AudioPlayback>(
+    service: &mut PlaybackService<R, P>,
+    #[cfg(unix)] quit_signals: Option<&QuitSignals>,
+) -> Result<ExitCode> {
+    loop {
+        let state = service.reconcile_playback();
+        // Checked after playback ends too: Ctrl-C reaches mpv as well, which
+        // may have quit first.
         #[cfg(unix)]
-        if let Some(signal) = quit_signals.as_ref().and_then(QuitSignals::received) {
-            stop_and_exit(&mut service, signal);
+        if let Some(signal) = quit_signals.and_then(QuitSignals::received) {
+            let _ = service.stop();
+            let status = u8::try_from(exit_status(signal)).unwrap_or(u8::MAX);
+            return Ok(ExitCode::from(status));
         }
-        if let Some(error) = service.take_playback_error() {
-            eprintln!("playback failed: {error}");
-            std::process::exit(1);
+        if state == PlaybackState::Stopped {
+            break;
         }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    match service.take_playback_error() {
+        Some(error) => Err(error).context("playback failed"),
+        None => Ok(ExitCode::SUCCESS),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{CliArgs, summary, wait_for_playback};
+    use crate::{
+        application::{PlaybackService, ReconnectPolicy},
+        domain::{PlaybackError, Station},
+        infrastructure::{AudioPlayback, InMemoryStationRepository, PlayerExit},
+    };
+
+    /// A player whose every stream fails at once.
+    struct Broken;
+
+    impl AudioPlayback for Broken {
+        fn play_station(&self, _: &Station) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+
+        fn stop_playback(&self) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            false
+        }
+
+        fn last_exit(&self) -> Option<PlayerExit> {
+            Some(PlayerExit::Failed)
+        }
+    }
+
+    fn service() -> PlaybackService<InMemoryStationRepository, Broken> {
+        let station = Station::new("Echo", "https://a.test/live.mp3", "news").unwrap();
+        let repository = InMemoryStationRepository::with_seed_stations(vec![station]);
+        let mut service =
+            PlaybackService::new(repository, Broken).with_reconnect_policy(ReconnectPolicy {
+                max_reconnects: 0,
+                ..ReconnectPolicy::default()
+            });
+        service.select_default_station().unwrap();
+        service
+    }
+
+    #[test]
+    fn summary_lists_stations_as_text_or_one_json_document() {
+        let text = summary(
+            &CliArgs::parse_from(["radio-slate", "--list", "--status"]),
+            &service(),
+        );
+        assert!(text.contains("available stations: 1\n"), "{text}");
+        assert!(text.contains("Echo | news | https://a.test/live.mp3\n"));
+        assert!(text.ends_with("status: stopped\n"), "{text}");
+
+        let json = summary(
+            &CliArgs::parse_from(["radio-slate", "--list", "--format", "json"]),
+            &service(),
+        );
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["stations"][0]["name"], "Echo");
+        assert_eq!(json["default_station_selected"], true);
+        assert!(json.get("status").is_none());
+    }
+
+    #[test]
+    fn playback_that_fails_is_an_error_not_an_exit() {
+        let mut service = service();
+        service.play_selected().unwrap();
+        let error = wait_for_playback(
+            &mut service,
+            #[cfg(unix)]
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "playback failed: could not play Echo: no stream started"
+        );
     }
 }

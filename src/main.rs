@@ -1,5 +1,5 @@
-use radio_slate::ui::run;
+use std::process::ExitCode;
 
-fn main() {
-    run();
+fn main() -> ExitCode {
+    radio_slate::ui::run()
 }
