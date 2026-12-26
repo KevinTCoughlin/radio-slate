@@ -1,5 +1,6 @@
 //! Typed user-facing alerts with decoupled recovery suggestions and actions.
 
+use crate::domain::PlaybackError;
 use crate::infrastructure::diagnostics::sanitize_diagnostic_text;
 
 /// Visual severity of a [`DisplayableAlert`].
@@ -373,29 +374,20 @@ impl DisplayableAlert {
     }
 }
 
-/// Classify a raw playback error into either [`DisplayableAlert::MissingAudioBackend`]
-/// or [`DisplayableAlert::PlaybackFailed`], sanitizing any embedded credentials.
+/// The alert for a playback `error`, with any credentials in it removed.
 #[must_use]
-pub fn classify_playback_error(station_name: &str, details: &str) -> DisplayableAlert {
-    let lower = details.to_ascii_lowercase();
-    let is_missing_backend = lower.contains("install mpv")
-        || lower.contains("player unavailable")
-        || ((lower.contains("mpv") || lower.contains("ffplay"))
-            && (lower.contains("not found")
-                || lower.contains("no such file")
-                || lower.contains("missing")
-                || lower.contains("unavailable")));
-
-    let sanitized = sanitize_diagnostic_text(details.trim());
-    if is_missing_backend {
-        DisplayableAlert::MissingAudioBackend {
-            details: (!sanitized.is_empty()).then_some(sanitized),
-        }
-    } else {
-        DisplayableAlert::PlaybackFailed {
+pub fn classify_playback_error(station_name: &str, error: &PlaybackError) -> DisplayableAlert {
+    let details = sanitize_diagnostic_text(error.to_string().trim());
+    match error {
+        PlaybackError::PlayerUnavailable(_) => DisplayableAlert::MissingAudioBackend {
+            details: (!details.is_empty()).then_some(details),
+        },
+        PlaybackError::NoStationsConfigured
+        | PlaybackError::StationNotFound(_)
+        | PlaybackError::StreamFailed(_) => DisplayableAlert::PlaybackFailed {
             station_name: station_name.to_owned(),
-            details: sanitized,
-        }
+            details,
+        },
     }
 }
 
@@ -405,12 +397,16 @@ mod tests {
         AlertAction, AlertSeverity, DisplayableAlert, HistoryScope, audio_backend_install_command,
         classify_playback_error, linux_install_command,
     };
+    use crate::domain::PlaybackError;
 
     #[test]
     fn classify_playback_error_detects_missing_audio_backend() {
         let alert = classify_playback_error(
             "KEXP",
-            "Install mpv (recommended) or ffplay and make it available on PATH. mpv: not found",
+            &PlaybackError::PlayerUnavailable(
+                "Install mpv (recommended) or ffplay and make it available on PATH. mpv: not found"
+                    .to_owned(),
+            ),
         );
         assert!(matches!(
             alert,
@@ -424,6 +420,17 @@ mod tests {
         assert!(alert.actions().contains(&AlertAction::OpenPlayerDownload));
         assert!(alert.actions().contains(&AlertAction::Retry));
         assert!(alert.copyable_details().unwrap().contains("not found"));
+    }
+
+    #[test]
+    fn a_station_named_after_a_player_is_not_a_missing_player() {
+        let alert = classify_playback_error(
+            "Missing MPV Radio",
+            &PlaybackError::StreamFailed(
+                "could not play Missing MPV Radio: no stream started".to_owned(),
+            ),
+        );
+        assert!(matches!(alert, DisplayableAlert::PlaybackFailed { .. }));
     }
 
     #[test]
@@ -447,7 +454,9 @@ mod tests {
     fn classify_playback_error_sanitizes_credentials_in_playback_failure() {
         let alert = classify_playback_error(
             "SomaFM",
-            "HTTP 403 opening https://user:secret@radio.example/live?token=abc",
+            &PlaybackError::StreamFailed(
+                "HTTP 403 opening https://user:secret@radio.example/live?token=abc".to_owned(),
+            ),
         );
         assert!(matches!(alert, DisplayableAlert::PlaybackFailed { .. }));
         let details = alert.copyable_details().unwrap();

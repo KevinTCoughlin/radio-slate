@@ -43,7 +43,7 @@ use radio_slate::{
         metadata::AudioTrackInfo,
         playback::{EqualizerPreset, SleepTimer},
     },
-    domain::{PlaybackState, Station, StationRepository},
+    domain::{PlaybackError, PlaybackState, Station, StationRepository},
     infrastructure::{
         DiagnosticsContext, HttpAudioPlayer, JsonStationRepository, RELEASES_API_URL,
         UpdateCheckState, build_diagnostics_report, detect_audio_backends, evaluate_releases_json,
@@ -377,7 +377,7 @@ impl Desktop {
                         }
                         if let Some(error) = this.player.poll() {
                             tracing::warn!(%error, "audio player reported error");
-                            this.record_playback_error(&error.to_string());
+                            this.record_playback_error(&error);
                             cx.notify();
                         }
                         if this.state != this.player.state() {
@@ -659,9 +659,9 @@ impl Desktop {
         self.set_volume_percent(volume, cx);
     }
 
-    fn record_playback_error(&mut self, details: &str) {
-        self.set_last_error(details);
-        self.alert = Some(classify_playback_error(&self.player.current.name, details));
+    fn record_playback_error(&mut self, error: &PlaybackError) {
+        self.set_last_error(error.to_string());
+        self.alert = Some(classify_playback_error(&self.player.current.name, error));
     }
 
     pub(crate) fn playback_state_label(&self) -> &'static str {
@@ -816,7 +816,7 @@ impl Desktop {
         if self.player.active() {
             let station = self.player.current.clone();
             if let Err(error) = self.player.play(station) {
-                self.record_playback_error(&error.to_string());
+                self.record_playback_error(&error);
             } else {
                 self.alert = None;
             }
@@ -1648,7 +1648,7 @@ impl Desktop {
             self.player.stop()
         };
         if let Err(error) = result {
-            self.record_playback_error(&error.to_string());
+            self.record_playback_error(&error);
         } else {
             self.alert = None;
         }
@@ -1677,7 +1677,7 @@ impl Desktop {
             self.record_recent(station, cx);
             self.alert = None;
         } else if let Err(error) = result {
-            self.record_playback_error(&error.to_string());
+            self.record_playback_error(&error);
         }
         if !self.showing_tracks()
             && let Some(row) = self.rows.iter().position(|s| s.url == station.url)
