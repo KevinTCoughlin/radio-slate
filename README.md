@@ -102,11 +102,11 @@ bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 
 ### Install the Fedora RPM
 
-Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.3.0`):
+Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.4.0`):
 
 ```sh
-sha256sum --check shoutkit-0.3.0-1.fc44.x86_64.rpm.sha256
-sudo dnf install ./shoutkit-0.3.0-1.fc44.x86_64.rpm
+sha256sum --check shoutkit-0.4.0-1.fc44.x86_64.rpm.sha256
+sudo dnf install ./shoutkit-0.4.0-1.fc44.x86_64.rpm
 ```
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
