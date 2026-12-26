@@ -39,10 +39,6 @@ It does not install the CLI or the GTK tray launcher.
 grep -Fx 'version = "%{version}"' Cargo.toml
 
 %build
-# Match the release workflow's settings to keep the GPU stack link manageable.
-export CARGO_PROFILE_RELEASE_LTO=false
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 cargo build --locked --release --features desktop --bin shoutkit --target-dir target
 
 %install

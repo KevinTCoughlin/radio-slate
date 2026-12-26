@@ -90,6 +90,10 @@ GPUI window with a fake `mpv`, and checks that closing the window stops the
 child. This does not test speakers or live stations. The audio format tests
 below cover real decoding.
 
+Release and nightly builds use the full release profile from `Cargo.toml`.
+Pull request checks, and the tests themselves, use quicker settings, because
+whole-program optimization adds several minutes to each build of the app.
+
 To repeat the offline window test in a native graphical session, set
 `SHOUTKIT_NATIVE_SMOKE=1` and run
 `cargo test --locked --release --features desktop --test native-desktop-smoke`.
