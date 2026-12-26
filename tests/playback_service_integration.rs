@@ -175,6 +175,8 @@ fn play_then_drop_recovers_with_reconnect_without_losing_station() {
     let policy = ReconnectPolicy {
         max_reconnects: 2,
         base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        outage_limit: Duration::ZERO,
         stable_after: Duration::from_secs(10),
         start_timeout: Duration::from_secs(5),
     };

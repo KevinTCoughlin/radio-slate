@@ -106,6 +106,11 @@ pub enum DisplayableAlert {
     MissingAudioBackend {
         details: Option<String>,
     },
+    /// mpv or ffplay is installed, but it does not run.
+    BrokenAudioBackend {
+        details: String,
+    },
+    NoSoundDevice,
     PlaybackFailed {
         station_name: String,
         details: String,
@@ -147,6 +152,8 @@ impl DisplayableAlert {
     pub fn title(&self) -> String {
         match self {
             Self::MissingAudioBackend { .. } => "ShoutKit Needs mpv to Play Audio".to_owned(),
+            Self::BrokenAudioBackend { .. } => "The Audio Player Could Not Run".to_owned(),
+            Self::NoSoundDevice => "No Sound Device".to_owned(),
             Self::PlaybackFailed { .. } => "Playback Failed".to_owned(),
             Self::DirectoryUnavailable { .. } => "Station Directory Unavailable".to_owned(),
             Self::LoginItemNeedsApproval { .. } => "Login Item Needs Approval".to_owned(),
@@ -169,6 +176,13 @@ impl DisplayableAlert {
             Self::MissingAudioBackend { .. } => {
                 "mpv is a free player that ShoutKit uses for sound. It isn't installed yet."
                     .to_owned()
+            }
+            Self::BrokenAudioBackend { .. } => {
+                "mpv is installed, but it stopped before it could play anything. The station is not the problem."
+                    .to_owned()
+            }
+            Self::NoSoundDevice => {
+                "mpv found nothing to play sound on. The station is not the problem.".to_owned()
             }
             Self::PlaybackFailed { station_name, .. } => {
                 format!("Could not play \"{station_name}\".")
@@ -219,6 +233,14 @@ impl DisplayableAlert {
                     format!("{install}. Then press Retry.")
                 })
             }
+            Self::BrokenAudioBackend { .. } => Some(
+                "Update or reinstall mpv, then press Retry. To see what is wrong, run “mpv --version” in a terminal."
+                    .to_owned(),
+            ),
+            Self::NoSoundDevice => Some(
+                "Connect speakers or headphones, or choose an output in your system's sound settings. Then press Retry. If your mpv.conf names a device, check that it is connected."
+                    .to_owned(),
+            ),
             Self::PlaybackFailed { details, .. } => {
                 let lower = details.to_ascii_lowercase();
                 if lower.contains("401") || lower.contains("403") {
@@ -266,6 +288,8 @@ impl DisplayableAlert {
     pub fn severity(&self) -> AlertSeverity {
         match self {
             Self::MissingAudioBackend { .. }
+            | Self::BrokenAudioBackend { .. }
+            | Self::NoSoundDevice
             | Self::PlaybackFailed { .. }
             | Self::StorageFailed { .. }
             | Self::OperationFailed { .. } => AlertSeverity::Error,
@@ -289,7 +313,8 @@ impl DisplayableAlert {
                     AlertAction::Dismiss,
                 ])
                 .collect(),
-            Self::PlaybackFailed { .. } => vec![
+            Self::NoSoundDevice => vec![AlertAction::Retry, AlertAction::Dismiss],
+            Self::BrokenAudioBackend { .. } | Self::PlaybackFailed { .. } => vec![
                 AlertAction::Retry,
                 AlertAction::CopyDetails,
                 AlertAction::ExportDiagnostics,
@@ -345,7 +370,7 @@ impl DisplayableAlert {
                 "Station: {station_name}\nDetails: {}",
                 sanitize_diagnostic_text(details.trim())
             )),
-            Self::DirectoryUnavailable { details } => {
+            Self::BrokenAudioBackend { details } | Self::DirectoryUnavailable { details } => {
                 Some(sanitize_diagnostic_text(details.trim()))
             }
             Self::LoginItemNeedsApproval { details } => {
@@ -368,7 +393,7 @@ impl DisplayableAlert {
                 "Operation: {operation}\nDetails: {}",
                 sanitize_diagnostic_text(details.trim())
             )),
-            Self::ConfirmClearHistory { .. } | Self::Notice { .. } => None,
+            Self::NoSoundDevice | Self::ConfirmClearHistory { .. } | Self::Notice { .. } => None,
         }
     }
 }
@@ -381,6 +406,8 @@ pub fn classify_playback_error(station_name: &str, error: &PlaybackError) -> Dis
         PlaybackError::PlayerUnavailable(_) => DisplayableAlert::MissingAudioBackend {
             details: (!details.is_empty()).then_some(details),
         },
+        PlaybackError::PlayerBroken(_) => DisplayableAlert::BrokenAudioBackend { details },
+        PlaybackError::NoSoundDevice => DisplayableAlert::NoSoundDevice,
         PlaybackError::NoStationsConfigured
         | PlaybackError::StationNotFound(_)
         | PlaybackError::StreamFailed(_) => DisplayableAlert::PlaybackFailed {
@@ -430,6 +457,23 @@ mod tests {
             ),
         );
         assert!(matches!(alert, DisplayableAlert::PlaybackFailed { .. }));
+    }
+
+    #[test]
+    fn a_player_problem_does_not_blame_the_station() {
+        for error in [
+            PlaybackError::PlayerBroken(Some("libavcodec is missing".to_owned())),
+            PlaybackError::NoSoundDevice,
+        ] {
+            let alert = classify_playback_error("KEXP", &error);
+            assert!(!matches!(alert, DisplayableAlert::PlaybackFailed { .. }));
+            assert!(!alert.message().contains("KEXP"));
+            assert!(alert.actions().contains(&AlertAction::Retry));
+            assert_eq!(
+                alert.actions().contains(&AlertAction::CopyDetails),
+                alert.copyable_details().is_some()
+            );
+        }
     }
 
     #[test]

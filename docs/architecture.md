@@ -33,6 +33,12 @@ fake needs it, not before.
   changes state on one thread only. Tokio is there for D-Bus alone.
 - **Requests go through `CurlRequest`**, which ignores `~/.curlrc` and limits
   redirects, schemes and time.
+- **A player problem is not a station problem.** A player that cannot work here
+  ends with `PlayerExit::Unusable`, which stops playback at once with an error
+  about the player. Everything else is the stream's, and is retried.
+- **The app decides when mpv ends**, through `OWN_OPTIONS`. The user's
+  `mpv.conf` applies to the rest. mpv does not start with an option it does not
+  know, so add only options that the oldest supported mpv has.
 - **Errors callers act on are enums** (`PlaybackError`, `StationError`).
   Everything else is `anyhow` with context. Never decide by matching on the
   text of a message.
@@ -50,7 +56,9 @@ Each feature is an `impl Desktop` block in its own file: `playback`, `library`,
 
 - **More crates.** The desktop dependencies are already behind the `desktop`
   feature, and the layer test costs less than versioning more packages.
-- **Another player backend.** mpv decodes every stream format and runs in its
-  own process, so a crash in it cannot take the app down.
+- **Another player backend.** mpv decodes the formats radio uses, though which
+  ones depends on how each copy was built, and runs in its own process, so a
+  crash in it cannot take the app down. Symphonia 0.6.1 has no HE-AAC, Opus or
+  HLS, and plays HE-AAC at half its sample rate without an error.
 - **An older minimum Rust version.** `rust-version` follows the pinned
   toolchain, the only version CI tests. These are apps, built with that one.

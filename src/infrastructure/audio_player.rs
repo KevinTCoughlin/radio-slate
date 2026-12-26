@@ -9,9 +9,9 @@ use std::{
 };
 
 use crate::{
-    application::{AudioPlayback, PlayerExit},
+    application::{AudioPlayback, PlayerExit, PlayerFault},
     core::playback::{EqualizerPreset, ffplay_audio_filter, mpv_audio_filter},
-    domain::{PlaybackError, Station},
+    domain::{PlaybackError, Station, sanitize_diagnostic_text},
 };
 
 use super::mpv_control::{Endpoint, RunningSound, Sound};
@@ -26,6 +26,10 @@ pub const PLAYED_AFTER: Duration = Duration::from_secs(5);
 
 /// mpv's exit code when none of the files it was given could be played.
 const MPV_NOTHING_PLAYED: i32 = 2;
+/// Exit codes of an mpv that never got as far as the stream: its own for a
+/// failed start or an unknown option, and those the system's loader and shell
+/// use for a program that cannot run, such as one missing a library.
+const MPV_COULD_NOT_RUN: [i32; 3] = [1, 126, 127];
 /// mpv's exit code when it was quit by a signal or by its own quit command.
 const MPV_QUIT: i32 = 4;
 /// ffplay's exit code when SIGTERM or SIGINT stopped it.
@@ -41,13 +45,81 @@ pub fn classify_exit(status: ExitStatus, ran: Duration) -> PlayerExit {
     }
 }
 
-/// [`classify_exit`], knowing whether playback had `started`: a player that
-/// ran long but never started, such as one stopped at the start ceiling or
-/// a stall that ended on its own, did not play.
-fn classify(status: ExitStatus, ran: Duration, started: Option<bool>) -> PlayerExit {
+/// What a player's output told about the stream, for [`classify`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Observed {
+    /// `None` when the player cannot tell.
+    started: Option<bool>,
+    /// The playback position moved, so sound was coming out.
+    advanced: bool,
+    no_sound_device: bool,
+}
+
+/// [`classify_exit`], knowing what was `seen` of playback: a player that ran
+/// long but never started, such as one stopped at the start ceiling or a
+/// stall that ended on its own, did not play. One that crashed, could not
+/// start or had no sound device is the problem itself, not the station.
+fn classify(status: ExitStatus, ran: Duration, seen: Observed) -> PlayerExit {
+    let played = seen.advanced || (seen.started.is_none() && ran >= PLAYED_AFTER);
+    if crashed(status) {
+        return if played {
+            PlayerExit::Played
+        } else {
+            PlayerExit::Unusable(PlayerFault::CouldNotRun)
+        };
+    }
+    if seen.started == Some(false)
+        && (killed_at_launch(status, ran)
+            || matches!(status.code(), Some(code) if MPV_COULD_NOT_RUN.contains(&code)))
+    {
+        return PlayerExit::Unusable(PlayerFault::CouldNotRun);
+    }
     match classify_exit(status, ran) {
-        PlayerExit::Played if started == Some(false) => PlayerExit::Failed,
+        // Lost while playing, as when headphones are unplugged: the next
+        // attempt may find another device.
+        PlayerExit::Failed if seen.no_sound_device && played => PlayerExit::Played,
+        PlayerExit::Failed if seen.no_sound_device => {
+            PlayerExit::Unusable(PlayerFault::NoSoundDevice)
+        }
+        PlayerExit::Played if seen.started == Some(false) => PlayerExit::Failed,
         exit => exit,
+    }
+}
+
+/// Whether the system ended the process for a fault of its own, rather than
+/// a signal someone sent to stop it.
+fn crashed(status: ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::{SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGSYS, SIGTRAP};
+        use std::os::unix::process::ExitStatusExt as _;
+        matches!(
+            status.signal(),
+            Some(SIGABRT | SIGBUS | SIGFPE | SIGILL | SIGSEGV | SIGSYS | SIGTRAP)
+        )
+    }
+    // Windows reports a crash or a missing DLL as an NTSTATUS error, which is
+    // negative here. Ctrl-C has one too.
+    #[cfg(windows)]
+    {
+        const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013A_u32.cast_signed();
+        status
+            .code()
+            .is_some_and(|code| code < 0 && code != STATUS_CONTROL_C_EXIT)
+    }
+}
+
+/// macOS kills a program whose signature it does not accept as it starts.
+fn killed_at_launch(status: ExitStatus, ran: Duration) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        status.signal() == Some(signal_hook::consts::SIGKILL) && ran < Duration::from_secs(1)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (status, ran);
+        false
     }
 }
 
@@ -56,6 +128,7 @@ pub struct HttpAudioPlayer {
     observation: Mutex<Option<SharedObservation>>,
     started: Mutex<Option<Instant>>,
     last_exit: Mutex<Option<PlayerExit>>,
+    fault_details: Mutex<Option<String>>,
     /// The configured sound, which the running player may not have yet.
     sound: Mutex<Sound>,
     running_sound: Mutex<Option<RunningSound>>,
@@ -65,6 +138,26 @@ pub struct HttpAudioPlayer {
 impl HttpAudioPlayer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// What is known of an exited player's playback, and its last message.
+    fn final_observation(&self) -> (Observed, Option<String>) {
+        let Some(observation) = recover_lock(&self.observation).clone() else {
+            return (Observed::default(), None);
+        };
+        let deadline = Instant::now() + OUTPUT_GRACE;
+        while !recover_lock(&observation).ended && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut seen = recover_lock(&observation);
+        (
+            Observed {
+                started: seen.reports_start.then_some(seen.started),
+                advanced: seen.advanced,
+                no_sound_device: seen.no_sound_device,
+            },
+            seen.last_message.take(),
+        )
     }
 
     fn change_sound(&self, change: impl FnOnce(&mut Sound)) {
@@ -86,6 +179,7 @@ impl Default for HttpAudioPlayer {
             observation: Mutex::new(None),
             started: Mutex::new(None),
             last_exit: Mutex::new(None),
+            fault_details: Mutex::new(None),
             sound: Mutex::new(Sound {
                 equalizer: EqualizerPreset::default(),
                 volume_percent: 70,
@@ -118,12 +212,32 @@ const POSITION_PREFIX: &str = "radio-slate:position=";
 
 const TITLE_PREFIX: &str = "radio-slate:title=";
 
+/// How mpv says that it has no sound output, from 0.32 through 0.42. Its exit
+/// code is the one for a stream it cannot play, so only this tells the two
+/// apart. If the wording changes, the station is blamed again; nothing breaks.
+const NO_SOUND_DEVICE: &[u8] = b"Could not open/initialize audio device";
+
+/// Longest part of a player's own message kept for an error.
+const MAX_FAULT_DETAILS: usize = 300;
+
+/// How long to wait for the end of an exited player's output. It is normally
+/// there already.
+const OUTPUT_GRACE: Duration = Duration::from_millis(100);
+
 #[derive(Default)]
 struct PlaybackObservation {
     reports_start: bool,
     started: bool,
     last_position: Option<u64>,
     last_progress: Option<Instant>,
+    /// The position moved, rather than only being reported once.
+    advanced: bool,
+    no_sound_device: bool,
+    /// The last line that was not an observation, which says why when the
+    /// player could not run.
+    last_message: Option<String>,
+    /// The output has been read to its end.
+    ended: bool,
     stream_url: String,
     current_title: Option<String>,
 }
@@ -175,6 +289,7 @@ impl PlaybackObservation {
             .map(f64::to_bits)
             && self.last_position != Some(position)
         {
+            self.advanced = self.last_position.is_some();
             self.last_position = Some(position);
             self.last_progress = Some(now);
         } else if let Some(raw_title) = line
@@ -182,8 +297,18 @@ impl PlaybackObservation {
             .and_then(|value| std::str::from_utf8(value).ok())
         {
             self.set_title(raw_title);
-        } else if !self.reports_start
-            && let Ok(text) = std::str::from_utf8(line)
+        } else if self.reports_start {
+            self.no_sound_device |= line
+                .windows(NO_SOUND_DEVICE.len())
+                .any(|part| part == NO_SOUND_DEVICE);
+            let message = String::from_utf8_lossy(line);
+            let message = message.trim();
+            // An observation this did not recognise, such as a position that
+            // is not available yet, is not a message.
+            if !self.started && !message.is_empty() && !message.starts_with("radio-slate:") {
+                self.last_message = Some(message.chars().take(MAX_FAULT_DETAILS).collect());
+            }
+        } else if let Ok(text) = std::str::from_utf8(line)
             && let Some((key, value)) = text.split_once(':')
         {
             let key = key.trim();
@@ -208,7 +333,8 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<St
         "--no-video".to_owned(),
         "--really-quiet".to_owned(),
         "--no-input-terminal".to_owned(),
-        "--msg-level=term-msg=info,statusline=status".to_owned(),
+        // `cplayer` says when there is no sound device or an option is wrong.
+        "--msg-level=cplayer=error,term-msg=info,statusline=status".to_owned(),
         format!(
             "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
         ),
@@ -216,12 +342,35 @@ fn mpv_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<St
         BOUNDED_BACK_BUFFER.to_owned(),
         format!("--volume={}", volume_percent.min(100)),
     ];
+    args.extend(OWN_OPTIONS.map(str::to_owned));
+    #[cfg(any(windows, target_os = "macos"))]
+    args.push("--input-media-keys=no".to_owned());
     if let Some(af) = mpv_audio_filter(equalizer) {
         args.push(format!("--af={af}"));
     }
     args.push(url.to_owned());
     args
 }
+
+/// Settings that decide whether a stream starts, ends or fails, which this app
+/// has to control. The user's `mpv.conf` still applies to everything else,
+/// such as the sound device, so `--no-config` is not used. Every option here
+/// exists since mpv 0.32: mpv does not start with one that it does not know.
+const OWN_OPTIONS: [&str; 9] = [
+    // Exit when the stream ends or fails; the app reconnects.
+    "--idle=no",
+    "--keep-open=no",
+    "--loop-file=no",
+    "--loop-playlist=no",
+    // The app has its own play, mute and window.
+    "--pause=no",
+    "--mute=no",
+    "--force-window=no",
+    // Scripts can do any of the above, or show a second set of media controls.
+    "--load-scripts=no",
+    // Runs yt-dlp on every stream that fails, which only delays the error.
+    "--ytdl=no",
+];
 
 fn ffplay_args(url: &str, equalizer: EqualizerPreset, volume_percent: u8) -> Vec<String> {
     let mut args: Vec<String> = [
@@ -271,6 +420,12 @@ fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
             return;
         }
     }
+}
+
+/// [`watch_playback`], noting when there is nothing left to read.
+fn watch_to_end(output: impl Read, observation: &Mutex<PlaybackObservation>) {
+    watch_playback(output, observation);
+    recover_lock(observation).ended = true;
 }
 
 /// Drain the remainder of an overlong line up to and including its trailing
@@ -366,7 +521,7 @@ fn spawn_player(url: &str, sound: Sound, live_sound: bool) -> Result<Spawned, Pl
             let observed = Arc::clone(&observation);
             let watched = std::thread::Builder::new()
                 .name("mpv-output".to_string())
-                .spawn(move || watch_playback(output, &observed))
+                .spawn(move || watch_to_end(output, &observed))
                 .ok();
             // Without its output there is no telling, and so no ceiling.
             Ok(Spawned {
@@ -394,7 +549,7 @@ fn spawn_player(url: &str, sound: Sound, live_sound: bool) -> Result<Spawned, Pl
                 let observed = Arc::clone(&observation);
                 let watched = std::thread::Builder::new()
                     .name("ffplay-output".to_string())
-                    .spawn(move || watch_playback(output, &observed))
+                    .spawn(move || watch_to_end(output, &observed))
                     .ok();
                 Spawned {
                     child,
@@ -422,6 +577,7 @@ impl AudioPlayback for HttpAudioPlayer {
         recover_lock(&self.running_sound).replace(spawned.sound);
         recover_lock(&self.started).replace(Instant::now());
         recover_lock(&self.last_exit).take();
+        recover_lock(&self.fault_details).take();
         Ok(())
     }
 
@@ -450,8 +606,14 @@ impl AudioPlayback for HttpAudioPlayer {
                 let ran = recover_lock(&self.started)
                     .take()
                     .map_or(Duration::ZERO, |started| started.elapsed());
-                let started = self.playback_started();
-                recover_lock(&self.last_exit).replace(classify(status, ran, started));
+                let (seen, message) = self.final_observation();
+                let exit = classify(status, ran, seen);
+                if let PlayerExit::Unusable(fault) = exit {
+                    let details = message.map(|text| sanitize_diagnostic_text(&text));
+                    tracing::warn!(%status, ?fault, ?details, "the player cannot play");
+                    *recover_lock(&self.fault_details) = details;
+                }
+                recover_lock(&self.last_exit).replace(exit);
                 false
             }
             Err(_) => {
@@ -469,6 +631,10 @@ impl AudioPlayback for HttpAudioPlayer {
 
     fn last_exit(&self) -> Option<PlayerExit> {
         *recover_lock(&self.last_exit)
+    }
+
+    fn fault_details(&self) -> Option<String> {
+        recover_lock(&self.fault_details).clone()
     }
 
     fn playback_started(&self) -> Option<bool> {
@@ -523,9 +689,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::{AudioPlayback, HttpAudioPlayer, finish_child};
     use super::{
-        EqualizerPreset, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
-        STARTED_MARKER, TITLE_PREFIX, classify_exit, ffplay_args, mpv_args, recover_lock,
-        watch_playback,
+        EqualizerPreset, Observed, PLAYED_AFTER, POSITION_PREFIX, PlaybackObservation, PlayerExit,
+        PlayerFault, STARTED_MARKER, TITLE_PREFIX, classify, classify_exit, ffplay_args, mpv_args,
+        recover_lock, watch_playback,
     };
     #[cfg(target_os = "linux")]
     use std::{fs, process::Command};
@@ -762,7 +928,7 @@ mod tests {
         for expected in [
             "--really-quiet",
             "--no-input-terminal",
-            "--msg-level=term-msg=info,statusline=status",
+            "--msg-level=cplayer=error,term-msg=info,statusline=status",
             &format!(
                 "--term-status-msg={POSITION_PREFIX}${{=time-pos}}\n{TITLE_PREFIX}${{media-title}}\n"
             ),
@@ -954,19 +1120,120 @@ mod tests {
         let long = PLAYED_AFTER * 2;
         // mpv given up on after the ceiling, or a stall that ended on its
         // own: it ran long but never started.
+        let started = |started| Observed {
+            started,
+            ..Observed::default()
+        };
         assert_eq!(
-            super::classify(code(0), long, Some(false)),
+            classify(code(0), long, started(Some(false))),
             PlayerExit::Failed
         );
         assert_eq!(
-            super::classify(code(0), long, Some(true)),
+            classify(code(0), long, started(Some(true))),
             PlayerExit::Played
         );
-        assert_eq!(super::classify(code(0), long, None), PlayerExit::Played);
+        assert_eq!(classify(code(0), long, started(None)), PlayerExit::Played);
         assert_eq!(
-            super::classify(code(4), long, Some(false)),
+            classify(code(4), long, started(Some(false))),
             PlayerExit::Interrupted
         );
+    }
+
+    #[test]
+    fn a_player_that_cannot_run_is_not_a_failed_stream() {
+        let could_not_run = PlayerExit::Unusable(PlayerFault::CouldNotRun);
+        let soon = Duration::from_millis(50);
+        let mpv = Observed {
+            started: Some(false),
+            ..Observed::default()
+        };
+        for status in [1, 126, 127] {
+            assert_eq!(classify(code(status), soon, mpv), could_not_run);
+        }
+        // ffplay ends with 1 for other reasons, and cannot tell if it started.
+        assert_eq!(
+            classify(code(1), soon, Observed::default()),
+            PlayerExit::Failed
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            let signal = std::process::ExitStatus::from_raw;
+            let playing = Observed {
+                started: Some(true),
+                advanced: true,
+                ..mpv
+            };
+            for crash in [signal_hook::consts::SIGABRT, signal_hook::consts::SIGSEGV] {
+                assert_eq!(classify(signal(crash), soon, mpv), could_not_run);
+                // A crash in the middle of a station: reconnect.
+                assert_eq!(
+                    classify(signal(crash), PLAYED_AFTER * 2, playing),
+                    PlayerExit::Played
+                );
+            }
+            // macOS kills a program with a bad signature as it starts. Later,
+            // or with any other signal, someone stopped the player.
+            assert_eq!(classify(signal(9), soon, mpv), could_not_run);
+            assert_eq!(
+                classify(signal(9), PLAYED_AFTER, mpv),
+                PlayerExit::Interrupted
+            );
+            assert_eq!(classify(signal(15), soon, mpv), PlayerExit::Interrupted);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt as _;
+            let status = std::process::ExitStatus::from_raw;
+            // STATUS_DLL_NOT_FOUND, then Ctrl-C.
+            assert_eq!(classify(status(0xC000_0135), soon, mpv), could_not_run);
+            assert_ne!(classify(status(0xC000_013A), soon, mpv), could_not_run);
+        }
+    }
+
+    #[test]
+    fn a_lost_sound_device_ends_only_a_stream_that_never_played() {
+        let observe = |positions: &[&str]| {
+            let mut seen = PlaybackObservation::for_mpv("https://radio.example/live.mp3");
+            let now = Instant::now();
+            seen.observe(format!("{STARTED_MARKER}\n").as_bytes(), now);
+            for position in positions {
+                seen.observe(format!("{POSITION_PREFIX}{position}\n").as_bytes(), now);
+            }
+            seen.observe(
+                b"Could not open/initialize audio device -> no sound.\n",
+                now,
+            );
+            Observed {
+                started: Some(seen.started),
+                advanced: seen.advanced,
+                no_sound_device: seen.no_sound_device,
+            }
+        };
+        let ran = PLAYED_AFTER * 2;
+        // mpv reports one position even when it could not play a sound.
+        assert_eq!(
+            classify(code(2), ran, observe(&["0.000000"])),
+            PlayerExit::Unusable(PlayerFault::NoSoundDevice)
+        );
+        assert_eq!(
+            classify(code(2), ran, observe(&["0.000000", "0.250000"])),
+            PlayerExit::Played
+        );
+    }
+
+    #[test]
+    fn the_app_and_not_mpv_conf_decides_when_mpv_ends() {
+        let args = mpv_args(
+            "https://radio.example/live.mp3",
+            EqualizerPreset::Normal,
+            70,
+        );
+        for option in super::OWN_OPTIONS {
+            assert!(args.iter().any(|arg| arg == option), "{option}: {args:?}");
+        }
+        // mpv.conf is where people choose their sound device.
+        assert!(!args.iter().any(|arg| arg == "--no-config"), "{args:?}");
     }
 
     #[cfg(target_os = "linux")]

@@ -27,6 +27,8 @@ pattern][android-verify] runs the policy tests and platform checks together.
   8 seconds); for a player with a start signal, the 30-second refill window
   begins when the service observes playback start on that attempt, not at
   handoff. ffplay has no start signal and keeps the process-lifetime heuristic.
+  Once a station has played, reconnects that cannot reach it do not count
+  against the three: they go on, up to 30 seconds apart, for 10 minutes.
 - **Not yet at parity:** the mpv marker is one-shot; a child that stays alive
   after rebuffering is not detected, and that time still counts toward stability.
   Process exit heuristics can mistake a brief audible drop for a startup failure,

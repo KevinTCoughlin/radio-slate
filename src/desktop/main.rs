@@ -678,6 +678,8 @@ impl Desktop {
                 let retry_kind = self.alert.as_ref().map(|alert| match alert {
                     DisplayableAlert::DirectoryUnavailable { .. } => 1,
                     DisplayableAlert::PlaybackFailed { .. }
+                    | DisplayableAlert::BrokenAudioBackend { .. }
+                    | DisplayableAlert::NoSoundDevice
                     | DisplayableAlert::MissingAudioBackend { .. } => 2,
                     _ => 0,
                 });

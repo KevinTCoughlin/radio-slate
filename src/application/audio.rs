@@ -17,6 +17,19 @@ pub enum PlayerExit {
     /// Someone else stopped the player (a signal, or mpv's own quit).
     /// Playback stops, as it did before reconnects existed.
     Interrupted,
+    /// The player itself does not work here, so another try, or another
+    /// station, would end the same way.
+    Unusable(PlayerFault),
+}
+
+/// Why a player that was found cannot play anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerFault {
+    /// It crashed or gave up before it opened the stream, as when a library
+    /// it needs is missing.
+    CouldNotRun,
+    /// It opened the stream and found no sound device to play it on.
+    NoSoundDevice,
 }
 
 pub trait AudioPlayback {
@@ -39,6 +52,12 @@ pub trait AudioPlayback {
     /// has returned `false` for it. `None` when it is unknown, which the
     /// playback service reads as a stop, the behaviour before reconnects.
     fn last_exit(&self) -> Option<PlayerExit> {
+        None
+    }
+
+    /// What the last player process said about a [`PlayerFault`], without
+    /// credentials. `None` when it said nothing.
+    fn fault_details(&self) -> Option<String> {
         None
     }
 
