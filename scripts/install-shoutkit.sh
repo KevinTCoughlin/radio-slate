@@ -34,7 +34,8 @@ stage=$(mktemp "$bin.XXXXXX")
 trap 'rm -f "$stage"' EXIT
 install -m755 "$source_bin" "$stage"
 mv -fT "$stage" "$bin"
-install -Dm644 -t "$data/doc/shoutkit" LICENSE assets/LICENSE-{LUCIDE,APACHE}
+install -Dm644 -t "$data/doc/shoutkit" LICENSE assets/LICENSE-{LUCIDE,APACHE} \
+  assets/LICENSES-THIRD-PARTY.txt
 install -Dm644 assets/shoutkit.svg "$data/icons/hicolor/scalable/apps/shoutkit.svg"
 mkdir -p "$data/applications"
 cat > "$launcher" <<DESKTOP
