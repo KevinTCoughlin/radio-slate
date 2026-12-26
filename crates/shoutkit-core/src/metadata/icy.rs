@@ -59,7 +59,7 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
 
     if let Some(parsed_fields) = fields(raw_metadata) {
         for key in COMBINED_TITLE_KEYS {
-            if let Some(combined) = parsed_fields.get(*key) {
+            if let Some(combined) = parsed_fields.get(*key).filter(|s| !s.trim().is_empty()) {
                 return parse(combined, depth + 1);
             }
         }
@@ -483,6 +483,32 @@ mod tests {
         assert_eq!(
             parse_track(r#"title="Hello,artist=The Band"#),
             AudioTrackInfo::new(Some("\"Hello".into()), Some("The Band".into()))
+        );
+    }
+
+    #[test]
+    fn falls_through_blank_combined_fields_to_other_track_keys() {
+        assert_eq!(
+            parse_track(r#"text="",title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        assert_eq!(
+            parse_track(r#"StreamTitle='',title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        assert_eq!(
+            parse_track(r#"StreamTitle='   ';text="Radiohead - Weird Fishes""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        // Empty StreamTitle with no fallback track fields remains suppressed.
+        assert_eq!(
+            parse_track("StreamTitle='';StreamUrl='';"),
+            AudioTrackInfo::default()
+        );
+        // Non-empty ad cue in text still suppresses the block even when title/artist are present.
+        assert_eq!(
+            parse_track(r#"text="Spot Block End",title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::default()
         );
     }
 }
