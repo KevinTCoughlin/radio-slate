@@ -151,10 +151,15 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
         if key.is_empty() || !key.chars().all(is_key_char) {
             return None;
         }
-        rest = rest[eq + 1..].trim_start();
+        let after_eq = &rest[eq + 1..];
+        let trimmed_after_eq = after_eq.trim_start();
 
-        let value = if let Some(quote) = rest.chars().next().filter(|&c| c == '\'' || c == '"') {
-            rest = &rest[quote.len_utf8()..];
+        let value = if let Some(quote) = trimmed_after_eq
+            .chars()
+            .next()
+            .filter(|&c| c == '\'' || c == '"')
+        {
+            rest = &trimmed_after_eq[quote.len_utf8()..];
             if let Some((start, end)) = closing_quote(rest, quote) {
                 let val = rest[..start].to_owned();
                 rest = &rest[end..];
@@ -164,12 +169,12 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
                 rest = "";
                 val
             }
-        } else if let Some(sep) = unquoted_separator(rest) {
-            let val = rest[..sep].to_owned();
-            rest = &rest[sep..];
+        } else if let Some(sep) = unquoted_separator(after_eq) {
+            let val = after_eq[..sep].to_owned();
+            rest = &after_eq[sep..];
             val
         } else {
-            let val = rest.to_owned();
+            let val = after_eq.to_owned();
             rest = "";
             val
         };
@@ -420,6 +425,38 @@ mod tests {
         assert_eq!(
             parse_track("title='Rock'n=Roll',artist='The Band'"),
             AudioTrackInfo::new(Some("Rock'n=Roll".into()), Some("The Band".into()))
+        );
+    }
+
+    #[test]
+    fn preserves_leading_empty_artist_separator_in_unquoted_fields() {
+        assert_eq!(
+            parse_track("StreamTitle= - Orphan Title; StreamUrl=;"),
+            AudioTrackInfo::new(Some("Orphan Title".into()), None)
+        );
+        assert_eq!(
+            parse_track("StreamTitle =  - Orphan Title"),
+            AudioTrackInfo::new(Some("Orphan Title".into()), None)
+        );
+        assert_eq!(
+            parse_track("StreamTitle= - Spot Block End; StreamUrl=;"),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track("text= - Spot Block Start"),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track("StreamTitle= - text=Spot Block End, amgTrackId=9876543"),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(
+            parse_track("title = Don't Stop, artist = Fleetwood Mac"),
+            AudioTrackInfo::new(Some("Don't Stop".into()), Some("Fleetwood Mac".into()))
+        );
+        assert_eq!(
+            parse_track("StreamTitle = Fleetwood Mac - Don't Stop; StreamUrl = ;"),
+            AudioTrackInfo::new(Some("Don't Stop".into()), Some("Fleetwood Mac".into()))
         );
     }
 }
