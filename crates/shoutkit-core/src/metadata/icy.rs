@@ -83,6 +83,9 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
         return suppressed;
     }
 
+    if is_blank_combined(raw_metadata) {
+        return suppressed;
+    }
     finalize(split_artist_title(raw_metadata), depth)
 }
 
@@ -124,9 +127,7 @@ fn finalize(info: AudioTrackInfo, depth: usize) -> AudioTrackInfo {
 
 fn is_blank_combined(text: &str) -> bool {
     text.trim().is_empty()
-        || text
-            .split_once(" - ")
-            .is_some_and(|(artist, title)| artist.trim().is_empty() && title.trim().is_empty())
+        || (text.contains(" - ") && text.split_whitespace().all(|token| token == "-"))
 }
 
 fn is_ad_cue_marker(text: &str) -> bool {
@@ -542,6 +543,33 @@ mod tests {
         assert_eq!(
             parse_track(r#"StreamTitle='Spot Block End',title="Weird Fishes",artist="Radiohead""#),
             AudioTrackInfo::default()
+        );
+    }
+
+    #[test]
+    fn falls_through_repeated_separator_combined_fields_to_other_track_keys() {
+        assert_eq!(
+            parse_track(r#"StreamTitle=' - - ',title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        assert_eq!(
+            parse_track(r#"text=" - - - ",title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        assert_eq!(
+            parse_track(r#"StreamTitle=' - - ';text="Radiohead - Weird Fishes""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        // Repeated-separator StreamTitle or bare value with no fallback remains suppressed.
+        assert_eq!(
+            parse_track("StreamTitle=' - - ';StreamUrl='';"),
+            AudioTrackInfo::default()
+        );
+        assert_eq!(parse_track(" - - "), AudioTrackInfo::default());
+        // A single literal dash without `" - "` stays intact.
+        assert_eq!(
+            parse_track("-"),
+            AudioTrackInfo::new(Some("-".into()), None)
         );
     }
 }
