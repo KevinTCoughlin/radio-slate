@@ -17,9 +17,12 @@ use super::{
     CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
     MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
     OpenSourceCode, PreviousStation, QuitApp, ReportIssue, RevealLogFile, ShowAllApps,
-    ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit, ToggleGlass, TogglePlayback,
-    ToggleSaved, ToggleTitlebar, ZoomWindow,
-    view::{FOCUS, Palette, button, column, focus_ring, icon, pill, row, tab_button, text},
+    ShowDiscover, ShowLibrary, ShowNowPlaying, ShowRecent, SupportShoutKit, ToggleGlass,
+    TogglePlayback, ToggleSaved, ToggleTitlebar, ZoomWindow,
+    view::{
+        FOCUS, Palette, button, column, focus_ring, icon, pill, row, segmented_option,
+        segmented_track, text,
+    },
 };
 
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/KevinTCoughlin/radio-slate";
@@ -165,9 +168,10 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         "Reveal Log File"
     };
     let mut view = vec![
+        MenuItem::action("Now Playing", ShowNowPlaying),
         MenuItem::action("Discover", ShowDiscover),
-        MenuItem::action("Recent", ShowRecent),
         MenuItem::action("Library", ShowLibrary),
+        MenuItem::action("Recent", ShowRecent),
         MenuItem::separator(),
         MenuItem::action("Translucent Window", ToggleGlass),
     ];
@@ -442,29 +446,17 @@ impl Desktop {
             SettingsView::Licenses => unreachable!("handled above"),
         };
 
-        let mut tab_bar = row()
+        let mut tab_bar = segmented_track(palette)
             .id("settings-tablist")
-            .gap_1p5()
+            .self_start()
             .flex_wrap()
             .role(Role::TabList);
         for (idx, &(view, label, glyph)) in SettingsView::TABS.iter().enumerate() {
             let active = self.settings_view == view;
             tab_bar = tab_bar.child(
-                tab_button(("settings-tab", idx), label, active)
-                    .h(px(30.))
+                segmented_option(palette, ("settings-tab", idx), label, active)
+                    .h(px(28.))
                     .px_3()
-                    .gap_1p5()
-                    .bg(if active {
-                        palette.active_bg
-                    } else {
-                        palette.surface
-                    })
-                    .border_1()
-                    .border_color(palette.border)
-                    .when(active, |b| b.border_color(palette.accent))
-                    .when(!active, |b| b.hover(move |s| s.bg(palette.hover)))
-                    .text_xs()
-                    .text_color(if active { palette.accent } else { palette.text })
                     .child(icon(glyph, 13.))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -473,32 +465,16 @@ impl Desktop {
             );
         }
 
-        column()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .child(
-                div()
-                    .id("settings-heading")
-                    .role(Role::Heading)
-                    .aria_level(1)
-                    .aria_label("Settings")
-                    .px_3()
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(palette.text)
-                    .child("Settings"),
-            )
-            .child(tab_bar)
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_scroll)
-                    .child(body),
-            )
+        column().flex_1().min_h_0().gap_3().child(tab_bar).child(
+            div()
+                .id("settings-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .overflow_y_scroll()
+                .track_scroll(&self.settings_scroll)
+                .child(body),
+        )
     }
 
     fn settings_general_pane(&self, cx: &Context<Self>) -> Div {
@@ -1429,6 +1405,7 @@ impl Desktop {
                     .id("licenses-scroll")
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .overflow_y_scroll()
                     .track_scroll(&self.license_scroll)
                     .child(body),
@@ -1467,6 +1444,10 @@ mod tests {
         assert!(app_items.contains(&"Quit ShoutKit"));
 
         let view_items = action_names(&menus[2]);
+        assert!(view_items.contains(&"Now Playing"));
+        assert!(view_items.contains(&"Discover"));
+        assert!(view_items.contains(&"Library"));
+        assert!(view_items.contains(&"Recent"));
         assert!(view_items.contains(&"Translucent Window"));
         assert_eq!(
             view_items.contains(&"Show or Hide Title Bar"),

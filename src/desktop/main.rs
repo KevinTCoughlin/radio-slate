@@ -19,6 +19,7 @@ mod view;
 pub(crate) mod window;
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -82,6 +83,7 @@ actions!(
         NextStation,
         ToggleSaved,
         ShowDiscover,
+        ShowNowPlaying,
         ShowRecent,
         ShowLibrary,
         OpenSourceCode,
@@ -95,21 +97,29 @@ actions!(
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(crate) enum Tab {
+    NowPlaying,
     Discover,
-    Recent,
     Library,
+    Recent,
     Settings,
 }
 
 impl Tab {
     fn search_hint(self) -> &'static str {
         match self {
-            Self::Discover | Self::Settings => "Search stations",
+            Self::Discover | Self::NowPlaying | Self::Settings => "Search Radio Browser stations",
             Self::Recent => "Filter recent stations",
-            Self::Library => "Filter your library",
+            Self::Library => "Filter saved stations",
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RailScope {
+    Saved,
+    Recent,
+    Picks,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,6 +156,14 @@ pub(crate) struct Desktop {
     library: Vec<Station>,
     featured: Vec<Station>,
     rows: Vec<Station>,
+    /// Stations shown in the persistent left rail.
+    rail_scope: RailScope,
+    rail_rows: Vec<Station>,
+    rail_input: Entity<InputState>,
+    rail_scroll: UniformListScrollHandle,
+    rail_list_focus: FocusHandle,
+    rail_cursor: usize,
+    station_meta: HashMap<String, directory::StationMeta>,
     /// The list the current station was chosen from, which Previous and Next
     /// follow whatever is on screen.
     play_queue: Vec<Station>,
@@ -221,6 +239,17 @@ impl Desktop {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
                 InputEvent::Change => this.filter(cx),
+                _ => {}
+            },
+        )
+        .detach();
+        let rail_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter stations…"));
+        cx.subscribe_in(
+            &rail_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_rail(window, cx),
+                InputEvent::Change => this.refresh_rail_rows(cx),
                 _ => {}
             },
         )
@@ -377,6 +406,16 @@ impl Desktop {
             .unwrap_or(&featured[0])
             .clone();
 
+        let rail_scope = if library.len() > 1
+            || (!library.is_empty() && !app_state.recent_stations.is_empty())
+        {
+            RailScope::Saved
+        } else {
+            RailScope::Picks
+        };
+        let station_meta: HashMap<String, directory::StationMeta> =
+            directory::featured_meta().into_iter().collect();
+
         let mut desktop = Self {
             player: Player::with_options(cued, config.equalizer_preset, config.volume_percent),
             state: PlaybackState::Stopped,
@@ -384,10 +423,17 @@ impl Desktop {
             mpris,
             #[cfg(any(target_os = "macos", windows))]
             media_controls,
-            tab: Tab::Discover,
+            tab: Tab::NowPlaying,
             path,
             library,
             rows: featured.clone(),
+            rail_scope,
+            rail_rows: Vec::new(),
+            rail_input,
+            rail_scroll: UniformListScrollHandle::new(),
+            rail_list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            rail_cursor: 0,
+            station_meta,
             play_queue: featured.clone(),
             saved_search: None,
             featured,
@@ -451,6 +497,7 @@ impl Desktop {
         }
         desktop.apply_window_appearance(window);
         desktop.apply_color_appearance(window, cx);
+        desktop.refresh_rail_rows(cx);
         desktop.prefetch_visible_favicons();
         // Say what is missing before the first Play, not after it fails.
         cx.spawn(async move |this, cx| {
@@ -593,9 +640,8 @@ impl Desktop {
         }
         if self.tab == Tab::Recent {
             self.filter(cx);
-        } else {
-            cx.notify();
         }
+        self.refresh_rail_rows(cx);
     }
 
     pub(crate) fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
@@ -754,14 +800,19 @@ impl Desktop {
         if let Some(favicon) = self.player.current.favicon.clone() {
             self.artwork_manager.request_station_favicon(&favicon);
         }
-        for station in self.rows.iter().take(16) {
+        for station in self.rail_rows.iter().take(14) {
+            if let Some(favicon) = &station.favicon {
+                self.artwork_manager.request_station_favicon(favicon);
+            }
+        }
+        for station in self.rows.iter().take(14) {
             if let Some(favicon) = &station.favicon {
                 self.artwork_manager.request_station_favicon(favicon);
             }
         }
     }
 
-    fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if tab == Tab::Settings {
             self.open_settings(SettingsView::General, window, cx);
             return;
@@ -773,6 +824,16 @@ impl Desktop {
         self.set_search_aside(cx);
         self.tab = tab;
         self.clear_transient_alert();
+        if tab == Tab::NowPlaying {
+            cx.notify();
+            return;
+        }
+        if tab == Tab::Recent
+            && !self.app_state.heard_tracks.is_empty()
+            && self.app_state.recent_stations.is_empty()
+        {
+            self.recent_view = RecentView::Tracks;
+        }
         let saved = (tab == Tab::Discover)
             .then(|| self.saved_search.take())
             .flatten();
@@ -793,6 +854,96 @@ impl Desktop {
         if let Some(query) = saved.unfinished {
             self.start_directory_query(&query, 0, cx);
         }
+        cx.notify();
+    }
+
+    pub(crate) fn set_rail_scope(&mut self, scope: RailScope, cx: &mut Context<Self>) {
+        if self.rail_scope == scope {
+            return;
+        }
+        self.rail_scope = scope;
+        self.rail_cursor = 0;
+        self.rail_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.refresh_rail_rows(cx);
+    }
+
+    pub(crate) fn refresh_rail_rows(&mut self, cx: &mut Context<Self>) {
+        let query = self.rail_input.read(cx).value().trim().to_lowercase();
+        let source = match self.rail_scope {
+            RailScope::Saved => &self.library,
+            RailScope::Recent => &self.app_state.recent_stations,
+            RailScope::Picks => &self.featured,
+        };
+        self.rail_rows = source
+            .iter()
+            .filter(|s| {
+                query.is_empty()
+                    || s.name.to_lowercase().contains(&query)
+                    || s.genre.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        self.rail_cursor = self.rail_cursor.min(self.rail_rows.len().saturating_sub(1));
+        self.prefetch_visible_favicons();
+        cx.notify();
+    }
+
+    fn submit_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rail_rows.is_empty() {
+            self.activate_rail_row(0, cx);
+            self.focus.focus(window, cx);
+        }
+    }
+
+    pub(crate) fn activate_rail_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.rail_cursor = index;
+        let Some(station) = self.rail_rows.get(index).cloned() else {
+            return;
+        };
+        if self.player.active() && station.url == self.player.current.url {
+            if self.tab == Tab::Settings {
+                self.tab = Tab::NowPlaying;
+                cx.notify();
+            } else {
+                self.set_playing(false, cx);
+            }
+        } else {
+            self.play_queue.clone_from(&self.rail_rows);
+            self.play_station(&station, cx);
+        }
+    }
+
+    fn move_rail_cursor(&mut self, to: usize, cx: &mut Context<Self>) {
+        self.rail_cursor = to.min(self.rail_rows.len().saturating_sub(1));
+        self.rail_scroll
+            .scroll_to_item(self.rail_cursor, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    pub(crate) fn copy_current_track(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = &self.now_playing else {
+            return;
+        };
+        let Some(title) = &track.title else {
+            return;
+        };
+        let label = match &track.artist {
+            Some(artist) => format!("{artist} - {title}"),
+            None => title.clone(),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
+        self.set_notice(format!("Copied “{label}”."));
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_appearance_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.config.appearance {
+            AppearanceMode::System => AppearanceMode::Light,
+            AppearanceMode::Light => AppearanceMode::Dark,
+            AppearanceMode::Dark => AppearanceMode::System,
+        };
+        self.set_appearance_mode(next, window, cx);
+        self.set_notice(format!("Theme: {}", next.label()));
         cx.notify();
     }
 
@@ -829,7 +980,7 @@ impl Desktop {
             Tab::Discover => &self.featured,
             Tab::Recent => &self.app_state.recent_stations,
             Tab::Library => &self.library,
-            Tab::Settings => return self.rows.clone(),
+            Tab::NowPlaying | Tab::Settings => return self.rows.clone(),
         };
         source
             .iter()

@@ -130,6 +130,7 @@ impl Desktop {
             self.rows = self.matching_rows(cx);
             self.list_cursor = self.list_cursor.min(self.rows.len().saturating_sub(1));
         }
+        self.refresh_rail_rows(cx);
         self.clear_transient_alert();
     }
 
@@ -154,13 +155,20 @@ impl Desktop {
     }
 
     /// The row under the list cursor while the list has the focus, else the
-    /// station on the deck.
+    /// rail cursor when the rail has focus, else the station on the deck.
     pub(super) fn toggle_saved(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let in_list = self.list_focus.is_focused(window) && !self.showing_tracks();
-        let station = in_list
-            .then(|| self.rows.get(self.list_cursor).cloned())
-            .flatten()
-            .unwrap_or_else(|| self.player.current.clone());
+        let in_list = self.list_focus.is_focused(window)
+            && self.tab != Tab::NowPlaying
+            && !self.showing_tracks();
+        let in_rail = self.rail_list_focus.is_focused(window);
+        let station = if in_list {
+            self.rows.get(self.list_cursor).cloned()
+        } else if in_rail {
+            self.rail_rows.get(self.rail_cursor).cloned()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| self.player.current.clone());
         self.save(station, cx);
     }
 
@@ -201,6 +209,7 @@ impl Desktop {
                         if this.tab == Tab::Library {
                             this.filter(cx);
                         }
+                        this.refresh_rail_rows(cx);
                         tracing::info!(added, parsed, skipped, "imported station library file");
                         this.set_notice(status);
                     }

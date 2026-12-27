@@ -125,6 +125,9 @@ impl Desktop {
         if self.tab == Tab::Recent && !self.rows.iter().any(|s| s.url == station.url) {
             self.filter(cx);
         }
+        if self.rail_scope == super::RailScope::Recent {
+            self.refresh_rail_rows(cx);
+        }
     }
 
     pub(super) fn record_playback_error(&mut self, error: &PlaybackError) {
