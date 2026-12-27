@@ -59,7 +59,7 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
 
     if let Some(parsed_fields) = fields(raw_metadata) {
         for key in COMBINED_TITLE_KEYS {
-            if let Some(combined) = parsed_fields.get(*key).filter(|s| !s.trim().is_empty()) {
+            if let Some(combined) = parsed_fields.get(*key).filter(|s| !is_blank_combined(s)) {
                 return parse(combined, depth + 1);
             }
         }
@@ -120,6 +120,13 @@ fn finalize(info: AudioTrackInfo, depth: usize) -> AudioTrackInfo {
     }
 
     info
+}
+
+fn is_blank_combined(text: &str) -> bool {
+    text.trim().is_empty()
+        || text
+            .split_once(" - ")
+            .is_some_and(|(artist, title)| artist.trim().is_empty() && title.trim().is_empty())
 }
 
 fn is_ad_cue_marker(text: &str) -> bool {
@@ -508,6 +515,32 @@ mod tests {
         // Non-empty ad cue in text still suppresses the block even when title/artist are present.
         assert_eq!(
             parse_track(r#"text="Spot Block End",title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::default()
+        );
+    }
+
+    #[test]
+    fn falls_through_separator_only_combined_fields_to_other_track_keys() {
+        assert_eq!(
+            parse_track(r#"StreamTitle=' - ',title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        assert_eq!(
+            parse_track(r#"text=" - ",title="Weird Fishes",artist="Radiohead""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        assert_eq!(
+            parse_track(r#"StreamTitle='  -  ';text="Radiohead - Weird Fishes""#),
+            AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
+        );
+        // Separator-only StreamTitle with no fallback track fields remains suppressed.
+        assert_eq!(
+            parse_track("StreamTitle=' - ';StreamUrl='';"),
+            AudioTrackInfo::default()
+        );
+        // Ad cues still suppress the block even when title/artist are present.
+        assert_eq!(
+            parse_track(r#"StreamTitle='Spot Block End',title="Weird Fishes",artist="Radiohead""#),
             AudioTrackInfo::default()
         );
     }
