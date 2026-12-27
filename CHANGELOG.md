@@ -3,6 +3,27 @@
 Changes that people who use ShoutKit or Radio Slate will notice. Versions
 follow [Semantic Versioning](https://semver.org/).
 
+## 0.5.1 (2026-12-27)
+
+### Changed
+
+- Faster station library startup, bulk imports, directory searches, audio-level
+  analysis, and station switching across the CLI, core library, and ShoutKit
+  desktop app, with lower idle polling overhead and cleaner artwork memory
+  handling when closing the window.
+- Opening Settings loads audio backend checks and startup-item status in the
+  background instead of pausing the window.
+
+### Fixed
+
+- Diagnostic logs now also redact credentials placed before a URL, URLs
+  preceded by punctuation or prefixes, and JSON `Authorization` headers.
+- Streams whose combined title field contains only repeated separators (such as
+  `" - - "`) now fall back to separate track and artist tags.
+- Station names containing numbers or status words no longer trigger misleading
+  playback error hints, and switching stations cancels pending `mpv` IPC
+  retries immediately.
+
 ## 0.5.0 (2026-12-27)
 
 ### Added
