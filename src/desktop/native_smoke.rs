@@ -123,7 +123,8 @@ fn main() -> anyhow::Result<()> {
                         );
                         this.open_settings(crate::app::settings::SettingsView::About, window, cx);
                         this.evaluate_update_payload(releases_fixture.to_owned(), cx);
-                        this.tune(0, cx);
+                        // Recent starts empty; the fixture is in the Picks rail.
+                        this.activate_rail_row(0, cx);
                     })
                     .is_err()
                 {
