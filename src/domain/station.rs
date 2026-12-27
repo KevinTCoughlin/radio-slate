@@ -1,4 +1,8 @@
-use serde::{Deserialize, Serialize};
+use std::{fmt, sync::Arc};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
+
+use crate::core::directory::strip_http_scheme;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Station {
@@ -31,20 +35,57 @@ impl From<StationError> for String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct StationId(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StationId(Arc<str>);
+
+impl Serialize for StationId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for StationId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StationIdVisitor;
+
+        impl Visitor<'_> for StationIdVisitor {
+            type Value = StationId;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a station ID string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(StationId(Arc::from(v)))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(StationId(Arc::from(v)))
+            }
+        }
+
+        deserializer.deserialize_str(StationIdVisitor)
+    }
+}
 
 impl StationId {
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(Arc::from(value.into()))
     }
 
     /// The id [`Station::new`] gives a station named `name` (trimmed).
     pub fn for_name(name: &str) -> Self {
-        Self(format!(
-            "station-{}",
-            name.trim().to_ascii_lowercase().replace(' ', "-")
-        ))
+        let trimmed = name.trim();
+        let mut id = String::with_capacity("station-".len() + trimmed.len());
+        id.push_str("station-");
+        for ch in trimmed.chars() {
+            if ch == ' ' {
+                id.push('-');
+            } else {
+                id.push(ch.to_ascii_lowercase());
+            }
+        }
+        Self(Arc::from(id))
     }
 }
 
@@ -117,23 +158,77 @@ pub enum PlaybackError {
 pub trait StationRepository {
     fn list(&self) -> Vec<Station>;
     fn get(&self, id: &StationId) -> Option<Station>;
+
+    fn len(&self) -> usize {
+        self.list().len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn first(&self) -> Option<Station> {
+        self.list().into_iter().next()
+    }
+}
+
+/// Validate raw HTTP/HTTPS stream URL rules shared by [`Station::validate`]
+/// and stored state sanitization without allocating a [`Station`].
+pub fn validate_stream_url(url: &str) -> Result<(), StationError> {
+    if url.trim().is_empty() {
+        return Err(StationError::MissingFields);
+    }
+    if url.chars().any(char::is_control) {
+        return Err(StationError::ControlCharacters);
+    }
+    let Some(rest) = strip_http_scheme(url) else {
+        return Err(StationError::InvalidScheme);
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
+    // `http:// /live` would otherwise pass with the host " ".
+    if authority.chars().any(char::is_whitespace) {
+        return Err(StationError::HostContainsWhitespace);
+    }
+    if url_host(rest).is_empty() {
+        return Err(StationError::MissingHost);
+    }
+    Ok(())
+}
+
+fn validate_fields(id: &str, name: &str, url: &str, genre: &str) -> Result<(), StationError> {
+    if id.trim().is_empty()
+        || name.trim().is_empty()
+        || url.trim().is_empty()
+        || genre.trim().is_empty()
+    {
+        return Err(StationError::MissingFields);
+    }
+
+    if id.chars().any(char::is_control)
+        || name.chars().any(char::is_control)
+        || url.chars().any(char::is_control)
+        || genre.chars().any(char::is_control)
+    {
+        return Err(StationError::ControlCharacters);
+    }
+
+    validate_stream_url(url)
 }
 
 impl Station {
     pub fn new(name: &str, url: &str, genre: &str) -> Result<Self, StationError> {
-        let name = name.trim().to_string();
-        let url = url.trim().to_string();
-        let genre = genre.trim().to_string();
+        let name = name.trim();
+        let url = url.trim();
+        let genre = genre.trim();
+        validate_fields("station", name, url, genre)?;
 
-        let station = Self {
-            id: StationId::for_name(&name),
-            name,
-            url,
-            genre,
+        Ok(Self {
+            id: StationId::for_name(name),
+            name: name.to_owned(),
+            url: url.to_owned(),
+            genre: genre.to_owned(),
             favicon: None,
-        };
-        station.validate()?;
-        Ok(station)
+        })
     }
 
     /// Attach a validated HTTP/HTTPS station artwork URL (`favicon`), ignoring
@@ -145,35 +240,7 @@ impl Station {
     }
 
     pub fn validate(&self) -> Result<(), StationError> {
-        if self.id.as_ref().trim().is_empty()
-            || self.name.trim().is_empty()
-            || self.url.trim().is_empty()
-            || self.genre.trim().is_empty()
-        {
-            return Err(StationError::MissingFields);
-        }
-
-        if self.id.as_ref().chars().any(char::is_control)
-            || self.name.chars().any(char::is_control)
-            || self.url.chars().any(char::is_control)
-            || self.genre.chars().any(char::is_control)
-        {
-            return Err(StationError::ControlCharacters);
-        }
-
-        let Some(rest) = strip_http_scheme(&self.url) else {
-            return Err(StationError::InvalidScheme);
-        };
-        if url_host(rest).is_empty() {
-            return Err(StationError::MissingHost);
-        }
-        // `http:// /live` would otherwise pass with the host " ".
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-        if authority.chars().any(char::is_whitespace) {
-            return Err(StationError::HostContainsWhitespace);
-        }
-
-        Ok(())
+        validate_fields(self.id.as_ref(), &self.name, &self.url, &self.genre)
     }
 
     /// Trim surrounding whitespace from the name, URL, genre, and optional
@@ -204,9 +271,11 @@ pub fn station_name_from_url(url: &str) -> String {
     let after_scheme = without_suffix
         .split_once("://")
         .map_or(without_suffix, |(_, rest)| rest);
-    let (authority, path) = after_scheme.split_once('/').unwrap_or((after_scheme, ""));
+    let (authority, path) = after_scheme
+        .split_once(['/', '\\'])
+        .unwrap_or((after_scheme, ""));
 
-    if let Some(segment) = path.split('/').rev().find(|s| !s.trim().is_empty()) {
+    if let Some(segment) = path.split(['/', '\\']).rev().find(|s| !s.trim().is_empty()) {
         return segment.trim().to_string();
     }
     let host = url_host(authority);
@@ -216,27 +285,31 @@ pub fn station_name_from_url(url: &str) -> String {
     url.to_string()
 }
 
-/// Return the URL without its `http://` or `https://` scheme (any case).
-fn strip_http_scheme(url: &str) -> Option<&str> {
-    ["http://", "https://"].iter().find_map(|scheme| {
-        url.get(..scheme.len())
-            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
-            .map(|_| &url[scheme.len()..])
-    })
-}
-
 /// The host of a URL with its scheme already removed: the authority without
-/// userinfo or port. IPv6 literals keep their brackets.
+/// userinfo or port. IPv6 literals keep their brackets and must be well-formed.
 fn url_host(after_scheme: &str) -> &str {
     let authority = after_scheme
-        .split(['/', '?', '#'])
+        .split(['/', '\\', '?', '#'])
         .next()
         .unwrap_or(after_scheme);
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     if host_port.starts_with('[') {
-        return host_port
-            .find(']')
-            .map_or(host_port, |end| &host_port[..=end]);
+        let Some(end) = host_port.find(']') else {
+            return "";
+        };
+        if end <= 1 {
+            return "";
+        }
+        let trailing = &host_port[end + 1..];
+        let valid_trailing = trailing.is_empty()
+            || trailing
+                .strip_prefix(':')
+                .is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()));
+        return if valid_trailing {
+            &host_port[..=end]
+        } else {
+            ""
+        };
     }
     host_port.split(':').next().unwrap_or(host_port)
 }
@@ -292,6 +365,12 @@ mod tests {
         assert!(Station::new("Empty", "http://", "rock").is_err());
         assert!(Station::new("Empty", "https:///stream", "rock").is_err());
         assert!(Station::new("Empty", "http://user@:8000/stream", "rock").is_err());
+        assert!(Station::new("Empty", "http://[]/live", "rock").is_err());
+        assert!(Station::new("Empty", "http://[2001:db8::1/live", "rock").is_err());
+        assert!(Station::new("Empty", "http://[::1]junk/live", "rock").is_err());
+        assert!(Station::new("Empty", "http://[::1]:bad/live", "rock").is_err());
+        assert!(Station::new("Empty", r"http://\/live", "rock").is_err());
+        assert!(Station::new("Valid IPv6", "http://[::1]:8000/live", "rock").is_ok());
     }
 
     #[test]

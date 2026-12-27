@@ -9,6 +9,10 @@ impl InMemoryStationRepository {
     pub fn with_seed_stations(stations: Vec<Station>) -> Self {
         Self { stations }
     }
+
+    pub fn set_stations(&mut self, stations: Vec<Station>) {
+        self.stations = stations;
+    }
 }
 
 impl StationRepository for InMemoryStationRepository {
@@ -21,6 +25,14 @@ impl StationRepository for InMemoryStationRepository {
             .iter()
             .find(|station| station.id == *id)
             .cloned()
+    }
+
+    fn len(&self) -> usize {
+        self.stations.len()
+    }
+
+    fn first(&self) -> Option<Station> {
+        self.stations.first().cloned()
     }
 }
 

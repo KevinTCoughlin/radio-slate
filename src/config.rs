@@ -1,7 +1,9 @@
 use std::{
     collections::HashSet,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use anyhow::Context;
@@ -9,8 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::{metadata::AudioTrackInfo, playback::EqualizerPreset},
-    domain::Station,
-    infrastructure::storage::{APP_DIR, atomic_write, config_root, move_aside, state_root},
+    domain::{Station, station::validate_stream_url},
+    infrastructure::{
+        recover_lock,
+        storage::{APP_DIR, atomic_write, config_root, move_aside, state_root},
+    },
 };
 
 pub const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
@@ -127,8 +132,9 @@ impl AppState {
         self.recent_stations.truncate(MAX_RECENT_STATIONS);
     }
 
-    /// Record a recognized live track in listening history, skipping duplicate
-    /// consecutive announcements and keeping at most 100 entries.
+    /// Record a recognized live track in listening history, skipping recent
+    /// duplicate announcements (within the last 3 entries) and keeping at most
+    /// 100 entries.
     pub fn record_heard_track(&mut self, track: &AudioTrackInfo, station_name: &str) -> bool {
         let Some(title) = track
             .title
@@ -138,19 +144,24 @@ impl AppState {
         else {
             return false;
         };
-        let entry = HeardTrack {
-            title: title.to_owned(),
-            artist: track
-                .artist
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            station_name: station_name.trim().to_owned(),
-        };
-        if self.heard_tracks.first() == Some(&entry) {
+        let artist = track
+            .artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let station_name = station_name.trim();
+        if self.heard_tracks.iter().take(3).any(|recent| {
+            recent.title == title
+                && recent.artist.as_deref() == artist
+                && recent.station_name == station_name
+        }) {
             return false;
         }
+        let entry = HeardTrack {
+            title: title.to_owned(),
+            artist: artist.map(str::to_owned),
+            station_name: station_name.to_owned(),
+        };
         self.heard_tracks.insert(0, entry);
         self.heard_tracks.truncate(MAX_HEARD_TRACKS);
         true
@@ -159,7 +170,7 @@ impl AppState {
     fn sanitized(mut self) -> Self {
         self.last_station_url = self.last_station_url.and_then(|url| {
             let trimmed = url.trim();
-            Station::new("_", trimmed, "_")
+            validate_stream_url(trimmed)
                 .is_ok()
                 .then(|| trimmed.to_owned())
         });
@@ -168,7 +179,8 @@ impl AppState {
         let mut recent = Vec::with_capacity(self.recent_stations.len().min(MAX_RECENT_STATIONS));
         for mut station in self.recent_stations {
             station.normalize();
-            if station.validate().is_ok() && seen_urls.insert(station.url.clone()) {
+            if station.validate().is_ok() && !seen_urls.contains(&station.url) {
+                seen_urls.insert(station.url.clone());
                 recent.push(station);
                 if recent.len() >= MAX_RECENT_STATIONS {
                     break;
@@ -215,11 +227,30 @@ impl PopularCache {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileFingerprint {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 #[derive(Debug, Clone)]
 pub struct FileStore {
     config_path: PathBuf,
     state_path: PathBuf,
     popular_cache_path: PathBuf,
+    last_clean_config: Arc<Mutex<Option<FileFingerprint>>>,
 }
 
 impl FileStore {
@@ -231,6 +262,7 @@ impl FileStore {
             config_path: config_dir.join(APP_DIR).join("config.json"),
             state_path: state_dir.join(APP_DIR).join("state.json"),
             popular_cache_path: state_dir.join(APP_DIR).join("popular-cache.json"),
+            last_clean_config: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -245,12 +277,13 @@ impl FileStore {
             config_path,
             state_path,
             popular_cache_path,
+            last_clean_config: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn load_popular_cache(&self) -> Option<PopularCache> {
         let raw = fs::read_to_string(&self.popular_cache_path).ok()?;
-        let mut cache: PopularCache = serde_json::from_str(&raw).ok()?;
+        let mut cache: PopularCache = serde_json::from_str(strip_bom(&raw)).ok()?;
         for station in &mut cache.stations {
             station.normalize();
         }
@@ -283,7 +316,13 @@ impl FileStore {
     /// typo from a hand edit, is first renamed to `config.json.bak` (or a
     /// timestamped `.bak`), so it is never overwritten.
     pub fn save_config(&self, config: &AppConfig) -> anyhow::Result<()> {
-        if let Err(error) = self.load_config() {
+        let current_fp = file_fingerprint(&self.config_path);
+        let unchanged_clean =
+            current_fp.is_some() && *recover_lock(&self.last_clean_config) == current_fp;
+        if current_fp.is_some()
+            && !unchanged_clean
+            && let Err(error) = self.load_config()
+        {
             let backup = move_aside(&self.config_path).with_context(|| {
                 format!(
                     "failed backing up unreadable {}",
@@ -296,7 +335,9 @@ impl FileStore {
                 "kept a copy of settings that could not be read"
             );
         }
-        self.write_json(&self.config_path, config)
+        self.write_json(&self.config_path, config)?;
+        *recover_lock(&self.last_clean_config) = file_fingerprint(&self.config_path);
+        Ok(())
     }
 
     pub fn save_state(&self, state: &AppState) -> anyhow::Result<()> {
@@ -304,27 +345,35 @@ impl FileStore {
     }
 
     fn load_config(&self) -> anyhow::Result<AppConfig> {
-        if !self.config_path.exists() {
-            return Ok(AppConfig::default());
-        }
-
-        let raw = fs::read_to_string(&self.config_path)
-            .with_context(|| format!("failed reading {}", self.config_path.display()))?;
-        // Some editors add a byte order mark.
-        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-        let parsed = serde_json::from_str::<AppConfig>(raw)
+        let raw = match fs::read_to_string(&self.config_path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *recover_lock(&self.last_clean_config) = None;
+                return Ok(AppConfig::default());
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed reading {}", self.config_path.display()));
+            }
+        };
+        let parsed = serde_json::from_str::<AppConfig>(strip_bom(&raw))
             .with_context(|| format!("failed parsing {}", self.config_path.display()))?;
+        *recover_lock(&self.last_clean_config) = file_fingerprint(&self.config_path);
         Ok(parsed.sanitized())
     }
 
     fn load_state(&self) -> anyhow::Result<AppState> {
-        if !self.state_path.exists() {
-            return Ok(AppState::default());
-        }
-
-        let raw = fs::read_to_string(&self.state_path)
-            .with_context(|| format!("failed reading {}", self.state_path.display()))?;
-        let parsed = serde_json::from_str::<AppState>(&raw)
+        let raw = match fs::read_to_string(&self.state_path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(AppState::default());
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed reading {}", self.state_path.display()));
+            }
+        };
+        let parsed = serde_json::from_str::<AppState>(strip_bom(&raw))
             .with_context(|| format!("failed parsing {}", self.state_path.display()))?;
         Ok(parsed.sanitized())
     }

@@ -6,6 +6,7 @@ use std::{path::Path, time::Instant};
 use anyhow::Result;
 use gpui::{ClipboardItem, Context, Window};
 use radio_slate::{
+    application::{DisplayableAlert, HistoryScope},
     domain::{Station, StationRepository},
     infrastructure::{
         JsonStationRepository,
@@ -13,7 +14,7 @@ use radio_slate::{
     },
 };
 
-use super::{Desktop, Tab, Toast, UNDO_TIME, station_count};
+use super::{Desktop, RecentView, Tab, Toast, UNDO_TIME, station_count};
 
 pub(super) struct LibraryImportSummary {
     pub(super) library: Vec<Station>,
@@ -125,6 +126,7 @@ pub(super) fn reload_library_or_fallback(path: &Path, fallback: Vec<Station>) ->
 
 impl Desktop {
     pub(super) fn set_library(&mut self, library: Vec<Station>, cx: &mut Context<Self>) {
+        self.saved_urls = library.iter().map(|s| s.url.clone()).collect();
         self.library = library;
         if self.tab == Tab::Library {
             self.rows = self.matching_rows(cx);
@@ -135,7 +137,71 @@ impl Desktop {
     }
 
     pub(super) fn is_saved(&self, station: &Station) -> bool {
-        self.library.iter().any(|s| s.url == station.url)
+        self.saved_urls.contains(&station.url)
+    }
+
+    pub(super) fn save_rail_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(station) = self.rail_rows.get(index).cloned() {
+            self.save(station, cx);
+        }
+    }
+
+    pub(super) fn save_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(station) = self.rows.get(index).cloned() {
+            self.save(station, cx);
+        }
+    }
+
+    pub(super) fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_clear_history(
+            match self.recent_view {
+                RecentView::Stations => HistoryScope::RecentStations,
+                RecentView::Tracks => HistoryScope::HeardTracks,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn request_clear_history(
+        &mut self,
+        scope: HistoryScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.alert = Some(DisplayableAlert::ConfirmClearHistory {
+            scope,
+            recent_count: self.app_state.recent_stations.len(),
+            heard_count: self.app_state.heard_tracks.len(),
+        });
+        if window.last_input_was_keyboard() {
+            self.cancel_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_history(&mut self, scope: HistoryScope, cx: &mut Context<Self>) {
+        if scope != HistoryScope::HeardTracks {
+            self.app_state.recent_stations.clear();
+            self.app_state.last_station_url = None;
+        }
+        if scope != HistoryScope::RecentStations {
+            self.app_state.heard_tracks.clear();
+        }
+        if let Err(error) = self.store.save_state(&self.app_state) {
+            self.set_storage_error("clear history", &error);
+        } else {
+            self.alert = None;
+            self.set_notice(match scope {
+                HistoryScope::RecentStations => "Removed your recent stations.",
+                HistoryScope::HeardTracks => "Removed your heard tracks.",
+                HistoryScope::All => "Removed your recent stations and heard tracks.",
+            });
+        }
+        if self.tab == Tab::Recent {
+            self.filter(cx);
+        }
+        self.refresh_rail_rows(cx);
     }
 
     pub(super) fn save(&mut self, station: Station, cx: &mut Context<Self>) {
@@ -205,6 +271,7 @@ impl Desktop {
                         let added = summary.added;
                         let parsed = summary.parsed;
                         let skipped = summary.skipped;
+                        this.saved_urls = summary.library.iter().map(|s| s.url.clone()).collect();
                         this.library = summary.library;
                         if this.tab == Tab::Library {
                             this.filter(cx);

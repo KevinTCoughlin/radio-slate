@@ -186,11 +186,14 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         Ok(selection)
     }
 
+    pub fn repository_mut(&mut self) -> &mut R {
+        &mut self.repository
+    }
+
     pub fn select_default_station(&mut self) -> Result<StationSelection, PlaybackError> {
         let station = self
-            .list_stations()
-            .into_iter()
-            .next()
+            .repository
+            .first()
             .ok_or(PlaybackError::NoStationsConfigured)?;
         self.select_station(&station.id)
     }
@@ -201,6 +204,10 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
 
     pub fn playback_state(&self) -> PlaybackState {
         self.playback_state.clone()
+    }
+
+    pub fn playback_state_ref(&self) -> &PlaybackState {
+        &self.playback_state
     }
 
     /// For live indicators, distinguish a running mpv process from audible playback.
@@ -222,6 +229,15 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     pub fn current_track_raw(&self) -> Option<String> {
         self.session.as_ref()?;
         self.player.current_track_raw()
+    }
+
+    /// Monotonic revision of live track metadata for the active session,
+    /// returning `0` when no session is active.
+    pub fn current_track_revision(&self) -> u64 {
+        if self.session.is_none() {
+            return 0;
+        }
+        self.player.track_revision()
     }
 
     /// Parsed and filtered live track metadata for the currently playing
@@ -297,7 +313,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         }
         tracing::info!(station = %session.station.name, "starting playback session");
         self.session = Some(session);
-        if let Err(error) = self.start_current() {
+        if let Err(error) = self.start_current(Instant::now()) {
             self.session = None;
             self.playback_state = PlaybackState::Stopped;
             tracing::warn!(%error, "failed to start stream playback");
@@ -379,11 +395,12 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             } => {
                 let check = *check;
                 match receiver.try_recv() {
-                    Ok(resolution) => self.on_resolved(&resolution, check),
+                    Ok(resolution) => self.on_resolved(&resolution, check, now),
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => self.on_resolved(
                         &PlaylistResolution::Failed(PlaylistFailure::Unreachable),
                         check,
+                        now,
                     ),
                 }
             }
@@ -407,7 +424,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                         }
                     } else if started == Some(false)
                         && session.handed_off.is_some_and(|at| {
-                            now.duration_since(at) >= self.reconnect.start_timeout
+                            now.saturating_duration_since(at) >= self.reconnect.start_timeout
                         })
                     {
                         // Give up as on a stream the player could not open.
@@ -424,7 +441,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
                         let url = session.station.url.clone();
                         session.phase = spawn_resolve(&self.resolver, &url, false);
                     } else {
-                        self.start_or_stop();
+                        self.start_or_stop(now);
                     }
                 }
             }
@@ -433,7 +450,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
     }
 
     /// A playlist read finished.
-    fn on_resolved(&mut self, resolution: &PlaylistResolution, check: bool) {
+    fn on_resolved(&mut self, resolution: &PlaylistResolution, check: bool, now: Instant) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -441,11 +458,11 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             // Not a playlist after all: the player's failure spends the
             // reconnect budget as usual.
             session.phase = Phase::Running;
-            self.schedule_reconnect(Instant::now(), false, None);
+            self.schedule_reconnect(now, false, None);
             return;
         }
         session.candidates = StreamCandidates::from_resolution(&session.station.url, resolution);
-        self.start_or_stop();
+        self.start_or_stop(now);
     }
 
     /// Handle a player exit or an attempt that reached a timeout.
@@ -494,7 +511,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             Some(PlayerExit::Failed) => {
                 if session.candidates.fall_over().is_some() {
                     // Fall over without spending the reconnect budget.
-                    self.start_or_stop();
+                    self.start_or_stop(now);
                 } else if session.should_check() {
                     session.checked = true;
                     let url = session.station.url.clone();
@@ -547,27 +564,27 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
             session.reconnects_used += 1;
         }
         session.phase = Phase::Waiting {
-            until: Instant::now() + delay,
+            until: now + delay,
             reread,
         };
         self.playback_state = PlaybackState::Buffering(session.selection.clone());
     }
 
     /// Give the player the current stream; stop if it cannot be started.
-    fn start_or_stop(&mut self) {
-        if let Err(error) = self.start_current() {
+    fn start_or_stop(&mut self, now: Instant) {
+        if let Err(error) = self.start_current(now) {
             self.finish(Some(error));
         }
     }
 
-    fn start_current(&mut self) -> Result<(), PlaybackError> {
+    fn start_current(&mut self, now: Instant) -> Result<(), PlaybackError> {
         let Some(session) = self.session.as_mut() else {
             return Err(PlaybackError::NoStationsConfigured);
         };
         let url = session.candidates.current().to_string();
         self.player.play_stream(&session.station, &url)?;
         session.phase = Phase::Running;
-        session.handed_off = Some(Instant::now());
+        session.handed_off = Some(now);
         session.playing_since = None;
         self.playback_state = PlaybackState::Playing(session.selection.clone());
         Ok(())
@@ -596,7 +613,7 @@ impl<R: StationRepository, P: AudioPlayback> PlaybackService<R, P> {
         PlaybackSnapshot {
             state: state.status_label().to_string(),
             station,
-            stations_available: self.list_stations().len(),
+            stations_available: self.repository.len(),
         }
     }
 }

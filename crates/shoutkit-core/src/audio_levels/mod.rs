@@ -48,9 +48,9 @@ impl AudioLevels {
     }
 }
 
-/// Smooth a frame against the previous published frame using spec ballistics:
+/// Smooth `prev` in place against `raw` using spec ballistics:
 /// `next = prev + (raw - prev) * (raw > prev ? 0.7 : 0.18)`.
-pub fn smooth_levels(prev: &[f32], raw: &[f32]) -> Vec<f32> {
+pub fn smooth_levels_in_place(prev: &mut Vec<f32>, raw: &[f32]) {
     let sanitize = |v: f32| {
         if v.is_finite() {
             v.clamp(0.0, 1.0)
@@ -59,14 +59,22 @@ pub fn smooth_levels(prev: &[f32], raw: &[f32]) -> Vec<f32> {
         }
     };
     let len = prev.len().max(raw.len());
-    (0..len)
-        .map(|i| {
-            let p = prev.get(i).copied().map_or(0.0, sanitize);
-            let r = raw.get(i).copied().map_or(0.0, sanitize);
-            let coeff = if r > p { 0.7 } else { 0.18 };
-            (p + (r - p) * coeff).clamp(0.0, 1.0)
-        })
-        .collect()
+    prev.resize(len, 0.0);
+    for (i, slot) in prev.iter_mut().enumerate() {
+        let p = sanitize(*slot);
+        let r = raw.get(i).copied().map_or(0.0, sanitize);
+        let coeff = if r > p { 0.7 } else { 0.18 };
+        *slot = (p + (r - p) * coeff).clamp(0.0, 1.0);
+    }
+}
+
+/// Smooth a frame against the previous published frame using spec ballistics:
+/// `next = prev + (raw - prev) * (raw > prev ? 0.7 : 0.18)`.
+pub fn smooth_levels(prev: &[f32], raw: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(prev.len().max(raw.len()));
+    out.extend_from_slice(prev);
+    smooth_levels_in_place(&mut out, raw);
+    out
 }
 
 /// Display auto-gain reference tracker (`docs/audio-levels-spec.md`).
@@ -93,19 +101,14 @@ impl AutoGain {
         Self::default()
     }
 
-    pub fn apply(&mut self, levels: &AudioLevels, now_ms: u64) -> AudioLevels {
+    pub fn apply_in_place(&mut self, bands: &mut [f32], now_ms: u64) {
         let elapsed_secs = self
             .last_update_ms
             .map_or(0.0, |prev| now_ms.saturating_sub(prev) as f32 / 1000.0);
         // A stale frame must not make the next frame count elapsed time twice.
         self.last_update_ms = Some(self.last_update_ms.map_or(now_ms, |prev| prev.max(now_ms)));
         let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let loudest = levels
-            .bands
-            .iter()
-            .copied()
-            .map(sanitize)
-            .fold(0.0_f32, f32::max);
+        let loudest = bands.iter().copied().map(sanitize).fold(0.0_f32, f32::max);
         let base_reference = if self.reference.is_finite() {
             self.reference
         } else {
@@ -115,13 +118,15 @@ impl AutoGain {
             .max(loudest)
             .max(Self::MIN_REFERENCE);
         let inv = 1.0 / self.reference;
-        AudioLevels {
-            bands: levels
-                .bands
-                .iter()
-                .map(|&v| (sanitize(v) * inv).clamp(0.0, 1.0))
-                .collect(),
+        for v in bands.iter_mut() {
+            *v = (sanitize(*v) * inv).clamp(0.0, 1.0);
         }
+    }
+
+    pub fn apply(&mut self, levels: &AudioLevels, now_ms: u64) -> AudioLevels {
+        let mut bands = levels.bands.clone();
+        self.apply_in_place(&mut bands, now_ms);
+        AudioLevels { bands }
     }
 }
 
@@ -135,6 +140,9 @@ pub struct AudioSpectrumAnalyzer {
     max_freq: f32,
     floor_db: f32,
     window: Vec<f32>,
+    twiddles: Vec<(f32, f32)>,
+    scratch_real: Vec<f32>,
+    scratch_imag: Vec<f32>,
     band_tilts: Vec<f32>,
     cached_sample_rate_bits: Option<u32>,
     band_bins: Vec<(usize, usize)>,
@@ -192,6 +200,16 @@ impl AudioSpectrumAnalyzer {
         if !band_tilts.iter().all(|tilt| tilt.is_finite()) {
             return None;
         }
+        let mut twiddles = Vec::with_capacity(frame_size.saturating_sub(1));
+        let mut len = 2;
+        while len <= frame_size {
+            let half = len / 2;
+            let angle = -TAU / len as f32;
+            for k in 0..half {
+                twiddles.push((angle * k as f32).sin_cos());
+            }
+            len <<= 1;
+        }
         Some(Self {
             frame_size,
             band_count,
@@ -199,6 +217,9 @@ impl AudioSpectrumAnalyzer {
             max_freq,
             floor_db,
             window,
+            twiddles,
+            scratch_real: vec![0.0_f32; frame_size],
+            scratch_imag: vec![0.0_f32; frame_size],
             band_tilts,
             cached_sample_rate_bits: None,
             band_bins: Vec::new(),
@@ -223,31 +244,59 @@ impl AudioSpectrumAnalyzer {
 
         let used = samples.len().min(self.frame_size);
         let start = samples.len() - used;
-        let mut real = vec![0.0_f32; self.frame_size];
-        let mut imag = vec![0.0_f32; self.frame_size];
         for i in 0..used {
-            real[i] = samples[start + i] * self.window[i];
+            let s = samples[start + i];
+            self.scratch_real[i] = if s.is_finite() {
+                s * self.window[i]
+            } else {
+                0.0
+            };
         }
-        fft_radix2(&mut real, &mut imag);
+        self.scratch_real[used..].fill(0.0);
+        self.scratch_imag.fill(0.0);
+        fft_radix2(
+            &mut self.scratch_real,
+            &mut self.scratch_imag,
+            &self.twiddles,
+        );
 
         let normalization = 4.0 / self.frame_size as f32;
-        let bands = self
-            .band_bins
-            .iter()
-            .zip(&self.band_tilts)
-            .map(|(&(lo, hi), &tilt)| {
-                let mut peak = 0.0_f32;
+        let mut bands = Vec::with_capacity(self.band_count);
+        for (&(lo, hi), &tilt) in self.band_bins.iter().zip(&self.band_tilts) {
+            let mut peak_sq = 0.0_f32;
+            let mut peak_bin = lo;
+            let mut overflowed = false;
+            for bin in lo..hi {
+                let r = self.scratch_real[bin];
+                let i = self.scratch_imag[bin];
+                let norm_sq = r * r + i * i;
+                if !norm_sq.is_finite() {
+                    overflowed = true;
+                    break;
+                }
+                if norm_sq > peak_sq {
+                    peak_sq = norm_sq;
+                    peak_bin = bin;
+                }
+            }
+            let peak = if overflowed {
+                let mut max_mag = 0.0_f32;
                 for bin in lo..hi {
-                    let mag = real[bin].hypot(imag[bin]);
-                    if mag > peak {
-                        peak = mag;
+                    let mag = self.scratch_real[bin].hypot(self.scratch_imag[bin]);
+                    if mag > max_mag {
+                        max_mag = mag;
                     }
                 }
-                let scaled = (peak * normalization).max(f32::MIN_POSITIVE);
-                let db = 20.0 * scaled.log10() + tilt;
-                ((db - self.floor_db) / -self.floor_db).clamp(0.0, 1.0)
-            })
-            .collect();
+                max_mag
+            } else if peak_sq > 0.0 {
+                self.scratch_real[peak_bin].hypot(self.scratch_imag[peak_bin])
+            } else {
+                0.0
+            };
+            let scaled = (peak * normalization).max(f32::MIN_POSITIVE);
+            let db = 20.0 * scaled.log10() + tilt;
+            bands.push(((db - self.floor_db) / -self.floor_db).clamp(0.0, 1.0));
+        }
         Some(AudioLevels { bands })
     }
 }
@@ -278,7 +327,7 @@ fn compute_band_bins(
 }
 
 /// In-place forward radix-2 Cooley-Tukey complex FFT (`real.len()` must be a power of 2).
-fn fft_radix2(real: &mut [f32], imag: &mut [f32]) {
+fn fft_radix2(real: &mut [f32], imag: &mut [f32], twiddles: &[(f32, f32)]) {
     let n = real.len();
     let mut j = 0usize;
     for i in 1..n {
@@ -295,13 +344,12 @@ fn fft_radix2(real: &mut [f32], imag: &mut [f32]) {
     }
 
     let mut len = 2;
+    let mut twiddle_offset = 0;
     while len <= n {
         let half = len / 2;
-        let angle = -TAU / len as f32;
+        let stage_twiddles = &twiddles[twiddle_offset..twiddle_offset + half];
         for start in (0..n).step_by(len) {
-            for k in 0..half {
-                let theta = angle * k as f32;
-                let (sin_t, cos_t) = theta.sin_cos();
+            for (k, &(sin_t, cos_t)) in stage_twiddles.iter().enumerate() {
                 let a = start + k;
                 let b = a + half;
                 let tr = real[b] * cos_t - imag[b] * sin_t;
@@ -312,6 +360,7 @@ fn fft_radix2(real: &mut [f32], imag: &mut [f32]) {
                 imag[a] += ti;
             }
         }
+        twiddle_offset += half;
         len <<= 1;
     }
 }
@@ -514,5 +563,28 @@ mod tests {
     fn analyzer_rejects_overflowing_frequency_ratio_and_tilt() {
         assert!(AudioSpectrumAnalyzer::new(1024, 24, 1e-30, 1e30, -60.0, 0.0).is_none());
         assert!(AudioSpectrumAnalyzer::new(1024, 24, 40.0, 16_000.0, -60.0, f32::MAX).is_none());
+    }
+
+    #[test]
+    fn analyzer_isolates_single_non_finite_pcm_samples() {
+        let mut analyzer = AudioSpectrumAnalyzer::default();
+        let mut samples: Vec<f32> = (0..1024)
+            .map(|n| (TAU * 1000.0 * n as f32 / 44_100.0).sin() * 0.5)
+            .collect();
+        samples[0] = f32::INFINITY;
+        samples[512] = f32::NAN;
+        let levels = analyzer.levels_for_mono(&samples, 44_100.0).unwrap();
+        assert_eq!(levels.bands.len(), DEFAULT_BAND_COUNT);
+        assert!(
+            levels
+                .bands
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        );
+        assert!(
+            levels.bands.iter().any(|&v| v > 0.3),
+            "1 kHz tone should survive isolated non-finite samples: {:?}",
+            levels.bands
+        );
     }
 }

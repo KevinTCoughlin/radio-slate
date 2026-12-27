@@ -1,6 +1,8 @@
 //! Pure band-level math for equalizer presets, ported from ShoutKit iOS's
 //! `EqualizerCurves.swift` / Android's `EqualizerCurves.kt`.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,6 +90,20 @@ pub fn band_levels(
 /// Center frequencies (Hz) for the 5-band desktop equalizer filter.
 const BAND_FREQUENCIES_HZ: [u32; 5] = [60, 230, 910, 3600, 14000];
 
+fn write_equalizer_stages(preset: EqualizerPreset, out: &mut String) -> bool {
+    if preset == EqualizerPreset::Normal {
+        return false;
+    }
+    let gains = band_levels(preset, BAND_FREQUENCIES_HZ.len(), -6.0, 6.0);
+    for (idx, (freq, gain)) in BAND_FREQUENCIES_HZ.iter().zip(gains).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "equalizer=f={freq}:t=o:w=2:g={gain:.1}");
+    }
+    true
+}
+
 /// Build an ffmpeg equalizer filter chain for `preset`, as `ffplay -af` takes
 /// it, or `None` for [`EqualizerPreset::Normal`] so flat playback carries no
 /// filter overhead.
@@ -95,18 +111,20 @@ pub fn ffplay_audio_filter(preset: EqualizerPreset) -> Option<String> {
     if preset == EqualizerPreset::Normal {
         return None;
     }
-    let gains = band_levels(preset, BAND_FREQUENCIES_HZ.len(), -6.0, 6.0);
-    let stages: Vec<String> = BAND_FREQUENCIES_HZ
-        .iter()
-        .zip(gains)
-        .map(|(freq, gain)| format!("equalizer=f={freq}:t=o:w=2:g={gain:.1}"))
-        .collect();
-    Some(stages.join(","))
+    let mut chain = String::with_capacity(160);
+    write_equalizer_stages(preset, &mut chain).then_some(chain)
 }
 
 /// The same chain wrapped for `mpv --af`.
 pub fn mpv_audio_filter(preset: EqualizerPreset) -> Option<String> {
-    ffplay_audio_filter(preset).map(|chain| format!("lavfi=[{chain}]"))
+    if preset == EqualizerPreset::Normal {
+        return None;
+    }
+    let mut chain = String::with_capacity(172);
+    chain.push_str("lavfi=[");
+    write_equalizer_stages(preset, &mut chain);
+    chain.push(']');
+    Some(chain)
 }
 
 #[cfg(test)]
