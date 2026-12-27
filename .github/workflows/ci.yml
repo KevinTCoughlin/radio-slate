@@ -63,6 +63,11 @@ jobs:
           shellcheck tests/release-ancestry.sh
           bash tests/release-ancestry.sh
 
+      - name: Test artifact upload pin consistency
+        run: |
+          shellcheck tests/workflow-artifact-pins.sh
+          bash tests/workflow-artifact-pins.sh
+
       - name: Run Clippy
         run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 
