@@ -288,6 +288,7 @@ fn in_family(base: &str, id: &str) -> bool {
         || id
             .strip_prefix(base)
             .and_then(|rest| rest.strip_prefix('-'))
+            .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|n| n.parse::<u32>().ok())
             .is_some_and(|n| n >= 2)
 }
@@ -903,6 +904,36 @@ mod tests {
         repo.save().unwrap();
         let reopened = JsonStationRepository::open(&path).unwrap();
         assert_eq!(reopened.list(), repo.list());
+    }
+
+    #[test]
+    fn in_family_requires_canonical_numeric_suffixes_so_distinct_names_survive() {
+        assert!(in_family("station-a", "station-a"));
+        assert!(in_family("station-a", "station-a-2"));
+        assert!(in_family("station-a", "station-a-10"));
+        assert!(!in_family("station-a", "station-a-1"));
+        assert!(!in_family("station-a", "station-a-02"));
+        assert!(!in_family("station-a", "station-a-+2"));
+
+        let dir = TempDir::new().unwrap();
+        let path = tmp_path(&dir);
+        let body = r#"{"version":1,"stations":[
+            {"id":"station-radio-+2","name":"Radio +2","url":"http://same.test/live","genre":"g"},
+            {"id":"station-radio-02","name":"Radio 02","url":"http://same.test/live","genre":"g"},
+            {"id":"station-radio","name":"Radio","url":"http://same.test/live","genre":"g"}]}"#;
+        fs::write(&path, body).unwrap();
+
+        let repo = JsonStationRepository::open(&path).unwrap();
+        let ids: Vec<String> = repo.list().iter().map(|s| s.id.to_string()).collect();
+        assert_eq!(ids, ["station-radio-+2", "station-radio-02", "station-radio"]);
+
+        let mut fresh = JsonStationRepository::open(dir.path().join("fresh.json")).unwrap();
+        let plus = Station::new("Radio +2", "http://same.test/live", "g").unwrap();
+        let zero = Station::new("Radio 02", "http://same.test/live", "g").unwrap();
+        let base = Station::new("Radio", "http://same.test/live", "g").unwrap();
+        assert_eq!(fresh.add(plus).unwrap().as_ref(), "station-radio-+2");
+        assert_eq!(fresh.add(zero).unwrap().as_ref(), "station-radio-02");
+        assert_eq!(fresh.add(base).unwrap().as_ref(), "station-radio");
     }
 
     #[test]
