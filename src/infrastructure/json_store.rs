@@ -925,7 +925,10 @@ mod tests {
 
         let repo = JsonStationRepository::open(&path).unwrap();
         let ids: Vec<String> = repo.list().iter().map(|s| s.id.to_string()).collect();
-        assert_eq!(ids, ["station-radio-+2", "station-radio-02", "station-radio"]);
+        assert_eq!(
+            ids,
+            ["station-radio-+2", "station-radio-02", "station-radio"]
+        );
 
         let mut fresh = JsonStationRepository::open(dir.path().join("fresh.json")).unwrap();
         let plus = Station::new("Radio +2", "http://same.test/live", "g").unwrap();
