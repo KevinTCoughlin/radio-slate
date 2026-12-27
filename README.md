@@ -104,11 +104,11 @@ Version 0.4.0 and older come as a `.tar.gz` instead.
 
 ### Install the Fedora RPM
 
-Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.4.0`):
+Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.5.0`):
 
 ```sh
-sha256sum --check shoutkit-0.4.0-1.fc44.x86_64.rpm.sha256
-sudo dnf install ./shoutkit-0.4.0-1.fc44.x86_64.rpm
+sha256sum --check shoutkit-0.5.0-1.fc44.x86_64.rpm.sha256
+sudo dnf install ./shoutkit-0.5.0-1.fc44.x86_64.rpm
 ```
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
@@ -128,7 +128,7 @@ Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 - **Recent**: Switch between recently played stations and heard tracks (select a track to copy its artist and title).
 - **Library**: Saved bookmarks live in `radio-slate/stations.json` under `$XDG_CONFIG_HOME` / `~/.config` (Linux), `~/Library/Application Support` (macOS), or `%APPDATA%` (Windows). Shared across ShoutKit, CLI, and tray.
 - **Settings**: General (open at login, artwork lookup, listening history, import and backup), Audio (equalizer and sleep timer), Appearance (theme, translucent window, title bar on macOS), Diagnostics, and About (updates and licenses).
-- **Shortcuts** (use `Ctrl` for `⌘` on Linux and Windows): `Space` play/stop, `←` / `→` previous/next station, `↑` / `↓` and `Enter` choose from the list, `⌘F` search, `Esc` leave search, `⌘D` save or remove the station, `⌘1` / `⌘2` / `⌘3` Discover, Recent and Library, `⌘,` Settings, `⌘W` close the window, `⌘Q` quit.
+- **Shortcuts** (use `Ctrl` for `⌘` on Linux and Windows): `Space` play/stop, `←` / `→` previous/next station, `↑` / `↓` and `Enter` choose from the list, `⌘F` search, `Esc` leave search, `⌘D` save or remove the station, `⌘1` / `⌘2` / `⌘3` / `⌘4` Now Playing, Discover, Library and Recent, `⌘,` Settings, `⌘W` close the window, `⌘Q` quit.
 - On macOS, closing the window while a station is playing keeps it playing. Click the Dock icon to bring the window back, or quit to stop.
 - With `mpv`, volume, mute and equalizer changes apply while the station plays, over a private IPC socket (a named pipe on Windows). With `ffplay`, or if `mpv` does not answer, the station reconnects once to apply them.
 - With `mpv`, a stream whose playback position stalls for 30 seconds reconnects using the same backoff budget (3 retries at 2s, 4s, 8s; reset after 30s of stable playback).

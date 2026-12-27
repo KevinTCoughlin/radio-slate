@@ -45,6 +45,7 @@ pub(crate) struct ArtworkManager {
     image_order: VecDeque<String>,
     attempted_urls: HashSet<String>,
     active_album_url: Option<String>,
+    active_track_view_url: Option<String>,
     pending_itunes: Option<(TrackKey, BoundedFetch)>,
     pending_deck_image: Option<(String, BoundedFetch)>,
     pending_row_images: Vec<(String, BoundedFetch)>,
@@ -54,6 +55,10 @@ impl ArtworkManager {
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn active_album_url(&self) -> Option<&str> {
         self.active_album_url.as_deref()
+    }
+
+    pub(crate) fn active_track_view_url(&self) -> Option<&str> {
+        self.active_track_view_url.as_deref()
     }
 
     pub(crate) fn station_image(&self, favicon: &str) -> Option<Arc<Image>> {
@@ -67,6 +72,7 @@ impl ArtworkManager {
 
     pub(crate) fn clear_album_art(&mut self) {
         self.active_album_url = None;
+        self.active_track_view_url = None;
         self.pending_itunes = None;
         self.pending_deck_image = None;
     }
@@ -85,9 +91,13 @@ impl ArtworkManager {
         if let Some(cached) = self.album_cache.get(&key) {
             self.pending_itunes = None;
             match cached {
-                Some(art) => self.set_active_album_url(art.artwork_url),
+                Some(art) => {
+                    self.active_track_view_url = art.track_view_url;
+                    self.set_active_album_url(art.artwork_url);
+                }
                 None => {
                     self.active_album_url = None;
+                    self.active_track_view_url = None;
                     self.pending_deck_image = None;
                 }
             }
@@ -103,6 +113,7 @@ impl ArtworkManager {
         }
 
         self.active_album_url = None;
+        self.active_track_view_url = None;
         self.pending_deck_image = None;
         let (Some(artist), Some(title)) = (track.artist.as_deref(), track.title.as_deref()) else {
             return;
@@ -143,8 +154,10 @@ impl ArtworkManager {
                 Ok(Some(bytes)) => match parse_response(&bytes) {
                     Ok(art) => {
                         let url = art.as_ref().map(|a| a.artwork_url.clone());
+                        let track_url = art.as_ref().and_then(|a| a.track_view_url.clone());
                         self.album_cache.insert(key, art);
                         if let Some(url) = url {
+                            self.active_track_view_url = track_url;
                             self.set_active_album_url(url);
                             changed = true;
                         }
@@ -286,7 +299,7 @@ mod tests {
             TrackKey::of(t1.artist.as_deref(), t1.title.as_deref()).unwrap(),
             Some(AlbumArt {
                 artwork_url: url1.clone(),
-                track_view_url: None,
+                track_view_url: Some("https://music.apple.com/us/album/id1".into()),
             }),
         );
         mgr.album_cache.insert(
@@ -303,12 +316,26 @@ mod tests {
 
         mgr.request_album_art(&t1);
         assert_eq!(mgr.album_image().unwrap().bytes(), img1.bytes());
+        assert_eq!(
+            mgr.active_track_view_url(),
+            Some("https://music.apple.com/us/album/id1")
+        );
 
         mgr.request_album_art(&t2);
         assert_eq!(mgr.album_image().unwrap().bytes(), img2.bytes());
+        assert_eq!(mgr.active_track_view_url(), None);
 
         mgr.request_album_art(&t3);
         assert!(mgr.album_image().is_none());
+        assert_eq!(mgr.active_track_view_url(), None);
         assert_eq!(mgr.station_image(favicon).unwrap().bytes(), fav_img.bytes());
+
+        mgr.request_album_art(&t1);
+        assert_eq!(
+            mgr.active_track_view_url(),
+            Some("https://music.apple.com/us/album/id1")
+        );
+        mgr.clear_album_art();
+        assert_eq!(mgr.active_track_view_url(), None);
     }
 }

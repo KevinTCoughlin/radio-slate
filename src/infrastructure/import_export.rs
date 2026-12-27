@@ -239,9 +239,13 @@ fn strip_bom(content: &str) -> &str {
     content.strip_prefix('\u{feff}').unwrap_or(content)
 }
 
-/// Parse the entry number of a lowercased PLS key such as `file1`.
+/// Parse the canonical 1-based entry number of a lowercased PLS key such as `file1`.
 fn pls_index(key: &str, prefix: &str) -> Option<u32> {
-    key.strip_prefix(prefix)?.trim().parse().ok()
+    let digits = key.strip_prefix(prefix)?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Return the title of an `#EXTINF:<duration> <attributes>,<title>` line
@@ -538,6 +542,28 @@ Version=2
         assert_eq!(stations[0].name, "Lower");
         assert_eq!(stations[1].url, "http://b.test/y");
         assert_eq!(stations[1].name, "Spaced");
+    }
+
+    #[test]
+    fn parse_pls_rejects_non_canonical_entry_indices() {
+        let pls = "[playlist]\n\
+            File1=http://good.test/live\n\
+            Title1=Good\n\
+            File+1=http://signed.test/live\n\
+            Title+1=Signed\n\
+            File01=http://padded.test/live\n\
+            Title01=Padded\n\
+            File 1=http://spaced.test/live\n\
+            Title 1=Spaced\n\
+            File0=http://zero.test/live\n\
+            Title0=Zero\n\
+            File+2=http://signed2.test/live\n\
+            Title+2=Signed2\n";
+        let report = read_pls(pls);
+        assert_eq!(report.stations.len(), 1, "{:?}", report.stations);
+        assert_eq!(report.stations[0].name, "Good");
+        assert_eq!(report.stations[0].url, "http://good.test/live");
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
     }
 
     // ── M3U ──────────────────────────────────────────────────────────────────

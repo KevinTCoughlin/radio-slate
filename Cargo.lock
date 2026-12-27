@@ -1739,9 +1739,9 @@ dependencies = [
 
 [[package]]
 name = "field-offset"
-version = "0.3.7"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b0a5cff589680ff103df1735af675a35ebc6c8cf4e380414febcd1d08c7e26a"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
 ]
@@ -5572,7 +5572,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radio-slate"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -6515,7 +6515,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shoutkit-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6524,7 +6524,7 @@ dependencies = [
 
 [[package]]
 name = "shoutkit-core-ffi"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "shoutkit-core",
  "thiserror 2.0.21",

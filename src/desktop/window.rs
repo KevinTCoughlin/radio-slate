@@ -14,8 +14,8 @@ use super::{
     CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
     MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
     OpenSourceCode, PreviousStation, QuitApp, ReportIssue, RevealLogFile, ShowAllApps,
-    ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit, Tab, ToggleGlass, TogglePlayback,
-    ToggleSaved, ToggleTitlebar, ZoomWindow,
+    ShowDiscover, ShowLibrary, ShowNowPlaying, ShowRecent, SupportShoutKit, Tab, ToggleGlass,
+    TogglePlayback, ToggleSaved, ToggleTitlebar, ZoomWindow,
     appearance::{apply_theme, resolve_is_dark, window_appearance_override},
     library::reload_library_or_fallback,
     settings::{
@@ -97,7 +97,7 @@ pub(super) fn open_main_window(
     featured: Vec<Station>,
     on_open: impl FnOnce(Entity<Desktop>, &mut Window, &mut App) + 'static,
 ) -> Task<Result<gpui::WindowHandle<Root>>> {
-    let bounds = Bounds::centered(None, size(px(960.), px(666.)), cx);
+    let bounds = Bounds::centered(None, size(px(1040.), px(688.)), cx);
     let initial_config = FileStore::from_env().load_config_or_default();
     let window_background = if initial_config.window_glass {
         WindowBackgroundAppearance::Blurred
@@ -242,9 +242,11 @@ pub(super) fn register_menu_actions(cx: &mut App) {
         KeyBinding::new("cmd-m", MinimizeWindow, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-d", ToggleSaved, None),
-        KeyBinding::new("cmd-1", ShowDiscover, None),
-        KeyBinding::new("cmd-2", ShowRecent, None),
+        KeyBinding::new("cmd-0", ShowNowPlaying, None),
+        KeyBinding::new("cmd-1", ShowNowPlaying, None),
+        KeyBinding::new("cmd-2", ShowDiscover, None),
         KeyBinding::new("cmd-3", ShowLibrary, None),
+        KeyBinding::new("cmd-4", ShowRecent, None),
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
@@ -252,9 +254,11 @@ pub(super) fn register_menu_actions(cx: &mut App) {
         KeyBinding::new("ctrl-q", QuitApp, None),
         KeyBinding::new("ctrl-w", CloseWindow, None),
         KeyBinding::new("ctrl-d", ToggleSaved, None),
-        KeyBinding::new("ctrl-1", ShowDiscover, None),
-        KeyBinding::new("ctrl-2", ShowRecent, None),
+        KeyBinding::new("ctrl-0", ShowNowPlaying, None),
+        KeyBinding::new("ctrl-1", ShowNowPlaying, None),
+        KeyBinding::new("ctrl-2", ShowDiscover, None),
         KeyBinding::new("ctrl-3", ShowLibrary, None),
+        KeyBinding::new("ctrl-4", ShowRecent, None),
     ]);
 
     cx.on_action(|_: &OpenSettings, cx| {
@@ -309,6 +313,11 @@ pub(super) fn register_menu_actions(cx: &mut App) {
         ensure_window_and_update(cx, |desktop, window, cx| {
             desktop.open_settings(SettingsView::Diagnostics, window, cx);
             desktop.export_diagnostics_dialog(window, cx);
+        });
+    });
+    cx.on_action(|_: &ShowNowPlaying, cx| {
+        ensure_window_and_update(cx, |desktop, window, cx| {
+            desktop.switch(Tab::NowPlaying, window, cx);
         });
     });
     cx.on_action(|_: &ShowDiscover, cx| {

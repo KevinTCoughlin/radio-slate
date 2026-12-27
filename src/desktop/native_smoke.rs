@@ -105,6 +105,12 @@ fn main() -> anyhow::Result<()> {
                 ]"#;
                 if desktop
                     .update(cx, |this, cx| {
+                        this.switch(crate::app::Tab::NowPlaying, window, cx);
+                        this.set_rail_scope(crate::app::RailScope::Saved, cx);
+                        this.set_rail_scope(crate::app::RailScope::Picks, cx);
+                        this.switch(crate::app::Tab::Discover, window, cx);
+                        this.switch(crate::app::Tab::Library, window, cx);
+                        this.switch(crate::app::Tab::Recent, window, cx);
                         this.open_settings(
                             crate::app::settings::SettingsView::Appearance,
                             window,

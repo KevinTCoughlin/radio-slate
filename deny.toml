@@ -23,6 +23,13 @@ ignore = [
     # range. The bug is in glib::VariantStrIter, which this crate never calls.
     # The direct glib dependency is 0.22, which is not affected.
     { id = "RUSTSEC-2024-0429", reason = "gtk 0.18 pins unfixed glib 0.18; VariantStrIter is unused" },
+    # zbus 5.x has no fix (patched only in >= 6.9.0), and accesskit_unix,
+    # atspi and gpui_platform_linux still require zbus ^5. radio-slate reaches
+    # zbus only through AT-SPI accessibility and desktop portals on the user's
+    # session bus, so a peer that trips the bug is already running as the same
+    # user, and the worst case is losing those features until restart. Drop
+    # this ignore once the gpui/accesskit stack moves to zbus >= 6.9.
+    { id = "RUSTSEC-2026-0724", reason = "zbus ^5 pinned by accesskit/atspi/gpui; fix only in 6.9; session-bus only" },
 ]
 
 [licenses]
