@@ -141,12 +141,12 @@ fn sanitize_token(token: &str) -> String {
         let (raw_url, suffix) = rest.split_at(end);
         let trimmed_url = raw_url.trim_end_matches(['.', ',']);
         let trailing_punct = &raw_url[trimmed_url.len()..];
-        out.push_str(&redact_bare_credentials(prefix));
+        out.push_str(&redact_bare_credentials(prefix, true));
         out.push_str(&redact_url(trimmed_url));
         out.push_str(trailing_punct);
         remaining = suffix;
     }
-    out.push_str(&redact_bare_credentials(remaining));
+    out.push_str(&redact_bare_credentials(remaining, false));
     out
 }
 
@@ -171,7 +171,7 @@ fn is_bare_credential_delimiter(ch: char) -> bool {
     )
 }
 
-fn redact_bare_credentials(segment: &str) -> String {
+fn redact_bare_credentials(segment: &str, before_url: bool) -> String {
     if !segment.contains('@') {
         return segment.to_owned();
     }
@@ -180,21 +180,21 @@ fn redact_bare_credentials(segment: &str) -> String {
     for (idx, ch) in segment.char_indices() {
         if is_bare_credential_delimiter(ch) {
             if chunk_start < idx {
-                redact_bare_credential_chunk(&segment[chunk_start..idx], &mut out);
+                redact_bare_credential_chunk(&segment[chunk_start..idx], false, &mut out);
             }
             out.push(ch);
             chunk_start = idx + ch.len_utf8();
         }
     }
     if chunk_start < segment.len() {
-        redact_bare_credential_chunk(&segment[chunk_start..], &mut out);
+        redact_bare_credential_chunk(&segment[chunk_start..], before_url, &mut out);
     }
     out
 }
 
-fn redact_bare_credential_chunk(chunk: &str, out: &mut String) {
+fn redact_bare_credential_chunk(chunk: &str, before_url: bool, out: &mut String) {
     if let Some((before_at, host)) = chunk.rsplit_once('@')
-        && !host.is_empty()
+        && (!host.is_empty() || before_url)
         && let Some(colon_idx) = before_at.find(':')
     {
         let user_part = &before_at[..colon_idx];
@@ -511,5 +511,36 @@ mod tests {
         assert!(sanitized_multi.contains("[redacted]@h1.example"));
         assert!(sanitized_multi.contains("[redacted]@[::1]:8080"));
         assert!(sanitized_multi.contains("\"email\":\"alice@example.com\""));
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_bare_credentials_before_url() {
+        let bare = "failed connecting to user:supersecret@https://radio.example/live?token=abc";
+        let sanitized = sanitize_diagnostic_text(bare);
+        assert!(!sanitized.contains("user:supersecret"), "{sanitized}");
+        assert!(!sanitized.contains("token=abc"), "{sanitized}");
+        assert_eq!(
+            sanitized,
+            "failed connecting to [redacted]@https://radio.example/live"
+        );
+
+        let keyed = "upstream=alice:topsecret@https://relay.example:8080/stream";
+        let sanitized_keyed = sanitize_diagnostic_text(keyed);
+        assert!(
+            !sanitized_keyed.contains("alice:topsecret"),
+            "{sanitized_keyed}"
+        );
+        assert_eq!(
+            sanitized_keyed,
+            "upstream=[redacted]@https://relay.example:8080/stream"
+        );
+
+        // Trailing colon/at prose without a host or following URL stays intact.
+        assert_eq!(sanitize_diagnostic_text("note:user@"), "note:user@");
+        // A delimiter between `key:val@` and a URL means it is not directly before the URL.
+        assert_eq!(
+            sanitize_diagnostic_text(r#"note:user@"https://radio.example/live""#),
+            r#"note:user@"https://radio.example/live""#
+        );
     }
 }
