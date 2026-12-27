@@ -168,6 +168,9 @@ impl AlbumArtCache {
     /// miss, and `None` when not present in the cache.
     pub fn get(&mut self, key: &TrackKey) -> Option<Option<AlbumArt>> {
         let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        if pos + 1 == self.entries.len() {
+            return Some(self.entries[pos].1.clone());
+        }
         let entry = self.entries.remove(pos)?;
         let value = entry.1.clone();
         self.entries.push_back(entry);

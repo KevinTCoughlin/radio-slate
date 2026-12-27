@@ -14,22 +14,30 @@ const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 /// `application/octet-stream`, `text/plain`, or untyped.
 pub fn is_web_page(mime_type: Option<&str>, head: &[u8]) -> bool {
     if let Some(mime) = mime_type {
-        let base = mime.split(';').next().unwrap_or(mime).trim().to_lowercase();
-        if HTML_MIME_TYPES.contains(&base.as_str()) {
+        let base = mime.split(';').next().unwrap_or(mime).trim();
+        if HTML_MIME_TYPES
+            .iter()
+            .any(|html| base.eq_ignore_ascii_case(html))
+        {
             return true;
         }
     }
 
     let bytes = head.strip_prefix(UTF8_BOM).unwrap_or(head);
-    let prefix: String = bytes
+    let window = &bytes[..bytes.len().min(64)];
+    // Match `char::from(b).is_whitespace()` (ASCII whitespace plus Latin-1
+    // `0x85` NEL and `0xA0` NBSP) without allocating a `String`.
+    let start = window
         .iter()
-        .take(64)
-        .map(|&b| char::from(b))
-        .collect::<String>()
-        .trim_start()
-        .to_ascii_lowercase();
+        .position(|&b| !char::from(b).is_whitespace())
+        .unwrap_or(window.len());
+    let trimmed = &window[start..];
 
-    HTML_PREFIXES.iter().any(|tag| prefix.starts_with(tag))
+    HTML_PREFIXES.iter().any(|tag| {
+        trimmed
+            .get(..tag.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tag.as_bytes()))
+    })
 }
 
 /// Canonical image formats recognized across desktop & mobile artwork loaders.
@@ -55,6 +63,19 @@ pub fn detect_image(bytes: &[u8]) -> Option<(ImageKind, Vec<u8>)> {
         return Some((kind, bytes.to_vec()));
     }
     extract_ico_png(bytes).map(|png| (ImageKind::Png, png))
+}
+
+/// Like [`detect_image`], moving `bytes` without copying when it is already a
+/// directly supported image format.
+#[must_use]
+pub fn detect_image_owned(bytes: Vec<u8>) -> Option<(ImageKind, Vec<u8>)> {
+    if bytes.is_empty() || is_web_page(None, &bytes) {
+        return None;
+    }
+    if let Some(kind) = sniff_image_format(&bytes) {
+        return Some((kind, bytes));
+    }
+    extract_ico_png(&bytes).map(|png| (ImageKind::Png, png))
 }
 
 /// Extract the largest embedded PNG frame from a Windows `.ico` container.
@@ -128,8 +149,15 @@ pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageKind> {
         }
         Err(_) => return None,
     };
-    let prefix = valid.trim_start().to_ascii_lowercase();
-    if prefix.starts_with("<svg") || (prefix.starts_with("<?xml") && prefix.contains("<svg")) {
+    let prefix = valid.trim_start().as_bytes();
+    let starts_ascii_ci = |tag: &[u8]| {
+        prefix
+            .get(..tag.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(tag))
+    };
+    if starts_ascii_ci(b"<svg")
+        || (starts_ascii_ci(b"<?xml") && prefix.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")))
+    {
         return Some(ImageKind::Svg);
     }
     None

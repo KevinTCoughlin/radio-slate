@@ -11,8 +11,8 @@ use std::sync::{Mutex, MutexGuard};
 use shoutkit_core::{
     artwork::{self, AlbumArt as CoreAlbumArt, AlbumArtCache as CoreAlbumArtCache, TrackKey},
     audio_levels::{
-        AudioLevels as CoreAudioLevels, AudioSpectrumAnalyzer as CoreSpectrumAnalyzer,
-        AutoGain as CoreAutoGain, smooth_levels as core_smooth_levels,
+        AudioSpectrumAnalyzer as CoreSpectrumAnalyzer, AutoGain as CoreAutoGain,
+        smooth_levels_in_place,
     },
     directory::{self, DirectoryStation as CoreDirectoryStation},
     metadata::{self, AudioTrackInfo as CoreAudioTrackInfo},
@@ -44,6 +44,15 @@ pub struct AlbumArt {
 
 impl From<CoreAlbumArt> for AlbumArt {
     fn from(value: CoreAlbumArt) -> Self {
+        Self {
+            artwork_url: value.artwork_url,
+            track_view_url: value.track_view_url,
+        }
+    }
+}
+
+impl From<AlbumArt> for CoreAlbumArt {
+    fn from(value: AlbumArt) -> Self {
         Self {
             artwork_url: value.artwork_url,
             track_view_url: value.track_view_url,
@@ -201,8 +210,9 @@ pub fn equalizer_band_levels(
 }
 
 #[uniffi::export]
-pub fn smooth_audio_levels(prev: Vec<f32>, raw: Vec<f32>) -> Vec<f32> {
-    core_smooth_levels(&prev, &raw)
+pub fn smooth_audio_levels(mut prev: Vec<f32>, raw: Vec<f32>) -> Vec<f32> {
+    smooth_levels_in_place(&mut prev, &raw);
+    prev
 }
 
 #[derive(uniffi::Object)]
@@ -235,11 +245,7 @@ impl AlbumArtCacheHandle {
         let Some(key) = TrackKey::of(artist.as_deref(), title.as_deref()) else {
             return;
         };
-        let core_art = art.map(|a| CoreAlbumArt {
-            artwork_url: a.artwork_url,
-            track_view_url: a.track_view_url,
-        });
-        lock_unpoisoned(&self.inner).insert(key, core_art);
+        lock_unpoisoned(&self.inner).insert(key, art.map(Into::into));
     }
 }
 
@@ -307,9 +313,10 @@ impl SpectrumAnalyzerHandle {
             .map(|l| l.bands)
     }
 
-    pub fn apply_auto_gain(&self, bands: Vec<f32>, now_ms: u64) -> Vec<f32> {
+    pub fn apply_auto_gain(&self, mut bands: Vec<f32>, now_ms: u64) -> Vec<f32> {
         let mut ag = lock_unpoisoned(&self.auto_gain);
-        ag.apply(&CoreAudioLevels { bands }, now_ms).bands
+        ag.apply_in_place(&mut bands, now_ms);
+        bands
     }
 }
 

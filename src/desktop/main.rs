@@ -19,7 +19,8 @@ mod view;
 pub(crate) mod window;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ops::Range,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -40,15 +41,13 @@ use radio_slate::infrastructure::{MprisHandle, spawn_mpris_service};
 use radio_slate::ui::quit_signals::{QuitSignals, exit_status};
 use radio_slate::{
     application::{
-        AlertAction, DisplayableAlert, HistoryScope, PLAYER_DOWNLOAD_URL,
-        audio_backend_install_command,
+        AlertAction, DisplayableAlert, PLAYER_DOWNLOAD_URL, audio_backend_install_command,
     },
     config::{AppConfig, AppState, AppearanceMode, FileStore},
     core::{metadata::AudioTrackInfo, playback::SleepTimer},
     domain::{PlaybackState, Station, sanitize_diagnostic_text},
     infrastructure::{
-        HttpAudioPlayer, JsonStationRepository, UpdateCheckState, detect_audio_backends,
-        has_audio_player, init_tracing,
+        HttpAudioPlayer, JsonStationRepository, UpdateCheckState, has_audio_player, init_tracing,
     },
 };
 
@@ -59,7 +58,7 @@ use library::open_library;
 use media_controls::SystemMediaControls;
 use playback::{QUIET_VOLUME, slider_percent};
 use player::Player;
-use settings::{BUNDLED_LICENSES, SettingsView};
+use settings::SettingsView;
 use updates::UpdateFetch;
 use window::run;
 
@@ -132,6 +131,22 @@ fn station_count(count: usize) -> String {
     format!("{count} station{}", if count == 1 { "" } else { "s" })
 }
 
+/// Case-insensitive substring search with a zero-allocation ASCII fast path.
+/// `needle_lower` must already be lowercased.
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 /// How long a passing notice stays up.
 const TOAST_TIME: Duration = Duration::from_secs(4);
 /// Long enough to press Undo.
@@ -154,6 +169,7 @@ pub(crate) struct Desktop {
     tab: Tab,
     path: PathBuf,
     library: Vec<Station>,
+    saved_urls: HashSet<String>,
     featured: Vec<Station>,
     rows: Vec<Station>,
     /// Stations shown in the persistent left rail.
@@ -163,6 +179,8 @@ pub(crate) struct Desktop {
     rail_scroll: UniformListScrollHandle,
     rail_list_focus: FocusHandle,
     rail_cursor: usize,
+    visible_rail_range: Range<usize>,
+    visible_list_range: Range<usize>,
     station_meta: HashMap<String, directory::StationMeta>,
     /// The list the current station was chosen from, which Previous and Next
     /// follow whatever is on screen.
@@ -197,6 +215,7 @@ pub(crate) struct Desktop {
     last_error: Option<String>,
     default_artwork: Arc<Image>,
     artwork_manager: artwork::ArtworkManager,
+    last_track_revision: u64,
     last_raw_track: Option<String>,
     now_playing: Option<AudioTrackInfo>,
     store: FileStore,
@@ -222,10 +241,14 @@ impl Drop for Desktop {
 }
 
 impl Desktop {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         path: PathBuf,
         library: Vec<Station>,
         featured: Vec<Station>,
+        store: FileStore,
+        config: AppConfig,
+        config_warning: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -277,54 +300,58 @@ impl Desktop {
         #[cfg(any(target_os = "macos", windows))]
         let media_controls = SystemMediaControls::spawn(window);
         cx.spawn(async move |this, cx| {
+            let mut poll_interval = Duration::from_millis(150);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-                if this
-                    .update(cx, |this, cx| {
-                        #[cfg(unix)]
-                        if let Some(signal) = signals.received() {
-                            this.shutdown();
-                            std::process::exit(exit_status(signal));
-                        }
-                        this.poll_search(cx);
-                        this.poll_popular(cx);
-                        this.poll_updates(cx);
-                        let (art_changed, slot_freed, evicted) = this.artwork_manager.poll();
-                        for image in evicted {
-                            image.remove_asset(cx);
-                        }
-                        if slot_freed {
-                            this.prefetch_visible_favicons();
-                        }
-                        if art_changed {
-                            this.sync_media_controls();
-                            cx.notify();
-                        }
-                        if let Some(error) = this.player.poll() {
-                            tracing::warn!(%error, "audio player reported error");
-                            this.record_playback_error(&error);
-                            cx.notify();
-                        }
-                        if this.state != this.player.state() {
-                            this.sync(cx);
-                        }
-                        this.sync_track(cx);
-                        this.poll_sleep_timer(cx);
-                        this.poll_sound_change(cx);
-                        this.poll_toast(cx);
-                        #[cfg(target_os = "linux")]
-                        for command in rx.try_iter() {
-                            this.command(command, cx);
-                        }
-                        #[cfg(any(target_os = "macos", windows))]
-                        this.poll_media_controls(cx);
-                    })
-                    .is_err()
-                {
+                cx.background_executor().timer(poll_interval).await;
+                let Ok(active_work) = this.update(cx, |this, cx| {
+                    #[cfg(unix)]
+                    if let Some(signal) = signals.received() {
+                        this.shutdown();
+                        std::process::exit(exit_status(signal));
+                    }
+                    this.poll_search(cx);
+                    this.poll_popular(cx);
+                    this.poll_updates(cx);
+                    let art = this.artwork_manager.poll();
+                    for image in art.evicted {
+                        image.remove_asset(cx);
+                    }
+                    if art.slot_freed {
+                        this.prefetch_visible_favicons();
+                    }
+                    if art.deck_art_changed {
+                        this.sync_media_controls();
+                    }
+                    if art.redraw {
+                        cx.notify();
+                    }
+                    if let Some(error) = this.player.poll() {
+                        tracing::warn!(%error, "audio player reported error");
+                        this.record_playback_error(&error);
+                        cx.notify();
+                    }
+                    if this.state != this.player.state() {
+                        this.sync(cx);
+                    }
+                    this.sync_track(cx);
+                    this.poll_sleep_timer(cx);
+                    this.poll_sound_change(cx);
+                    this.poll_toast(cx);
+                    #[cfg(target_os = "linux")]
+                    for command in rx.try_iter() {
+                        this.command(command, cx);
+                    }
+                    #[cfg(any(target_os = "macos", windows))]
+                    this.poll_media_controls(cx);
+                    this.has_active_work()
+                }) else {
                     break;
-                }
+                };
+                poll_interval = if active_work {
+                    Duration::from_millis(150)
+                } else {
+                    Duration::from_millis(500)
+                };
             }
         })
         .detach();
@@ -342,8 +369,6 @@ impl Desktop {
         })
         .detach();
 
-        let store = FileStore::from_env();
-        let (config, config_warning) = store.load_config_with_warning();
         let app_state = store.load_state_or_default();
         let is_dark = resolve_is_dark(config.appearance, window.appearance());
         let volume = cx.new(|_| {
@@ -359,10 +384,12 @@ impl Desktop {
             |this, _, event: &SliderEvent, window, cx| match event {
                 SliderEvent::Change(value) => {
                     let volume = slider_percent(value.end());
-                    this.config.volume_percent = volume;
-                    // Heard while dragging, if the player can do that.
-                    this.player.set_volume_percent(volume);
-                    cx.notify();
+                    if this.config.volume_percent != volume {
+                        this.config.volume_percent = volume;
+                        // Heard while dragging, if the player can do that.
+                        this.player.set_volume_percent(volume);
+                        cx.notify();
+                    }
                 }
                 SliderEvent::Release(value) => {
                     this.settle_focus(window, cx);
@@ -383,13 +410,7 @@ impl Desktop {
         if let Some(cache) = cached_popular {
             merge_stations(&mut featured, cache.stations);
         }
-        let popular_fetch = (featured.len() > 1 && needs_popular_refresh)
-            .then(|| {
-                directory::Search::top_stations(0)
-                    .ok()
-                    .map(DirectorySearch::Reading)
-            })
-            .flatten();
+        let defer_popular_refresh = featured.len() > 1 && needs_popular_refresh;
 
         // Pick up where the last session left off, without playing.
         let cued = app_state
@@ -413,6 +434,7 @@ impl Desktop {
         } else {
             RailScope::Picks
         };
+        let saved_urls: HashSet<String> = library.iter().map(|s| s.url.clone()).collect();
         let station_meta: HashMap<String, directory::StationMeta> =
             directory::featured_meta().into_iter().collect();
 
@@ -426,6 +448,7 @@ impl Desktop {
             tab: Tab::NowPlaying,
             path,
             library,
+            saved_urls,
             rows: featured.clone(),
             rail_scope,
             rail_rows: Vec::new(),
@@ -433,6 +456,8 @@ impl Desktop {
             rail_scroll: UniformListScrollHandle::new(),
             rail_list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             rail_cursor: 0,
+            visible_rail_range: 0..14,
+            visible_list_range: 0..14,
             station_meta,
             play_queue: featured.clone(),
             saved_search: None,
@@ -453,7 +478,7 @@ impl Desktop {
             search_query: None,
             last_failed_query: None,
             search_mirror: 0,
-            popular_fetch,
+            popular_fetch: None,
             popular_mirror: 0,
             active_genre: None,
             recent_view: RecentView::Stations,
@@ -470,6 +495,7 @@ impl Desktop {
                 include_bytes!("../../assets/dial.svg").to_vec(),
             )),
             artwork_manager: artwork::ArtworkManager::default(),
+            last_track_revision: 0,
             last_raw_track: None,
             now_playing: None,
             store,
@@ -479,7 +505,7 @@ impl Desktop {
             sleep_timer: SleepTimer::new(),
             sleep_minutes: 0,
             sleep_remaining_secs: None,
-            launch_at_login: login_item::is_enabled(),
+            launch_at_login: false,
             player_label: String::new(),
             update_state: UpdateCheckState::Idle,
             install_support: updater::InstallSupport::Unsupported,
@@ -496,9 +522,23 @@ impl Desktop {
             );
         }
         desktop.apply_window_appearance(window);
-        desktop.apply_color_appearance(window, cx);
-        desktop.refresh_rail_rows(cx);
-        desktop.prefetch_visible_favicons();
+        if is_dark != resolve_is_dark(desktop.config.appearance, cx.window_appearance()) {
+            apply_theme(is_dark, Some(window), cx);
+        }
+        desktop.rebuild_rail_rows(cx);
+        // Defer background curl spawns (popular list + favicons) until after
+        // the first frame paints so window startup stays crisp.
+        let handle = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = handle.update(cx, |this, _| {
+                if defer_popular_refresh && this.popular_fetch.is_none() {
+                    this.popular_fetch = directory::Search::top_stations(0)
+                        .ok()
+                        .map(DirectorySearch::Reading);
+                }
+                this.prefetch_visible_favicons();
+            });
+        });
         // Say what is missing before the first Play, not after it fails.
         cx.spawn(async move |this, cx| {
             let found = cx
@@ -516,6 +556,24 @@ impl Desktop {
         })
         .detach();
         desktop
+    }
+
+    fn has_active_work(&self) -> bool {
+        self.player.active()
+            || self.search.is_some()
+            || self.popular_fetch.is_some()
+            || self.update_fetch.is_some()
+            || self.artwork_manager.has_pending()
+            || self.toast.is_some()
+            || self.sound_change_due.is_some()
+            || self.sleep_timer.is_armed()
+    }
+
+    pub(crate) fn release_cached_images(&mut self, cx: &mut Context<Self>) {
+        for image in self.artwork_manager.drain_cached_images() {
+            image.remove_asset(cx);
+        }
+        self.default_artwork.clone().remove_asset(cx);
     }
 
     fn set_notice(&mut self, message: impl Into<String>) {
@@ -580,7 +638,7 @@ impl Desktop {
         }
     }
 
-    fn shutdown(&mut self) {
+    pub(crate) fn shutdown(&mut self) {
         self.search = None;
         self.popular_fetch = None;
         self.update_fetch = None;
@@ -590,130 +648,6 @@ impl Desktop {
             controls.detach();
         }
         let _ = self.player.stop();
-    }
-
-    fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_clear_history(
-            match self.recent_view {
-                RecentView::Stations => HistoryScope::RecentStations,
-                RecentView::Tracks => HistoryScope::HeardTracks,
-            },
-            window,
-            cx,
-        );
-    }
-
-    pub(crate) fn request_clear_history(
-        &mut self,
-        scope: HistoryScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.alert = Some(DisplayableAlert::ConfirmClearHistory {
-            scope,
-            recent_count: self.app_state.recent_stations.len(),
-            heard_count: self.app_state.heard_tracks.len(),
-        });
-        if window.last_input_was_keyboard() {
-            self.cancel_focus.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn clear_history(&mut self, scope: HistoryScope, cx: &mut Context<Self>) {
-        if scope != HistoryScope::HeardTracks {
-            self.app_state.recent_stations.clear();
-            self.app_state.last_station_url = None;
-        }
-        if scope != HistoryScope::RecentStations {
-            self.app_state.heard_tracks.clear();
-        }
-        if let Err(error) = self.store.save_state(&self.app_state) {
-            self.set_storage_error("clear history", &error);
-        } else {
-            self.alert = None;
-            self.set_notice(match scope {
-                HistoryScope::RecentStations => "Removed your recent stations.",
-                HistoryScope::HeardTracks => "Removed your heard tracks.",
-                HistoryScope::All => "Removed your recent stations and heard tracks.",
-            });
-        }
-        if self.tab == Tab::Recent {
-            self.filter(cx);
-        }
-        self.refresh_rail_rows(cx);
-    }
-
-    pub(crate) fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
-        let next = !self.launch_at_login;
-        match login_item::set_enabled(next) {
-            Ok(enabled) => {
-                self.launch_at_login = enabled;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "launch-at-login update failed");
-                self.launch_at_login = login_item::is_enabled();
-                self.set_last_error(format!("Launch on login failed: {error}"));
-                if cfg!(target_os = "macos") {
-                    self.alert = Some(DisplayableAlert::LoginItemNeedsApproval {
-                        details: Some(error.to_string()),
-                    });
-                } else {
-                    self.set_operation_error(
-                        "Change Open at Login",
-                        "Check your system's startup settings.",
-                        &error,
-                    );
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn open_settings(
-        &mut self,
-        view: SettingsView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Moving between settings tabs leaves the pressed tab on screen; every
-        // other way in or out removes whatever had the focus.
-        let between_tabs = self.tab == Tab::Settings
-            && self.settings_view != SettingsView::Licenses
-            && view != SettingsView::Licenses;
-        self.set_search_aside(cx);
-        if self.tab != Tab::Settings {
-            self.clear_transient_alert();
-        }
-        if view == SettingsView::Diagnostics {
-            self.player_label = detect_audio_backends();
-        }
-        self.tab = Tab::Settings;
-        self.settings_view = view;
-        self.launch_at_login = login_item::is_enabled();
-        self.settings_scroll.scroll_to_item(0);
-        if between_tabs {
-            self.settle_focus(window, cx);
-        } else {
-            self.focus.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn select_license(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < BUNDLED_LICENSES.len() {
-            self.selected_license = index;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn copy_selected_license(&mut self, cx: &mut Context<Self>) {
-        let license = BUNDLED_LICENSES
-            .get(self.selected_license)
-            .unwrap_or(&BUNDLED_LICENSES[0]);
-        cx.write_to_clipboard(ClipboardItem::new_string(license.text.to_owned()));
-        self.set_notice(format!("Copied the {} license.", license.spdx));
-        cx.notify();
     }
 
     pub(crate) fn handle_alert_action(
@@ -783,31 +717,53 @@ impl Desktop {
         }
     }
 
-    fn copy_heard_track(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(track) = self.app_state.heard_tracks.get(index) else {
-            return;
-        };
-        let label = match &track.artist {
-            Some(artist) => format!("{artist} - {}", track.title),
-            None => track.title.clone(),
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
-        self.set_notice(format!("Copied “{label}”."));
-        cx.notify();
-    }
-
     fn prefetch_visible_favicons(&mut self) {
         if let Some(favicon) = self.player.current.favicon.clone() {
             self.artwork_manager.request_station_favicon(&favicon);
         }
-        for station in self.rail_rows.iter().take(14) {
+        let rail_end = self.visible_rail_range.end.min(self.rail_rows.len());
+        let rail_start = self.visible_rail_range.start.min(rail_end);
+        for station in &self.rail_rows[rail_start..rail_end] {
             if let Some(favicon) = &station.favicon {
                 self.artwork_manager.request_station_favicon(favicon);
             }
         }
-        for station in self.rows.iter().take(14) {
-            if let Some(favicon) = &station.favicon {
-                self.artwork_manager.request_station_favicon(favicon);
+        if matches!(self.tab, Tab::Discover | Tab::Library | Tab::Recent) && !self.showing_tracks()
+        {
+            let list_end = self.visible_list_range.end.min(self.rows.len());
+            let list_start = self.visible_list_range.start.min(list_end);
+            for station in &self.rows[list_start..list_end] {
+                if let Some(favicon) = &station.favicon {
+                    self.artwork_manager.request_station_favicon(favicon);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn note_visible_rail_range(&mut self, range: Range<usize>) {
+        if self.visible_rail_range != range {
+            self.visible_rail_range = range.clone();
+            let end = range.end.min(self.rail_rows.len());
+            let start = range.start.min(end);
+            for station in &self.rail_rows[start..end] {
+                if let Some(favicon) = &station.favicon {
+                    self.artwork_manager.request_station_favicon(favicon);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn note_visible_list_range(&mut self, range: Range<usize>) {
+        if self.visible_list_range != range {
+            self.visible_list_range = range.clone();
+            if !self.showing_tracks() {
+                let end = range.end.min(self.rows.len());
+                let start = range.start.min(end);
+                for station in &self.rows[start..end] {
+                    if let Some(favicon) = &station.favicon {
+                        self.artwork_manager.request_station_favicon(favicon);
+                    }
+                }
             }
         }
     }
@@ -867,23 +823,29 @@ impl Desktop {
         self.refresh_rail_rows(cx);
     }
 
-    pub(crate) fn refresh_rail_rows(&mut self, cx: &mut Context<Self>) {
+    fn rebuild_rail_rows(&mut self, cx: &Context<Self>) {
         let query = self.rail_input.read(cx).value().trim().to_lowercase();
         let source = match self.rail_scope {
             RailScope::Saved => &self.library,
             RailScope::Recent => &self.app_state.recent_stations,
             RailScope::Picks => &self.featured,
         };
-        self.rail_rows = source
-            .iter()
-            .filter(|s| {
-                query.is_empty()
-                    || s.name.to_lowercase().contains(&query)
-                    || s.genre.to_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect();
+        self.rail_rows = if query.is_empty() {
+            source.clone()
+        } else {
+            source
+                .iter()
+                .filter(|s| {
+                    contains_ignore_case(&s.name, &query) || contains_ignore_case(&s.genre, &query)
+                })
+                .cloned()
+                .collect()
+        };
         self.rail_cursor = self.rail_cursor.min(self.rail_rows.len().saturating_sub(1));
+    }
+
+    pub(crate) fn refresh_rail_rows(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_rail_rows(cx);
         self.prefetch_visible_favicons();
         cx.notify();
     }
@@ -917,33 +879,6 @@ impl Desktop {
         self.rail_cursor = to.min(self.rail_rows.len().saturating_sub(1));
         self.rail_scroll
             .scroll_to_item(self.rail_cursor, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    pub(crate) fn copy_current_track(&mut self, cx: &mut Context<Self>) {
-        let Some(track) = &self.now_playing else {
-            return;
-        };
-        let Some(title) = &track.title else {
-            return;
-        };
-        let label = match &track.artist {
-            Some(artist) => format!("{artist} - {title}"),
-            None => title.clone(),
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()));
-        self.set_notice(format!("Copied “{label}”."));
-        cx.notify();
-    }
-
-    pub(crate) fn cycle_appearance_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self.config.appearance {
-            AppearanceMode::System => AppearanceMode::Light,
-            AppearanceMode::Light => AppearanceMode::Dark,
-            AppearanceMode::Dark => AppearanceMode::System,
-        };
-        self.set_appearance_mode(next, window, cx);
-        self.set_notice(format!("Theme: {}", next.label()));
         cx.notify();
     }
 
@@ -982,10 +917,13 @@ impl Desktop {
             Tab::Library => &self.library,
             Tab::NowPlaying | Tab::Settings => return self.rows.clone(),
         };
+        if text.is_empty() {
+            return source.clone();
+        }
         source
             .iter()
             .filter(|s| {
-                s.name.to_lowercase().contains(&text) || s.genre.to_lowercase().contains(&text)
+                contains_ignore_case(&s.name, &text) || contains_ignore_case(&s.genre, &text)
             })
             .cloned()
             .collect()

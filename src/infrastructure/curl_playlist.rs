@@ -19,7 +19,7 @@ use std::io::Read;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use url::Url;
@@ -28,7 +28,7 @@ use crate::application::playlist::{
     PlaylistResolver, PlaylistResponse, PlaylistSource, StreamResolver,
     entries::{self, MAX_BYTES},
 };
-use crate::infrastructure::{import_export::playlist_text, process::CurlRequest};
+use crate::infrastructure::{import_export::playlist_text, process::CurlRequest, recover_lock};
 
 /// Most header bytes read across every response of one request, redirects
 /// included.
@@ -137,11 +137,7 @@ impl PlaylistSource for CurlPlaylistSource {
                             return;
                         }
                         if abandon.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                            if let Some(child) = child_ref
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .as_mut()
-                            {
+                            if let Some(child) = recover_lock(child_ref).as_mut() {
                                 let _ = child.kill();
                             }
                             return;
@@ -152,7 +148,9 @@ impl PlaylistSource for CurlPlaylistSource {
             drop(done);
             read
         });
-        let child = child.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let child = child
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(child) = child else {
             return PlaylistResponse::Unreachable;
         };

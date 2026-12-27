@@ -11,17 +11,17 @@
 
 [Project Website](https://kevintcoughlin.com/radio-slate/) · [Releases](https://github.com/KevinTCoughlin/radio-slate/releases) · [Nightly Builds](https://github.com/KevinTCoughlin/radio-slate/releases/tag/nightly) · [Playback Parity](docs/playback-parity.md) · [Contributor Guide](CONTRIBUTING.md)
 
-![ShoutKit playing Radio Swiss Jazz beside a list of stations](docs/assets/shoutkit-macos.png)
+![ShoutKit in the dark theme with the station rail on the left and Radio Swiss Jazz playing Waltz for Debby by Bill Evans Trio on Now Playing](docs/assets/shoutkit-macos.png)
 
 ## Highlights
 
-- **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 (x64 and ARM64)**, with light and dark themes, an optional translucent window, full keyboard control, and native menus on macOS.
-- **Listening Tools**: equalizer presets (`Flat`, `Bass`, `Vocal`, `Treble`), sleep timer (15, 30, 60 or 90 minutes), recent stations and heard tracks, and album artwork from iTunes Search that you can turn off.
+- **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 (x64 and ARM64)**, with a persistent left station rail (`Saved`, `Recent`, `Picks`), calm centered `Now Playing` stage, docked compact player bar on secondary views, warm light and dark themes, optional translucent window, full keyboard control, native menus on macOS, and built-in updates on macOS and Linux (`Settings → About`, with opt-in pre-release and nightly builds).
+- **Listening Tools**: equalizer presets (`Flat`, `Bass`, `Vocal`, `Treble`), sleep timer (15, 30, 60 or 90 minutes), recent stations and heard tracks, one-click **Copy Track** and **Apple Music** links on `Now Playing` when a station announces a song, station country/bitrate/format details where known, and album artwork from iTunes Search that you can turn off.
 - **Native OS Media & File Dialogs**: Control Center / Now Playing on macOS and SMTC on Windows (`souvlaki`), MPRIS D-Bus + desktop notifications on Linux, plus native Open/Save dialogs (`rfd`) for importing `.pls`/`.m3u`/`.m3u8`/`.json` playlists and exporting backups.
 - **Shared Core (`crates/shoutkit-core` & `crates/shoutkit-core-ffi`)**: MIT-licensed platform-neutral core with UniFFI Swift and Kotlin bindings powering playlist parsing, ICY track filtering, artwork validation, equalizer presets, Radio Browser search, and timers.
 - **Radio Slate CLI & Tray (`radio-slate`)**: Headless CLI playback (`--play`, `--list`, `--status`, `--add-station`, `--import`, `--export`, `--verbose` tracing) and Linux GTK/AppIndicator tray (`--tray`) sharing the same `stations.json` library.
 
-![The ShoutKit library in the light theme](docs/assets/shoutkit-macos-light.png)
+![ShoutKit in the light theme browsing Discover with saved stations in the left rail and the compact player bar docked below](docs/assets/shoutkit-macos-light.png)
 
 ## Quick Start
 
@@ -104,11 +104,11 @@ Version 0.4.0 and older come as a `.tar.gz` instead.
 
 ### Install the Fedora RPM
 
-Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.5.0`):
+Download `shoutkit-<version>-1.fc44.x86_64.rpm` and its `.rpm.sha256` file, verify, then install with DNF (for example, `0.5.1`):
 
 ```sh
-sha256sum --check shoutkit-0.5.0-1.fc44.x86_64.rpm.sha256
-sudo dnf install ./shoutkit-0.5.0-1.fc44.x86_64.rpm
+sha256sum --check shoutkit-0.5.1-1.fc44.x86_64.rpm.sha256
+sudo dnf install ./shoutkit-0.5.1-1.fc44.x86_64.rpm
 ```
 
 The upstream RPM is unsigned and installs only ShoutKit (not the CLI or tray).
@@ -124,11 +124,13 @@ Download the ZIP and matching `.sha256` file for release `vX.Y.Z`:
 
 ## Listening & Controls
 
-- **Discover**: Starts silent with featured and popular stations. Pick a genre, type to filter the list, or press Enter to search Radio Browser.
-- **Recent**: Switch between recently played stations and heard tracks (select a track to copy its artist and title).
-- **Library**: Saved bookmarks live in `radio-slate/stations.json` under `$XDG_CONFIG_HOME` / `~/.config` (Linux), `~/Library/Application Support` (macOS), or `%APPDATA%` (Windows). Shared across ShoutKit, CLI, and tray.
+- **Station Rail**: Persistent left sidebar for switching views, filtering and tuning `Saved`, `Recent`, or featured `Picks` stations from anywhere, importing playlists (`+`), and cycling the color theme.
+- **Now Playing**: Calm centered stage showing live ICY track info, album cover or station artwork, country and bitrate details, transport controls, volume, equalizer, sleep timer, bookmark toggle, and one-click **Copy Track** and **Apple Music** buttons when a song is announced. A compact player bar docks at the bottom while browsing other views.
+- **Discover**: Starts silent with featured and popular stations showing country, bitrate, and stream format details where known. Pick a genre, type to filter the list, or press Enter to search Radio Browser.
+- **Saved Library**: Bookmarks live in `radio-slate/stations.json` under `$XDG_CONFIG_HOME` / `~/.config` (Linux), `~/Library/Application Support` (macOS), or `%APPDATA%` (Windows), with one-click playlist import, backup export, and undo when removing a station. Shared across ShoutKit, CLI, and tray.
+- **Recent & Tracks**: Switch between recently played stations and heard tracks (select a track to copy its artist and title).
 - **Settings**: General (open at login, artwork lookup, listening history, import and backup), Audio (equalizer and sleep timer), Appearance (theme, translucent window, title bar on macOS), Diagnostics, and About (updates and licenses).
-- **Shortcuts** (use `Ctrl` for `⌘` on Linux and Windows): `Space` play/stop, `←` / `→` previous/next station, `↑` / `↓` and `Enter` choose from the list, `⌘F` search, `Esc` leave search, `⌘D` save or remove the station, `⌘1` / `⌘2` / `⌘3` / `⌘4` Now Playing, Discover, Library and Recent, `⌘,` Settings, `⌘W` close the window, `⌘Q` quit.
+- **Shortcuts** (use `Ctrl` for `⌘` on Linux and Windows): `Space` play/stop, `←` / `→` previous/next station, `↑` / `↓` and `Enter` choose from the list, `⌘F` search or filter, `Esc` leave search, `⌘D` save or remove the station, `⌘1` (or `⌘0`) / `⌘2` / `⌘3` / `⌘4` Now Playing, Discover, Saved Library and Recent & Tracks, `⌘,` Settings, `⌘W` close the window, `⌘Q` quit.
 - On macOS, closing the window while a station is playing keeps it playing. Click the Dock icon to bring the window back, or quit to stop.
 - With `mpv`, volume, mute and equalizer changes apply while the station plays, over a private IPC socket (a named pipe on Windows). With `ffplay`, or if `mpv` does not answer, the station reconnects once to apply them.
 - With `mpv`, a stream whose playback position stalls for 30 seconds reconnects using the same backoff budget (3 retries at 2s, 4s, 8s; reset after 30s of stable playback).

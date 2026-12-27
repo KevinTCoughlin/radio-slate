@@ -4,7 +4,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use tracing_subscriber::{
@@ -12,7 +12,10 @@ use tracing_subscriber::{
     fmt::{MakeWriter, writer::MakeWriterExt},
 };
 
-use crate::infrastructure::storage::{APP_DIR, state_root};
+use crate::infrastructure::{
+    recover_lock,
+    storage::{APP_DIR, state_root},
+};
 
 /// Active log file name inside `<state_root>/radio-slate/logs/`.
 pub const LOG_FILE_NAME: &str = "shoutkit.log";
@@ -150,7 +153,7 @@ impl RotatingLogWriter {
     }
 
     fn lock(&self) -> MutexGuard<'_, RotatingLogState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        recover_lock(&self.state)
     }
 }
 
@@ -207,15 +210,27 @@ impl RotatingLogState {
         self.file.take();
         let backup = rotated_path(&self.path);
         // Remove any previous backup first so rename succeeds on Windows too.
-        if let Err(err) = fs::remove_file(&backup)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(err);
-        }
-        if let Err(err) = fs::rename(&self.path, &backup)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(err);
+        let remove_err = fs::remove_file(&backup)
+            .err()
+            .filter(|err| err.kind() != std::io::ErrorKind::NotFound);
+        let rename_err = if remove_err.is_none() {
+            fs::rename(&self.path, &backup)
+                .err()
+                .filter(|err| err.kind() != std::io::ErrorKind::NotFound)
+        } else {
+            None
+        };
+        if remove_err.is_some() || rename_err.is_some() {
+            // Transient rotation failure (e.g. backup locked by an indexer):
+            // truncate the active log so logging recovers instead of staying dead.
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&self.path)?;
+            self.file = Some(file);
+            self.len = 0;
+            return Ok(());
         }
         let (file, len) = open_append(&self.path)?;
         self.file = Some(file);
@@ -318,5 +333,20 @@ mod tests {
         let missing = dir.path().join("missing.log");
         assert_eq!(read_recent_logs_from(&missing, 1024), "");
         assert_eq!(read_recent_logs_from(&missing, 0), "");
+    }
+
+    #[test]
+    fn rotating_writer_recovers_when_backup_path_cannot_be_removed() {
+        let dir = TempDir::new().unwrap();
+        let log_path = dir.path().join(LOG_FILE_NAME);
+        let backup_dir = rotated_path(&log_path);
+        // A non-empty directory at `.1` causes `remove_file` to fail.
+        fs::create_dir_all(backup_dir.join("locked")).unwrap();
+        let writer = RotatingLogWriter::open(log_path.clone(), 16).unwrap();
+
+        writer.make_writer().write_all(b"0123456789\n").unwrap();
+        writer.make_writer().write_all(b"after-fail\n").unwrap();
+
+        assert_eq!(fs::read_to_string(&log_path).unwrap(), "after-fail\n");
     }
 }

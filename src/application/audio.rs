@@ -80,6 +80,13 @@ pub trait AudioPlayback {
         None
     }
 
+    /// Monotonic revision bumped whenever [`AudioPlayback::current_track_raw`]
+    /// may have changed. Callers can compare this integer before allocating a
+    /// cloned title string on steady-state poll ticks.
+    fn track_revision(&self) -> u64 {
+        0
+    }
+
     /// Configure the active equalizer preset for subsequent stream launches,
     /// and for the running one when [`AudioPlayback::allow_live_sound`] works.
     fn set_equalizer_preset(&self, _preset: EqualizerPreset) {}

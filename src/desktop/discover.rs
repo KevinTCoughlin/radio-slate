@@ -1,6 +1,9 @@
 //! Finding stations: directory search, genres and the popular list.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use gpui::{Context, ScrollStrategy, Task, Window};
@@ -46,18 +49,24 @@ const MAX_STATION_META_ENTRIES: usize = 512;
 
 impl Desktop {
     pub(super) fn record_station_meta(&mut self, entries: Vec<(String, directory::StationMeta)>) {
+        let mut pruned_this_batch = false;
         for (url, meta) in entries {
             if !self.station_meta.contains_key(&url)
                 && self.station_meta.len() >= MAX_STATION_META_ENTRIES
             {
-                let featured = &self.featured;
-                let library = &self.library;
-                let recent = &self.app_state.recent_stations;
-                self.station_meta.retain(|key, _| {
-                    featured.iter().any(|s| s.url == *key)
-                        || library.iter().any(|s| s.url == *key)
-                        || recent.iter().any(|s| s.url == *key)
-                });
+                if !pruned_this_batch {
+                    pruned_this_batch = true;
+                    let keep: HashSet<&str> = self
+                        .featured
+                        .iter()
+                        .chain(&self.library)
+                        .chain(&self.app_state.recent_stations)
+                        .chain(&self.rows)
+                        .map(|s| s.url.as_str())
+                        .collect();
+                    self.station_meta
+                        .retain(|key, _| keep.contains(key.as_str()));
+                }
                 if self.station_meta.len() >= MAX_STATION_META_ENTRIES {
                     continue;
                 }
@@ -170,8 +179,8 @@ impl Desktop {
             Ok((rows, meta)) => {
                 self.search_query = None;
                 self.last_failed_query = None;
-                self.record_station_meta(meta);
                 self.rows = rows;
+                self.record_station_meta(meta);
                 self.prefetch_visible_favicons();
             }
             Err(error) => {

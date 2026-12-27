@@ -88,6 +88,10 @@ pub fn parse_m3u(text: &str) -> Vec<String> {
 /// list lives). An unclosed one ends the list.
 pub fn parse_xspf(text: &str) -> Vec<String> {
     let body = strip_xml_comments(text);
+    parse_xspf_stripped(&body)
+}
+
+fn parse_xspf_stripped(body: &str) -> Vec<String> {
     let bytes = body.as_bytes();
     let (mut cursor, limit) = match first_tag(bytes, b"<tracklist", 0, bytes.len()) {
         Some(open) => {
@@ -132,6 +136,10 @@ pub fn parse_xspf(text: &str) -> Vec<String> {
 /// `/<(?:ref|entryref)\s([^>]{0,2000})>/gi`, found in one pass.
 pub fn parse_asx(text: &str) -> Vec<String> {
     let body = strip_xml_comments(text);
+    parse_asx_stripped(&body)
+}
+
+fn parse_asx_stripped(body: &str) -> Vec<String> {
     let bytes = body.as_bytes();
     let mut tag_end = NextByte::new(b'>', bytes.len());
     let mut urls = Vec::new();
@@ -146,7 +154,7 @@ pub fn parse_asx(text: &str) -> Vec<String> {
             continue;
         }
         search = end + 1;
-        if let Some(url) = href(&body, attributes, end) {
+        if let Some(url) = href(body, attributes, end) {
             urls.push(url);
         }
     }
@@ -157,8 +165,12 @@ pub fn parse_asx(text: &str) -> Vec<String> {
 /// including entities a DOCTYPE declares, is left as text: nothing is ever
 /// loaded or expanded.
 pub fn decode_xml_text(text: &str) -> String {
+    decode_xml_cow(text).into_owned()
+}
+
+fn decode_xml_cow(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('&') {
-        return text.to_string();
+        return std::borrow::Cow::Borrowed(text);
     }
     let mut output = String::with_capacity(text.len());
     let mut rest = 0;
@@ -180,13 +192,17 @@ pub fn decode_xml_text(text: &str) -> String {
         }
     }
     output.push_str(&text[rest..]);
-    output
+    std::borrow::Cow::Owned(output)
 }
 
 /// The format `text` is written in, read from the body alone: servers often
 /// send a playlist under the wrong name. M3U when nothing else fits. A byte
 /// order mark is dropped first.
 pub fn sniff_format(text: &str) -> PlaylistFormat {
+    sniff_format_with_xml(text).0
+}
+
+fn sniff_format_with_xml(text: &str) -> (PlaylistFormat, Option<std::borrow::Cow<'_, str>>) {
     let bytes = text.as_bytes();
     let start = skip_bom(text);
     let head_end = text[start..]
@@ -199,10 +215,10 @@ pub fn sniff_format(text: &str) -> PlaylistFormat {
         .map_or(head_end, |(offset, _)| start + offset);
 
     if has_literal(bytes, head, b"[playlist]") && head + 10 <= head_end {
-        return PlaylistFormat::Pls;
+        return (PlaylistFormat::Pls, None);
     }
     if has_literal(bytes, head, b"#extm3u") && head + 7 <= head_end {
-        return PlaylistFormat::M3u;
+        return (PlaylistFormat::M3u, None);
     }
     // Like the XML parsers, ignore commented-out markup when choosing a format.
     let xml = strip_xml_comments(&text[start..]);
@@ -210,23 +226,45 @@ pub fn sniff_format(text: &str) -> PlaylistFormat {
         .char_indices()
         .nth(SNIFF_LENGTH)
         .map_or(xml.len(), |(offset, _)| offset);
-    let xml = xml.as_bytes();
-    if first_tag(xml, b"<asx", 0, xml_head_end).is_some() {
-        return PlaylistFormat::Asx;
+    let xml_bytes = xml.as_bytes();
+    if first_tag(xml_bytes, b"<asx", 0, xml_head_end).is_some() {
+        return (PlaylistFormat::Asx, Some(xml));
     }
-    if first_tag(xml, b"<playlist", 0, xml_head_end).is_some() {
-        return PlaylistFormat::Xspf;
+    if first_tag(xml_bytes, b"<playlist", 0, xml_head_end).is_some() {
+        return (PlaylistFormat::Xspf, Some(xml));
     }
     if has_pls_key_line(bytes, start) {
-        return PlaylistFormat::Pls;
+        return (PlaylistFormat::Pls, None);
     }
-    if next_asx_attributes(xml, 0).is_some() {
-        return PlaylistFormat::Asx;
+    if next_asx_attributes(xml_bytes, 0).is_some() {
+        return (PlaylistFormat::Asx, Some(xml));
     }
-    if first_tag(xml, b"<location", 0, xml.len()).is_some() {
-        return PlaylistFormat::Xspf;
+    if first_tag(xml_bytes, b"<location", 0, xml_bytes.len()).is_some() {
+        return (PlaylistFormat::Xspf, Some(xml));
     }
-    PlaylistFormat::M3u
+    (PlaylistFormat::M3u, None)
+}
+
+/// Sniff format and parse raw entries in one pass without stripping XML
+/// comments twice.
+pub(crate) fn sniff_and_parse(text: &str) -> (PlaylistFormat, bool, Vec<String>) {
+    let (format, stripped_xml) = sniff_format_with_xml(text);
+    if format == PlaylistFormat::M3u && is_hls(text) {
+        return (PlaylistFormat::M3u, true, Vec::new());
+    }
+    let urls = match format {
+        PlaylistFormat::Pls => parse_pls(text),
+        PlaylistFormat::M3u => parse_m3u(text),
+        PlaylistFormat::Xspf => match stripped_xml {
+            Some(xml) => parse_xspf_stripped(&xml),
+            None => parse_xspf(text),
+        },
+        PlaylistFormat::Asx => match stripped_xml {
+            Some(xml) => parse_asx_stripped(&xml),
+            None => parse_asx(text),
+        },
+    };
+    (format, false, urls)
 }
 
 /// The raw entries of `text` read as `format`, before any URL rule applies.
@@ -487,7 +525,7 @@ fn href(body: &str, start: usize, end: usize) -> Option<String> {
         else {
             continue;
         };
-        let url = decode_xml_text(&body[value_start..value_end]);
+        let url = decode_xml_cow(&body[value_start..value_end]);
         let url = url.trim();
         return (!url.is_empty()).then(|| url.to_string());
     }
@@ -534,7 +572,7 @@ fn unwrap_cdata(text: &str) -> String {
         .and_then(|inner| inner.strip_suffix("]]>"))
     {
         Some(inner) => inner.trim().to_string(),
-        None => decode_xml_text(trimmed).trim().to_string(),
+        None => decode_xml_cow(trimmed).trim().to_string(),
     }
 }
 

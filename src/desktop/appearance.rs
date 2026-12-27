@@ -80,6 +80,17 @@ impl Desktop {
         cx.notify();
     }
 
+    pub(crate) fn cycle_appearance_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.config.appearance {
+            AppearanceMode::System => AppearanceMode::Light,
+            AppearanceMode::Light => AppearanceMode::Dark,
+            AppearanceMode::Dark => AppearanceMode::System,
+        };
+        self.set_appearance_mode(next, window, cx);
+        self.set_notice(format!("Theme: {}", next.label()));
+        cx.notify();
+    }
+
     pub(crate) fn toggle_window_glass(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.config.window_glass = !self.config.window_glass;
         self.save_settings();

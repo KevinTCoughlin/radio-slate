@@ -242,29 +242,28 @@ pub fn evaluate_releases_json(
             if !include_prereleases {
                 continue;
             }
-            let candidate = ReleaseInfo {
-                tag_name: release.tag_name,
-                version: None,
-                name: display_name,
-                html_url,
-                prerelease: true,
-                nightly: true,
-                published_at: effective_timestamp,
-                asset: select_platform_asset(
-                    &release.assets,
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
-                ),
-            };
             let replace = match &latest_nightly {
                 None => true,
                 Some(existing) => is_newer_timestamp(
-                    candidate.published_at.as_deref(),
+                    effective_timestamp.as_deref(),
                     existing.published_at.as_deref(),
                 ),
             };
             if replace {
-                latest_nightly = Some(candidate);
+                latest_nightly = Some(ReleaseInfo {
+                    tag_name: release.tag_name,
+                    version: None,
+                    name: display_name,
+                    html_url,
+                    prerelease: true,
+                    nightly: true,
+                    published_at: effective_timestamp,
+                    asset: select_platform_asset(
+                        &release.assets,
+                        std::env::consts::OS,
+                        std::env::consts::ARCH,
+                    ),
+                });
             }
             continue;
         }
@@ -279,24 +278,24 @@ pub fn evaluate_releases_json(
         if is_prerelease && !include_prereleases {
             continue;
         }
-        let info = ReleaseInfo {
-            tag_name: release.tag_name,
-            version: Some(version.clone()),
-            name: display_name,
-            html_url,
-            prerelease: is_prerelease,
-            nightly: false,
-            published_at: release.published_at,
-            asset: select_platform_asset(
-                &release.assets,
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-            ),
-        };
         if latest_semver
             .as_ref()
             .is_none_or(|(best, _)| version > *best)
         {
+            let info = ReleaseInfo {
+                tag_name: release.tag_name,
+                version: Some(version.clone()),
+                name: display_name,
+                html_url,
+                prerelease: is_prerelease,
+                nightly: false,
+                published_at: release.published_at,
+                asset: select_platform_asset(
+                    &release.assets,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                ),
+            };
             latest_semver = Some((version, info));
         }
     }

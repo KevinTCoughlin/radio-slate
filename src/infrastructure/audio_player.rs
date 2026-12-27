@@ -2,8 +2,8 @@ use std::{
     io::{BufRead, BufReader, Read, pipe},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -18,6 +18,7 @@ use super::mpv_control::{Endpoint, RunningSound, Sound};
 use super::process::background_command;
 #[cfg(any(windows, target_os = "macos"))]
 use super::process::find_player;
+use super::recover_lock;
 
 /// A player that ran this long before exiting is taken to have played.
 /// mpv and ffplay say little about why they exited (ffplay exits 0 even
@@ -123,15 +124,20 @@ fn killed_at_launch(status: ExitStatus, ran: Duration) -> bool {
     }
 }
 
+#[derive(Default)]
+struct PlayerInner {
+    active_child: Option<Child>,
+    observation: Option<SharedObservation>,
+    started: Option<Instant>,
+    last_exit: Option<PlayerExit>,
+    fault_details: Option<String>,
+    running_sound: Option<RunningSound>,
+}
+
 pub struct HttpAudioPlayer {
-    active_child: Mutex<Option<Child>>,
-    observation: Mutex<Option<SharedObservation>>,
-    started: Mutex<Option<Instant>>,
-    last_exit: Mutex<Option<PlayerExit>>,
-    fault_details: Mutex<Option<String>>,
+    inner: Mutex<PlayerInner>,
     /// The configured sound, which the running player may not have yet.
     sound: Mutex<Sound>,
-    running_sound: Mutex<Option<RunningSound>>,
     live_sound: AtomicBool,
 }
 
@@ -141,15 +147,26 @@ impl HttpAudioPlayer {
     }
 
     /// What is known of an exited player's playback, and its last message.
-    fn final_observation(&self) -> (Observed, Option<String>) {
-        let Some(observation) = recover_lock(&self.observation).clone() else {
+    fn final_observation(observation: Option<&SharedObservation>) -> (Observed, Option<String>) {
+        let Some(observation) = observation else {
             return (Observed::default(), None);
         };
         let deadline = Instant::now() + OUTPUT_GRACE;
-        while !recover_lock(&observation).ended && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        let mut seen = recover_lock(&observation.state);
+        while !seen.ended {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, timeout) = observation
+                .ended_signal
+                .wait_timeout(seen, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen = guard;
+            if timeout.timed_out() {
+                break;
+            }
         }
-        let mut seen = recover_lock(&observation);
         (
             Observed {
                 started: seen.reports_start.then_some(seen.started),
@@ -166,7 +183,7 @@ impl HttpAudioPlayer {
             change(&mut sound);
             *sound
         };
-        if let Some(running) = &*recover_lock(&self.running_sound) {
+        if let Some(running) = &recover_lock(&self.inner).running_sound {
             running.change_to(sound);
         }
     }
@@ -175,23 +192,14 @@ impl HttpAudioPlayer {
 impl Default for HttpAudioPlayer {
     fn default() -> Self {
         Self {
-            active_child: Mutex::new(None),
-            observation: Mutex::new(None),
-            started: Mutex::new(None),
-            last_exit: Mutex::new(None),
-            fault_details: Mutex::new(None),
+            inner: Mutex::new(PlayerInner::default()),
             sound: Mutex::new(Sound {
                 equalizer: EqualizerPreset::default(),
                 volume_percent: 70,
             }),
-            running_sound: Mutex::new(None),
             live_sound: AtomicBool::new(false),
         }
     }
-}
-
-pub(super) fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Reap `child` if it has already exited. Otherwise kill it and wait so the
@@ -228,6 +236,13 @@ const MAX_FAULT_DETAILS: usize = 300;
 /// there already.
 const OUTPUT_GRACE: Duration = Duration::from_millis(100);
 
+/// Monotonic revision generator so every title change gets a unique non-zero ID.
+static NEXT_TITLE_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_title_revision() -> u64 {
+    NEXT_TITLE_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Default)]
 struct PlaybackObservation {
     reports_start: bool,
@@ -246,6 +261,7 @@ struct PlaybackObservation {
     /// What mpv shows as the title when the stream has none.
     file_name: Option<String>,
     current_title: Option<String>,
+    title_revision: u64,
 }
 
 impl PlaybackObservation {
@@ -253,6 +269,7 @@ impl PlaybackObservation {
         Self {
             reports_start: true,
             stream_url: url.to_owned(),
+            title_revision: next_title_revision(),
             ..Self::default()
         }
     }
@@ -261,6 +278,7 @@ impl PlaybackObservation {
         Self {
             reports_start: false,
             stream_url: url.to_owned(),
+            title_revision: next_title_revision(),
             ..Self::default()
         }
     }
@@ -271,13 +289,25 @@ impl PlaybackObservation {
             || raw_title == self.stream_url
             || self.file_name.as_deref() == Some(raw_title)
         {
-            self.current_title = None;
+            if self.current_title.take().is_some() {
+                self.title_revision = next_title_revision();
+            }
         } else if self.current_title.as_deref() != Some(raw_title) {
             self.current_title = Some(raw_title.to_owned());
+            self.title_revision = next_title_revision();
         }
     }
 
+    #[cfg(test)]
     fn observe(&mut self, line: &[u8], now: Instant) {
+        self.observe_with_clock(line, || now);
+    }
+
+    fn observe_line(&mut self, line: &[u8]) {
+        self.observe_with_clock(line, Instant::now);
+    }
+
+    fn observe_with_clock(&mut self, line: &[u8], now: impl FnOnce() -> Instant) {
         let mut line = line.trim_ascii_end();
         // Older mpv versions clear or move the terminal cursor even when
         // their status output is piped.
@@ -300,12 +330,15 @@ impl PlaybackObservation {
         {
             self.advanced = self.last_position.is_some();
             self.last_position = Some(position);
-            self.last_progress = Some(now);
+            self.last_progress = Some(now());
         } else if let Some(file_name) = line
             .strip_prefix(FILENAME_PREFIX.as_bytes())
             .and_then(|value| std::str::from_utf8(value).ok())
         {
-            self.file_name = Some(file_name.trim().to_owned());
+            let trimmed = file_name.trim();
+            if self.file_name.as_deref() != Some(trimmed) {
+                self.file_name = Some(trimmed.to_owned());
+            }
         } else if let Some(raw_title) = line
             .strip_prefix(TITLE_PREFIX.as_bytes())
             .and_then(|value| std::str::from_utf8(value).ok())
@@ -429,7 +462,7 @@ fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
             Ok(_) => {}
         }
         let truncated = line.len() as u64 == MAX_OUTPUT_LINE && !line.ends_with(b"\n");
-        recover_lock(observation).observe(&line, Instant::now());
+        recover_lock(observation).observe_line(&line);
         if truncated && discard_until_newline(&mut reader).is_err() {
             return;
         }
@@ -437,9 +470,10 @@ fn watch_playback(output: impl Read, observation: &Mutex<PlaybackObservation>) {
 }
 
 /// [`watch_playback`], noting when there is nothing left to read.
-fn watch_to_end(output: impl Read, observation: &Mutex<PlaybackObservation>) {
-    watch_playback(output, observation);
-    recover_lock(observation).ended = true;
+fn watch_to_end(output: impl Read, observation: &ObservationHandle) {
+    watch_playback(output, &observation.state);
+    recover_lock(&observation.state).ended = true;
+    observation.ended_signal.notify_all();
 }
 
 /// Drain the remainder of an overlong line up to and including its trailing
@@ -495,7 +529,21 @@ fn player_command(name: &str) -> std::io::Result<Command> {
     Ok(background_command(name))
 }
 
-type SharedObservation = Arc<Mutex<PlaybackObservation>>;
+struct ObservationHandle {
+    state: Mutex<PlaybackObservation>,
+    ended_signal: Condvar,
+}
+
+impl ObservationHandle {
+    fn new(obs: PlaybackObservation) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(obs),
+            ended_signal: Condvar::new(),
+        })
+    }
+}
+
+type SharedObservation = Arc<ObservationHandle>;
 
 struct Spawned {
     child: Child,
@@ -531,7 +579,7 @@ fn spawn_player(url: &str, sound: Sound, live_sound: bool) -> Result<Spawned, Pl
 
     match mpv {
         Ok((child, output)) => {
-            let observation = Arc::new(Mutex::new(PlaybackObservation::for_mpv(url)));
+            let observation = ObservationHandle::new(PlaybackObservation::for_mpv(url));
             let observed = Arc::clone(&observation);
             let watched = std::thread::Builder::new()
                 .name("mpv-output".to_string())
@@ -559,7 +607,7 @@ fn spawn_player(url: &str, sound: Sound, live_sound: bool) -> Result<Spawned, Pl
                 Ok((child, output))
             })
             .map(|(child, output)| {
-                let observation = Arc::new(Mutex::new(PlaybackObservation::for_ffplay(url)));
+                let observation = ObservationHandle::new(PlaybackObservation::for_ffplay(url));
                 let observed = Arc::clone(&observation);
                 let watched = std::thread::Builder::new()
                     .name("ffplay-output".to_string())
@@ -586,90 +634,117 @@ impl AudioPlayback for HttpAudioPlayer {
         let sound = *recover_lock(&self.sound);
         let live_sound = self.live_sound.load(Ordering::Relaxed);
         let spawned = spawn_player(&station.url, sound, live_sound)?;
-        recover_lock(&self.active_child).replace(spawned.child);
-        *recover_lock(&self.observation) = spawned.observation;
-        recover_lock(&self.running_sound).replace(spawned.sound);
-        recover_lock(&self.started).replace(Instant::now());
-        recover_lock(&self.last_exit).take();
-        recover_lock(&self.fault_details).take();
+        let mut inner = recover_lock(&self.inner);
+        inner.active_child = Some(spawned.child);
+        inner.observation = spawned.observation;
+        inner.running_sound = Some(spawned.sound);
+        inner.started = Some(Instant::now());
+        inner.last_exit = None;
+        inner.fault_details = None;
         Ok(())
     }
 
     fn stop_playback(&self) -> Result<(), PlaybackError> {
-        recover_lock(&self.observation).take();
-        let child = recover_lock(&self.active_child).take();
+        let (child, running_sound) = {
+            let mut inner = recover_lock(&self.inner);
+            inner.observation = None;
+            (inner.active_child.take(), inner.running_sound.take())
+        };
         if let Some(child) = child {
             finish_child(child);
         }
-        // After mpv is gone, so it cannot put its socket back.
-        recover_lock(&self.running_sound).take();
+        // Drop after mpv is gone, so it cannot recreate its IPC socket.
+        drop(running_sound);
         Ok(())
     }
 
     fn is_active(&self) -> bool {
-        let mut slot = recover_lock(&self.active_child);
-        let Some(child) = slot.as_mut() else {
+        let mut inner = recover_lock(&self.inner);
+        let Some(child) = inner.active_child.as_mut() else {
             return false;
         };
         match child.try_wait() {
             Ok(None) => true,
             Ok(Some(status)) => {
-                slot.take();
-                drop(slot);
-                recover_lock(&self.running_sound).take();
-                let ran = recover_lock(&self.started)
+                inner.active_child = None;
+                let running_sound = inner.running_sound.take();
+                let ran = inner
+                    .started
                     .take()
                     .map_or(Duration::ZERO, |started| started.elapsed());
-                let (seen, message) = self.final_observation();
+                let observation = inner.observation.clone();
+                drop(inner);
+                drop(running_sound);
+
+                let (seen, message) = Self::final_observation(observation.as_ref());
                 let exit = classify(status, ran, seen);
-                if let PlayerExit::Unusable(fault) = exit {
+                let fault_details = if let PlayerExit::Unusable(fault) = exit {
                     let details = message.map(|text| sanitize_diagnostic_text(&text));
                     tracing::warn!(%status, ?fault, ?details, "the player cannot play");
-                    *recover_lock(&self.fault_details) = details;
+                    Some(details)
+                } else {
+                    None
+                };
+                let mut inner = recover_lock(&self.inner);
+                if let Some(details) = fault_details {
+                    inner.fault_details = details;
                 }
-                recover_lock(&self.last_exit).replace(exit);
+                inner.last_exit = Some(exit);
                 false
             }
             Err(_) => {
-                let failed = slot.take();
-                drop(slot);
+                let failed = inner.active_child.take();
+                let running_sound = inner.running_sound.take();
+                inner.last_exit = Some(PlayerExit::Interrupted);
+                drop(inner);
                 if let Some(child) = failed {
                     finish_child(child);
                 }
-                recover_lock(&self.running_sound).take();
-                recover_lock(&self.last_exit).replace(PlayerExit::Interrupted);
+                drop(running_sound);
                 false
             }
         }
     }
 
     fn last_exit(&self) -> Option<PlayerExit> {
-        *recover_lock(&self.last_exit)
+        recover_lock(&self.inner).last_exit
     }
 
     fn fault_details(&self) -> Option<String> {
-        recover_lock(&self.fault_details).clone()
+        recover_lock(&self.inner).fault_details.clone()
     }
 
     fn playback_started(&self) -> Option<bool> {
-        recover_lock(&self.observation)
+        recover_lock(&self.inner)
+            .observation
             .as_ref()
             .and_then(|observation| {
-                let obs = recover_lock(observation);
+                let obs = recover_lock(&observation.state);
                 obs.reports_start.then_some(obs.started)
             })
     }
 
     fn last_playback_progress(&self) -> Option<Instant> {
-        recover_lock(&self.observation)
+        recover_lock(&self.inner)
+            .observation
             .as_ref()
-            .and_then(|observation| recover_lock(observation).last_progress)
+            .and_then(|observation| recover_lock(&observation.state).last_progress)
     }
 
     fn current_track_raw(&self) -> Option<String> {
-        recover_lock(&self.observation)
+        recover_lock(&self.inner)
+            .observation
             .as_ref()
-            .and_then(|observation| recover_lock(observation).current_title.clone())
+            .and_then(|observation| recover_lock(&observation.state).current_title.clone())
+    }
+
+    fn track_revision(&self) -> u64 {
+        recover_lock(&self.inner)
+            .observation
+            .as_ref()
+            .map_or(0, |observation| {
+                recover_lock(&observation.state).title_revision
+            })
     }
 
     fn set_equalizer_preset(&self, preset: EqualizerPreset) {
@@ -686,7 +761,8 @@ impl AudioPlayback for HttpAudioPlayer {
 
     fn sound_is_current(&self) -> bool {
         let sound = *recover_lock(&self.sound);
-        recover_lock(&self.running_sound)
+        recover_lock(&self.inner)
+            .running_sound
             .as_ref()
             .is_none_or(|running| running.is(sound))
     }
@@ -753,7 +829,7 @@ mod tests {
             .spawn()
             .expect("sleep child");
         let pid = child.id();
-        player.active_child.lock().unwrap().replace(child);
+        player.inner.lock().unwrap().active_child.replace(child);
         pid
     }
 
@@ -783,14 +859,11 @@ mod tests {
         let pid = adopt_sleep(&player, "60");
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = player.active_child.lock().unwrap();
+            let _guard = player.inner.lock().unwrap();
             panic!("poison the player mutex");
         }));
         assert!(panicked.is_err());
-        assert!(
-            player.active_child.lock().is_err(),
-            "mutex should be poisoned"
-        );
+        assert!(player.inner.lock().is_err(), "mutex should be poisoned");
 
         drop(player);
 
@@ -813,7 +886,7 @@ mod tests {
             Some("Z"),
             "exited child should be a zombie until it is reaped"
         );
-        player.active_child.lock().unwrap().replace(child);
+        player.inner.lock().unwrap().active_child.replace(child);
 
         player.stop_playback().unwrap();
 
@@ -832,13 +905,13 @@ mod tests {
         let pid = child.id();
         let state = wait_until(pid, |state| state == Some("Z"));
         assert_eq!(state.as_deref(), Some("Z"));
-        player.active_child.lock().unwrap().replace(child);
+        player.inner.lock().unwrap().active_child.replace(child);
 
         assert!(!player.is_active());
 
         let state = wait_until(pid, |state| state.is_none());
         assert!(state.is_none(), "is_active should reap the zombie");
-        assert!(player.active_child.lock().unwrap().is_none());
+        assert!(player.inner.lock().unwrap().active_child.is_none());
         // `true` exited at once and successfully: ffplay does that when it
         // cannot open a URL, so it counts as nothing played.
         assert_eq!(player.last_exit(), Some(PlayerExit::Failed));
@@ -874,7 +947,9 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()?;
         let stdout = child.stdout.take();
-        super::recover_lock(&player.active_child).replace(child);
+        super::recover_lock(&player.inner)
+            .active_child
+            .replace(child);
         let stdout = stdout.ok_or_else(|| anyhow::anyhow!("missing fixture stdout"))?;
         let (tx, rx) = mpsc::channel();
         let reader = std::thread::spawn(move || {

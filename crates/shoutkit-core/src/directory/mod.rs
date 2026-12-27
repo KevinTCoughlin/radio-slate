@@ -1,9 +1,12 @@
 //! Radio-Browser URL builders, mirror list, and response normalization shared
 //! across desktop and mobile clients.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 use url::Url;
 
 pub const RADIO_BROWSER_MIRRORS: &[&str] = &[
@@ -77,6 +80,10 @@ pub fn top_clicks_url(mirror_index: usize, limit: usize) -> Option<Url> {
 /// whitespace, backslashes, or embedded credentials; must include `http://`
 /// or `https://` and an explicit host).
 pub fn sanitize_http_url(raw: &str) -> Option<String> {
+    parse_http_url(raw).map(|(trimmed, _)| trimmed.to_owned())
+}
+
+fn parse_http_url(raw: &str) -> Option<(&str, Url)> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed
@@ -104,10 +111,11 @@ pub fn sanitize_http_url(raw: &str) -> Option<String> {
     {
         return None;
     }
-    Some(trimmed.to_owned())
+    Some((trimmed, parsed))
 }
 
-fn strip_http_scheme(url: &str) -> Option<&str> {
+/// Return `url` without its `http://` or `https://` scheme prefix (case-insensitive).
+pub fn strip_http_scheme(url: &str) -> Option<&str> {
     ["http://", "https://"].iter().find_map(|scheme| {
         url.get(..scheme.len())
             .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
@@ -115,60 +123,290 @@ fn strip_http_scheme(url: &str) -> Option<&str> {
     })
 }
 
+struct OptString(Option<String>);
+
+impl<'de> Deserialize<'de> for OptString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OptStringVisitor;
+
+        impl<'de> Visitor<'de> for OptStringVisitor {
+            type Value = OptString;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an optional string or ignored value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OptString(Some(v.to_owned())))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OptString(Some(v)))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptString(None))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(OptString(None))
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(OptString(None))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OptString(None))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(OptString(None))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(OptString(None))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(OptString(None))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(OptString(None))
+            }
+        }
+
+        deserializer.deserialize_any(OptStringVisitor)
+    }
+}
+
+struct OptU32(Option<u32>);
+
+impl<'de> Deserialize<'de> for OptU32 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OptU32Visitor;
+
+        impl<'de> Visitor<'de> for OptU32Visitor {
+            type Value = OptU32;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an optional unsigned integer or ignored value")
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(OptU32(u32::try_from(v).ok().filter(|&b| b > 0)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(OptU32(u32::try_from(v).ok().filter(|&b| b > 0)))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OptU32(None))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptU32(None))
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(OptU32(None))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(OptU32(None))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(OptU32(None))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(OptU32(None))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(OptU32(None))
+            }
+        }
+
+        deserializer.deserialize_any(OptU32Visitor)
+    }
+}
+
+#[derive(Default)]
+struct RawRadioBrowserStation {
+    name: Option<String>,
+    url: Option<String>,
+    url_resolved: Option<String>,
+    tags: Option<String>,
+    favicon: Option<String>,
+    stationuuid: Option<String>,
+    countrycode: Option<String>,
+    bitrate: Option<u32>,
+}
+
+struct ForgivingRawStation(Option<RawRadioBrowserStation>);
+
+impl<'de> Deserialize<'de> for ForgivingRawStation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RawStationVisitor;
+
+        impl<'de> Visitor<'de> for RawStationVisitor {
+            type Value = ForgivingRawStation;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a station object or ignored value")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut raw = RawRadioBrowserStation::default();
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "name" => raw.name = map.next_value::<OptString>()?.0,
+                        "url" => raw.url = map.next_value::<OptString>()?.0,
+                        "url_resolved" => raw.url_resolved = map.next_value::<OptString>()?.0,
+                        "tags" => raw.tags = map.next_value::<OptString>()?.0,
+                        "favicon" => raw.favicon = map.next_value::<OptString>()?.0,
+                        "stationuuid" => raw.stationuuid = map.next_value::<OptString>()?.0,
+                        "countrycode" => raw.countrycode = map.next_value::<OptString>()?.0,
+                        "bitrate" => raw.bitrate = map.next_value::<OptU32>()?.0,
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(ForgivingRawStation(Some(raw)))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(ForgivingRawStation(None))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ForgivingRawStation(None))
+            }
+        }
+
+        deserializer.deserialize_any(RawStationVisitor)
+    }
+}
+
+fn convert_raw_station(
+    raw: &RawRadioBrowserStation,
+    seen: &mut HashSet<Url>,
+) -> Option<DirectoryStation> {
+    let name = raw.name.as_deref()?.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return None;
+    }
+    let (trimmed_url, parsed) = raw
+        .url_resolved
+        .as_deref()
+        .and_then(parse_http_url)
+        .or_else(|| raw.url.as_deref().and_then(parse_http_url))?;
+    if !seen.insert(parsed) {
+        return None;
+    }
+    let genre = raw
+        .tags
+        .as_deref()
+        .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
+        .filter(|s| !s.chars().any(char::is_control))
+        .unwrap_or("Radio")
+        .to_owned();
+    let favicon = raw.favicon.as_deref().and_then(sanitize_http_url);
+    let station_uuid = raw
+        .stationuuid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let country_code = raw
+        .countrycode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() == 2 && s.chars().all(|c| c.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase);
+    Some(DirectoryStation {
+        station_uuid,
+        name: name.to_owned(),
+        url: trimmed_url.to_owned(),
+        genre,
+        favicon,
+        country_code,
+        bitrate: raw.bitrate,
+    })
+}
+
 pub fn parse_radio_browser_stations(
     bytes: &[u8],
     limit: usize,
 ) -> Result<Vec<DirectoryStation>, serde_json::Error> {
-    let entries: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
-    let mut seen = HashSet::new();
-    Ok(entries
-        .into_iter()
-        .filter_map(|item| {
-            let name = item["name"].as_str()?.trim();
-            if name.is_empty() || name.chars().any(char::is_control) {
-                return None;
+    struct StationListVisitor {
+        limit: usize,
+    }
+
+    impl<'de> Visitor<'de> for StationListVisitor {
+        type Value = Vec<DirectoryStation>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON array of Radio Browser stations")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let cap = self.limit.min(100);
+            let mut results = Vec::with_capacity(cap);
+            let mut seen = HashSet::with_capacity(cap);
+            while results.len() < self.limit {
+                let Some(ForgivingRawStation(maybe_raw)) = seq.next_element()? else {
+                    return Ok(results);
+                };
+                if let Some(raw) = maybe_raw
+                    && let Some(station) = convert_raw_station(&raw, &mut seen)
+                {
+                    results.push(station);
+                }
             }
-            let url = item["url_resolved"]
-                .as_str()
-                .and_then(sanitize_http_url)
-                .or_else(|| item["url"].as_str().and_then(sanitize_http_url))?;
-            let parsed = Url::parse(&url).ok()?;
-            if !seen.insert(parsed) {
-                return None;
-            }
-            let genre = item["tags"]
-                .as_str()
-                .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
-                .filter(|s| !s.chars().any(char::is_control))
-                .unwrap_or("Radio")
-                .to_owned();
-            let favicon = item["favicon"].as_str().and_then(sanitize_http_url);
-            let station_uuid = item["stationuuid"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let country_code = item["countrycode"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| s.len() == 2 && s.chars().all(|c| c.is_ascii_alphabetic()))
-                .map(str::to_ascii_uppercase);
-            let bitrate = item["bitrate"]
-                .as_u64()
-                .and_then(|b| u32::try_from(b).ok())
-                .filter(|&b| b > 0);
-            Some(DirectoryStation {
-                station_uuid,
-                name: name.to_owned(),
-                url,
-                genre,
-                favicon,
-                country_code,
-                bitrate,
-            })
-        })
-        .take(limit)
-        .collect())
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(results)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let stations = de.deserialize_seq(StationListVisitor { limit })?;
+    de.end()?;
+    Ok(stations)
 }
 
 #[cfg(test)]

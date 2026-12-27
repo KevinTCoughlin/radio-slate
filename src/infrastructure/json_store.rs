@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,21 +9,18 @@ use super::station_entries::{SkippedEntry, json_entry_label, skipped_lines, stat
 #[cfg(test)]
 use super::storage::temporary_sibling;
 use super::storage::{APP_DIR, atomic_write, config_root, move_aside};
+use crate::config::DEFAULT_STATION_URL;
 use crate::domain::{Station, StationId, StationRepository};
 
 const DEFAULT_STATION_NAME: &str = "KEXP";
-const DEFAULT_STATION_URL: &str = "https://kexp.streamguys1.com/kexp160.aac";
 const DEFAULT_STATION_GENRE: &str = "eclectic";
 const STORE_VERSION: u32 = 1;
 
 /// The envelope as read: each station entry is kept as raw JSON until it
 /// is checked on its own, so one bad entry cannot fail the whole file.
-/// The `version` must be present for the file to count as an envelope; its
-/// value was already checked by [`StoreVersion`].
 #[derive(Deserialize)]
 struct StoreData {
-    #[serde(rename = "version")]
-    _version: u32,
+    version: u64,
     stations: Vec<Box<RawValue>>,
 }
 
@@ -167,9 +164,6 @@ impl JsonStationRepository {
     /// itself survives a crash. A crash before the rename leaves the previous
     /// file untouched; [`open`] ignores the leftover temp file.
     pub fn save(&self) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let data = StoreDataOut {
             version: STORE_VERSION,
             stations: self
@@ -234,10 +228,15 @@ impl JsonStationRepository {
     /// taken gets a suffixed id (see [`place_station`]).
     /// Returns the number of stations actually added.
     pub fn add_many(&mut self, stations: Vec<Station>) -> anyhow::Result<usize> {
+        if stations.is_empty() {
+            return Ok(0);
+        }
+        let mut index = StationIndex::from_existing(&self.stations);
         let mut added = 0usize;
+        self.stations.reserve(stations.len());
         for station in stations {
-            if let Some(station) = place_station(&self.stations, station) {
-                self.stations.push(station);
+            if let Some(placed) = index.place(station) {
+                self.stations.push(placed);
                 added += 1;
             }
         }
@@ -245,6 +244,66 @@ impl JsonStationRepository {
             self.save()?;
         }
         Ok(added)
+    }
+}
+
+/// Linear-time index over existing station IDs and URLs so bulk imports and
+/// startup deduplication stay $O(N + M)$ even with thousands of colliding names.
+struct StationIndex {
+    taken_ids: HashSet<String>,
+    next_suffix: HashMap<String, u32>,
+    ids_by_url: HashMap<String, Vec<StationId>>,
+}
+
+impl StationIndex {
+    fn from_existing(existing: &[Station]) -> Self {
+        let mut index = Self {
+            taken_ids: HashSet::with_capacity(existing.len()),
+            next_suffix: HashMap::new(),
+            ids_by_url: HashMap::with_capacity(existing.len()),
+        };
+        for station in existing {
+            index.record(&station.url, &station.id);
+        }
+        index
+    }
+
+    fn record(&mut self, url: &str, id: &StationId) {
+        self.taken_ids.insert(id.as_ref().to_owned());
+        self.ids_by_url
+            .entry(url.to_owned())
+            .or_default()
+            .push(id.clone());
+    }
+
+    fn has_url_in_family(&self, url: &str, base: &str) -> bool {
+        self.ids_by_url
+            .get(url)
+            .is_some_and(|ids| ids.iter().any(|id| in_family(base, id.as_ref())))
+    }
+
+    fn allocate_free_id(&mut self, base: &str) -> StationId {
+        if !self.taken_ids.contains(base) {
+            return StationId::new(base);
+        }
+        let next = self.next_suffix.entry(base.to_owned()).or_insert(2);
+        loop {
+            let candidate = format!("{base}-{next}");
+            *next += 1;
+            if !self.taken_ids.contains(&candidate) {
+                return StationId::new(candidate);
+            }
+        }
+    }
+
+    fn place(&mut self, mut station: Station) -> Option<Station> {
+        let base = station.id.as_ref().to_owned();
+        if self.has_url_in_family(&station.url, &base) {
+            return None;
+        }
+        station.id = self.allocate_free_id(&base);
+        self.record(&station.url, &station.id);
+        Some(station)
     }
 }
 
@@ -300,13 +359,20 @@ fn in_family(base: &str, id: &str) -> bool {
 /// which a save wrote back. The same stream under another name stays, as
 /// `add` allows it.
 fn drop_copies(stations: &mut Vec<Station>) {
+    let mut ids_by_url: HashMap<String, Vec<StationId>> = HashMap::with_capacity(stations.len());
     let mut kept: Vec<Station> = Vec::with_capacity(stations.len());
     for station in stations.drain(..) {
         let base = StationId::for_name(&station.name);
-        let copy = kept.iter().any(|earlier| {
-            earlier.url == station.url && in_family(base.as_ref(), earlier.id.as_ref())
+        let copy = ids_by_url.get(&station.url).is_some_and(|earlier| {
+            earlier
+                .iter()
+                .any(|id| in_family(base.as_ref(), id.as_ref()))
         });
         if !copy {
+            ids_by_url
+                .entry(station.url.clone())
+                .or_default()
+                .push(station.id.clone());
             kept.push(station);
         }
     }
@@ -318,12 +384,21 @@ fn drop_copies(stations: &mut Vec<Station>) {
 /// shared id, are left as they are.
 fn rekey_duplicate_ids(stations: &mut [Station]) {
     let mut taken: HashSet<String> = stations.iter().map(|s| s.id.to_string()).collect();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(stations.len());
+    let mut next_suffix: HashMap<String, u32> = HashMap::new();
     for station in stations.iter_mut() {
         if seen.insert(station.id.to_string()) {
             continue;
         }
-        let id = first_free_id(station.id.as_ref(), |id| taken.contains(id));
+        let base = station.id.as_ref().to_owned();
+        let next = next_suffix.entry(base.clone()).or_insert(2);
+        let id = loop {
+            let candidate = format!("{base}-{next}");
+            *next += 1;
+            if !taken.contains(&candidate) {
+                break StationId::new(candidate);
+            }
+        };
         taken.insert(id.to_string());
         seen.insert(id.to_string());
         station.id = id;
@@ -346,6 +421,16 @@ fn load_entries(entries: Vec<Box<RawValue>>) -> (Vec<Station>, Vec<SkippedStatio
     let mut stations = Vec::with_capacity(entries.len());
     let mut skipped = Vec::new();
     for (index, raw) in entries.into_iter().enumerate() {
+        // Fast path: deserialize directly into `Station` without materializing a
+        // `serde_json::Value` DOM. Fall back to `station_from_json` on failure so
+        // skipped-entry labels and error messages stay identical.
+        if let Ok(mut station) = serde_json::from_str::<Station>(raw.get()) {
+            station.normalize();
+            if station.validate().is_ok() {
+                stations.push(station);
+                continue;
+            }
+        }
         let loaded = match serde_json::from_str(raw.get()) {
             Ok(value) => station_from_json(index, value),
             // RawValue checks syntax only; a number out of f64 range fails here.
@@ -374,8 +459,19 @@ fn entries_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<B
     // A file saved by an editor that adds a byte order mark is still the
     // user's library, as it is for JSON imports.
     let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
-    // Check the version before the stations: a newer release may store
-    // stations this one cannot parse, and that file is intact data.
+    // Happy path: parse the versioned envelope in a single pass.
+    if let Ok(data) = serde_json::from_str::<StoreData>(content) {
+        if data.version != u64::from(STORE_VERSION) {
+            anyhow::bail!(
+                "station store at '{}' uses unsupported version {}",
+                path.display(),
+                data.version
+            );
+        }
+        return Ok(data.stations);
+    }
+    // A newer release may store stations in a different shape; check `version`
+    // before quarantining so intact newer data is left in place.
     if let Ok(probe) = serde_json::from_str::<StoreVersion>(content)
         && probe.version != u64::from(STORE_VERSION)
     {
@@ -385,11 +481,7 @@ fn entries_from_store_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<Vec<B
             probe.version
         );
     }
-    // Try the versioned envelope first, then fall back to the legacy
-    // plain-array format (v0 → v1 migration).
-    if let Ok(data) = serde_json::from_str::<StoreData>(content) {
-        return Ok(data.stations);
-    }
+    // Legacy plain-array format (v0 → v1 migration).
     if let Ok(legacy) = serde_json::from_str::<Vec<Box<RawValue>>>(content) {
         return Ok(legacy);
     }
@@ -415,6 +507,14 @@ impl StationRepository for JsonStationRepository {
 
     fn get(&self, id: &StationId) -> Option<Station> {
         self.stations.iter().find(|s| s.id == *id).cloned()
+    }
+
+    fn len(&self) -> usize {
+        self.stations.len()
+    }
+
+    fn first(&self) -> Option<Station> {
+        self.stations.first().cloned()
     }
 }
 

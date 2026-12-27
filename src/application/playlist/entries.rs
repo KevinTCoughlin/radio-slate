@@ -54,34 +54,54 @@ const AUDIO_EXTENSIONS: [&str; 12] = [
 ];
 
 fn format_of_extension(extension: &str) -> Option<PlaylistFormat> {
-    match extension {
-        "pls" => Some(PlaylistFormat::Pls),
-        "m3u" => Some(PlaylistFormat::M3u),
-        "xspf" => Some(PlaylistFormat::Xspf),
-        "asx" | "wax" | "wvx" => Some(PlaylistFormat::Asx),
-        _ => None,
+    if extension.eq_ignore_ascii_case("pls") {
+        Some(PlaylistFormat::Pls)
+    } else if extension.eq_ignore_ascii_case("m3u") {
+        Some(PlaylistFormat::M3u)
+    } else if extension.eq_ignore_ascii_case("xspf") {
+        Some(PlaylistFormat::Xspf)
+    } else if extension.eq_ignore_ascii_case("asx")
+        || extension.eq_ignore_ascii_case("wax")
+        || extension.eq_ignore_ascii_case("wvx")
+    {
+        Some(PlaylistFormat::Asx)
+    } else {
+        None
     }
 }
 
 /// The playlist format `url`'s file extension names, ignoring query,
 /// fragment and case. `.m3u8` is HLS and names none.
 pub fn format_of_url(url: &str) -> Option<PlaylistFormat> {
-    format_of_extension(&path_extension(url))
+    format_of_extension(path_extension(url))
 }
 
 /// The playlist format a Content-Type header names, ignoring parameters and
 /// case.
 pub fn format_of_content_type(content_type: Option<&str>) -> Option<PlaylistFormat> {
-    match media_type(content_type)?.as_str() {
-        "audio/x-scpls" | "audio/scpls" | "application/pls+xml" => Some(PlaylistFormat::Pls),
-        "audio/x-mpegurl"
-        | "audio/mpegurl"
-        | "application/x-mpegurl"
-        | "application/vnd.apple.mpegurl" => Some(PlaylistFormat::M3u),
-        "application/xspf+xml" => Some(PlaylistFormat::Xspf),
-        "video/x-ms-asf" | "video/x-ms-asx" | "audio/x-ms-asx" | "audio/x-ms-wax"
-        | "video/x-ms-wvx" => Some(PlaylistFormat::Asx),
-        _ => None,
+    let kind = media_type(content_type)?;
+    if kind.eq_ignore_ascii_case("audio/x-scpls")
+        || kind.eq_ignore_ascii_case("audio/scpls")
+        || kind.eq_ignore_ascii_case("application/pls+xml")
+    {
+        Some(PlaylistFormat::Pls)
+    } else if kind.eq_ignore_ascii_case("audio/x-mpegurl")
+        || kind.eq_ignore_ascii_case("audio/mpegurl")
+        || kind.eq_ignore_ascii_case("application/x-mpegurl")
+        || kind.eq_ignore_ascii_case("application/vnd.apple.mpegurl")
+    {
+        Some(PlaylistFormat::M3u)
+    } else if kind.eq_ignore_ascii_case("application/xspf+xml") {
+        Some(PlaylistFormat::Xspf)
+    } else if kind.eq_ignore_ascii_case("video/x-ms-asf")
+        || kind.eq_ignore_ascii_case("video/x-ms-asx")
+        || kind.eq_ignore_ascii_case("audio/x-ms-asx")
+        || kind.eq_ignore_ascii_case("audio/x-ms-wax")
+        || kind.eq_ignore_ascii_case("video/x-ms-wvx")
+    {
+        Some(PlaylistFormat::Asx)
+    } else {
+        None
     }
 }
 
@@ -92,13 +112,18 @@ pub fn is_media_content_type(content_type: Option<&str>) -> bool {
         return false;
     }
     media_type(content_type).is_some_and(|kind| {
-        kind.starts_with("audio/") || kind.starts_with("video/") || kind == "application/ogg"
+        kind.get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("audio/"))
+            || kind
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("video/"))
+            || kind.eq_ignore_ascii_case("application/ogg")
     })
 }
 
 /// `text/html`: a login or error page where the playlist should have been.
 pub fn is_html_content_type(content_type: Option<&str>) -> bool {
-    media_type(content_type).as_deref() == Some("text/html")
+    media_type(content_type).is_some_and(|kind| kind.eq_ignore_ascii_case("text/html"))
 }
 
 /// Whether `url` may be handed to the player: absolute http(s), a host, and
@@ -119,9 +144,9 @@ pub fn is_playable(url: &Url) -> bool {
 /// extension of its path.
 pub fn kind_of(url: &str) -> StreamUrlKind {
     let extension = path_extension(url);
-    if format_of_extension(&extension).is_some() {
+    if format_of_extension(extension).is_some() {
         StreamUrlKind::Playlist
-    } else if extension == "m3u8" {
+    } else if extension.eq_ignore_ascii_case("m3u8") {
         StreamUrlKind::Hls
     } else {
         StreamUrlKind::Direct
@@ -133,9 +158,11 @@ pub fn kind_of(url: &str) -> StreamUrlKind {
 /// (`/listen` sent as `audio/x-scpls`).
 pub fn may_be_unnamed_playlist(url: &str) -> bool {
     let extension = path_extension(url);
-    format_of_extension(&extension).is_none()
-        && extension != "m3u8"
-        && !AUDIO_EXTENSIONS.contains(&extension.as_str())
+    format_of_extension(extension).is_none()
+        && !extension.eq_ignore_ascii_case("m3u8")
+        && !AUDIO_EXTENSIONS
+            .iter()
+            .any(|audio| extension.eq_ignore_ascii_case(audio))
 }
 
 /// One entry as an absolute stream URL, or `None`. Relative entries resolve
@@ -164,8 +191,8 @@ pub fn entry_url(raw: &str, base: Option<&Url>) -> Option<String> {
 /// Parses `text` and keeps only entries that may be played, resolved against
 /// `base`.
 pub fn entries(text: &str, base: Option<&Url>) -> PlaylistEntries {
-    let format = parsers::sniff_format(text);
-    if format == PlaylistFormat::M3u && parsers::is_hls(text) {
+    let (format, is_hls, raw_entries) = parsers::sniff_and_parse(text);
+    if format == PlaylistFormat::M3u && is_hls {
         return PlaylistEntries {
             is_hls: true,
             urls: Vec::new(),
@@ -173,13 +200,14 @@ pub fn entries(text: &str, base: Option<&Url>) -> PlaylistEntries {
     }
     let mut urls = Vec::new();
     let mut seen = HashSet::new();
-    for raw in parsers::parse(text, format) {
+    for raw in raw_entries {
         if urls.len() >= MAX_PARSED_ENTRIES {
             break;
         }
         if let Some(url) = entry_url(&raw, base)
-            && seen.insert(url.clone())
+            && !seen.contains(&url)
         {
+            seen.insert(url.clone());
             urls.push(url);
         }
     }
@@ -201,30 +229,28 @@ pub fn key_of(url: &str) -> String {
     }
 }
 
-/// The lowercased extension of the URL path's last segment, or "".
-fn path_extension(url: &str) -> String {
+/// The extension of the URL path's last segment (original case), or `""`.
+fn path_extension(url: &str) -> &str {
     let trimmed = url.trim();
-    let path = match Url::parse(trimmed) {
-        Ok(parsed) => parsed.path().to_string(),
-        Err(_) => trimmed
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(trimmed)
-            .to_string(),
+    let without_suffix = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let path = match without_suffix.split_once("://") {
+        Some((scheme, rest)) if is_scheme_name(scheme) => match rest.find(['/', '\\']) {
+            Some(idx) => &rest[idx..],
+            None => return "",
+        },
+        _ => without_suffix,
     };
-    let name = path.rsplit('/').next().unwrap_or(&path);
-    name.rsplit_once('.')
-        .map_or_default(|(_, extension)| extension.to_ascii_lowercase())
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.rsplit_once('.').map_or("", |(_, extension)| extension)
 }
 
-fn media_type(content_type: Option<&str>) -> Option<String> {
+fn media_type(content_type: Option<&str>) -> Option<&str> {
     let content_type = content_type?;
     let kind = content_type
         .split(';')
         .next()
         .unwrap_or(content_type)
-        .trim()
-        .to_ascii_lowercase();
+        .trim();
     (!kind.is_empty()).then_some(kind)
 }
 
@@ -246,9 +272,12 @@ fn is_safe(value: &str) -> bool {
 
 /// `^[a-z][a-z0-9+.-]*:`, ignoring case.
 fn has_scheme(value: &str) -> bool {
-    let Some((scheme, _)) = value.split_once(':') else {
-        return false;
-    };
+    value
+        .split_once(':')
+        .is_some_and(|(scheme, _)| is_scheme_name(scheme))
+}
+
+fn is_scheme_name(scheme: &str) -> bool {
     let mut chars = scheme.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))

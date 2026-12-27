@@ -123,25 +123,57 @@ pub(crate) fn featured_meta() -> Vec<(String, StationMeta)> {
     .collect()
 }
 
+fn ends_with_ascii_ci(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text
+            .as_bytes()
+            .get(text.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix.as_bytes()))
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 pub(crate) fn stream_codec_hint(raw_url: &str) -> Option<&'static str> {
-    let parsed = url::Url::parse(raw_url).ok()?;
-    let path = parsed.path().to_ascii_lowercase();
-    if path.ends_with(".m3u8") {
+    let trimmed = raw_url.trim();
+    let without_suffix = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let after_scheme = radio_slate::core::directory::strip_http_scheme(without_suffix)?;
+    let path_start = after_scheme.find(['/', '\\'])?;
+    let path = &after_scheme[path_start..];
+    if ends_with_ascii_ci(path, ".m3u8") {
         Some("HLS")
     } else if [".pls", ".m3u", ".xspf", ".asx", ".wax", ".wvx"]
         .iter()
-        .any(|ext| path.ends_with(ext))
+        .any(|ext| ends_with_ascii_ci(path, ext))
     {
         Some("PLAYLIST")
-    } else if path.ends_with(".flac") || path.split('/').any(|seg| seg.contains("flac")) {
+    } else if ends_with_ascii_ci(path, ".flac")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "flac"))
+    {
         Some("FLAC")
-    } else if path.ends_with(".opus") || path.split('/').any(|seg| seg.contains("opus")) {
+    } else if ends_with_ascii_ci(path, ".opus")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "opus"))
+    {
         Some("OPUS")
-    } else if path.ends_with(".ogg") || path.split('/').any(|seg| seg.contains("vorbis")) {
+    } else if ends_with_ascii_ci(path, ".ogg")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "vorbis"))
+    {
         Some("OGG")
-    } else if path.ends_with(".aac") || path.split('/').any(|seg| seg.contains("aac")) {
+    } else if ends_with_ascii_ci(path, ".aac")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "aac"))
+    {
         Some("AAC")
-    } else if path.ends_with(".mp3") || path.split('/').any(|seg| seg.contains("mp3")) {
+    } else if ends_with_ascii_ci(path, ".mp3")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "mp3"))
+    {
         Some("MP3")
     } else {
         None

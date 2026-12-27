@@ -11,12 +11,11 @@ pub fn parse_stream_title(value: &str) -> Option<StationMetadata> {
         return None;
     }
 
-    if let Some((artist, title)) = trimmed.split_once(" - ") {
-        let artist = artist.trim();
-        let title = title.trim();
+    let parsed = crate::core::metadata::parse_track(trimmed);
+    if !parsed.is_empty() {
         return Some(StationMetadata {
-            title: (!title.is_empty()).then(|| title.to_string()),
-            artist: (!artist.is_empty()).then(|| artist.to_string()),
+            title: parsed.title,
+            artist: parsed.artist,
             bitrate_kbps: None,
         });
     }

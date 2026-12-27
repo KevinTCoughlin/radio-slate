@@ -13,12 +13,13 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use zbus::{ObjectPath, OwnedVariant, Variant, connection, interface};
 
 use crate::domain::{PlaybackState, redact_url};
+use crate::infrastructure::recover_lock;
 
 const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.radio-slate";
 const MPRIS_OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
@@ -95,10 +96,6 @@ pub enum MprisCommand {
 pub struct MprisHandle {
     pub(crate) state: Arc<Mutex<MprisSharedState>>,
     pub(crate) notify: Arc<tokio::sync::Notify>,
-}
-
-fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl MprisHandle {
@@ -348,74 +345,89 @@ pub fn spawn_mpris_service(command_tx: Sender<MprisCommand>) -> Option<MprisHand
     let notify_svc = Arc::clone(&notify);
     let command_tx_svc = command_tx;
 
+    let has_session_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
+        .is_some_and(|addr| !addr.is_empty())
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|dir| dir.join("bus").exists());
+    if !has_session_bus {
+        return None;
+    }
+
     // Use a one-shot channel to report whether the D-Bus connection succeeded.
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
-    thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
+    let spawned = thread::Builder::new()
+        .name("mpris-dbus".to_string())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build();
 
-        let rt = match rt {
-            Ok(r) => r,
-            Err(err) => {
-                eprintln!("radio-slate: tokio runtime build failed: {err}");
-                let _ = ready_tx.send(false);
-                return;
-            }
-        };
-
-        rt.block_on(async move {
-            let root = MediaPlayer2Root {
-                command_tx: command_tx_svc.clone(),
-            };
-            let player = MediaPlayer2Player {
-                state: Arc::clone(&state_svc),
-                command_tx: command_tx_svc,
-            };
-
-            // zbus 6 builders are infallible; name and interface errors surface from build().
-            let conn = match connection::Builder::session()
-                .name(MPRIS_BUS_NAME)
-                .serve_at(MPRIS_OBJECT_PATH, root)
-                .serve_at(MPRIS_OBJECT_PATH, player)
-                .build()
-                .await
-            {
-                Ok(c) => c,
+            let rt = match rt {
+                Ok(r) => r,
                 Err(err) => {
-                    eprintln!("radio-slate: MPRIS D-Bus connection failed: {err}");
+                    tracing::warn!(%err, "MPRIS tokio runtime build failed");
                     let _ = ready_tx.send(false);
                     return;
                 }
             };
 
-            // Signal that we connected successfully.
-            let _ = ready_tx.send(true);
+            rt.block_on(async move {
+                let root = MediaPlayer2Root {
+                    command_tx: command_tx_svc.clone(),
+                };
+                let player = MediaPlayer2Player {
+                    state: Arc::clone(&state_svc),
+                    command_tx: command_tx_svc,
+                };
 
-            // Watch for state changes from the GTK thread and emit
-            // PropertiesChanged so GNOME Shell and other clients update.
-            let notify_task = Arc::clone(&notify_svc);
-            tokio::spawn(async move {
-                loop {
-                    notify_task.notified().await;
-                    if let Ok(iface_ref) = conn
-                        .object_server()
-                        .interface::<_, MediaPlayer2Player>(MPRIS_OBJECT_PATH)
-                        .await
-                    {
-                        let emitter = iface_ref.signal_emitter();
-                        let guard = iface_ref.get().await;
-                        let _ = MediaPlayer2Player::playback_status_changed(&guard, emitter).await;
-                        let _ = MediaPlayer2Player::metadata_changed(&guard, emitter).await;
+                // zbus 6 builders are infallible; name and interface errors surface from build().
+                let conn = match connection::Builder::session()
+                    .name(MPRIS_BUS_NAME)
+                    .serve_at(MPRIS_OBJECT_PATH, root)
+                    .serve_at(MPRIS_OBJECT_PATH, player)
+                    .build()
+                    .await
+                {
+                    Ok(c) => c,
+                    Err(err) => {
+                        tracing::debug!(%err, "MPRIS D-Bus connection unavailable");
+                        let _ = ready_tx.send(false);
+                        return;
                     }
-                }
-            });
+                };
 
-            // Keep the thread (and the D-Bus connection) alive indefinitely.
-            std::future::pending::<()>().await;
+                // Signal that we connected successfully.
+                let _ = ready_tx.send(true);
+
+                // Watch for state changes from the GTK thread and emit
+                // PropertiesChanged so GNOME Shell and other clients update.
+                let notify_task = Arc::clone(&notify_svc);
+                tokio::spawn(async move {
+                    loop {
+                        notify_task.notified().await;
+                        if let Ok(iface_ref) = conn
+                            .object_server()
+                            .interface::<_, MediaPlayer2Player>(MPRIS_OBJECT_PATH)
+                            .await
+                        {
+                            let emitter = iface_ref.signal_emitter();
+                            let guard = iface_ref.get().await;
+                            let _ =
+                                MediaPlayer2Player::playback_status_changed(&guard, emitter).await;
+                            let _ = MediaPlayer2Player::metadata_changed(&guard, emitter).await;
+                        }
+                    }
+                });
+
+                // Keep the thread (and the D-Bus connection) alive indefinitely.
+                std::future::pending::<()>().await;
+            });
         });
-    });
+    if spawned.is_err() {
+        return None;
+    }
 
     // Wait up to one second for the connection attempt to resolve.
     match ready_rx.recv_timeout(std::time::Duration::from_secs(1)) {

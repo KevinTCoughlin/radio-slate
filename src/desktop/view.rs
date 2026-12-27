@@ -221,7 +221,7 @@ pub(super) fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> T
 pub(super) fn pill(
     palette: Palette,
     id: impl Into<ElementId>,
-    label: &str,
+    label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
     button(id, label)
@@ -262,7 +262,7 @@ pub(super) fn segmented_track(palette: Palette) -> Div {
 pub(super) fn segmented_option(
     palette: Palette,
     id: impl Into<ElementId>,
-    label: &str,
+    label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
     tab_button(id, label, active)
@@ -358,11 +358,11 @@ fn genre_label(genre: &str) -> String {
 /// Logos are drawn for a light page, so they get a clean plate in either theme.
 const LOGO_PLATE: u32 = 0xece8df;
 
-pub(super) fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     row()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.to_owned())
+        .aria_label(label.into())
         .tab_index(0)
         .focus_visible(focus_ring(rgb(FOCUS)))
         .justify_center()
@@ -371,11 +371,15 @@ pub(super) fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         .rounded_full()
 }
 
-pub(super) fn tab_button(id: impl Into<ElementId>, label: &str, selected: bool) -> Stateful<Div> {
+pub(super) fn tab_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
     row()
         .id(id)
         .role(Role::Tab)
-        .aria_label(label.to_owned())
+        .aria_label(label.into())
         .aria_selected(selected)
         .tab_index(0)
         .focus_visible(focus_ring(rgb(FOCUS)))
@@ -593,19 +597,23 @@ impl Desktop {
     }
 
     fn station_subtitle(&self, station: &Station) -> String {
-        let mut parts = vec![genre_label(&station.genre)];
+        use std::fmt::Write as _;
+
+        let mut out = genre_label(&station.genre);
         let meta = self.station_meta.get(&station.url);
         if let Some(country) = meta.and_then(|m| m.country_code.as_deref()) {
-            parts.push(country.to_owned());
+            out.push_str("  ·  ");
+            out.push_str(country);
         }
         if let Some(bitrate) = meta.and_then(|m| m.bitrate_kbps) {
-            parts.push(format!("{bitrate} kbps"));
+            let _ = write!(out, "  ·  {bitrate} kbps");
         } else if let Some(codec) =
             directory::stream_codec_hint(&station.url).filter(|&c| c != "PLAYLIST")
         {
-            parts.push(codec.to_owned());
+            out.push_str("  ·  ");
+            out.push_str(codec);
         }
-        parts.join("  ·  ")
+        out
     }
 
     fn sidebar_rail(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -986,6 +994,7 @@ impl Desktop {
                     count,
                     cx.processor(
                         move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
+                            this.note_visible_rail_range(range.clone());
                             let cursor = (this.rail_list_focus.is_focused(window)
                                 && window.last_input_was_keyboard())
                             .then_some(this.rail_cursor);
@@ -1007,7 +1016,6 @@ impl Desktop {
         let selected = self.player.current.url == station.url;
         let active = selected && self.player.active();
         let saved = self.is_saved(station);
-        let copy = station.clone();
         let status = match (selected, &self.state) {
             (false, _) => None,
             (true, PlaybackState::Buffering(_)) => Some(
@@ -1101,7 +1109,7 @@ impl Desktop {
                 .child(
                     button(
                         ("rail-save", i),
-                        &format!(
+                        format!(
                             "{} {}",
                             if saved {
                                 "Remove from library:"
@@ -1126,7 +1134,7 @@ impl Desktop {
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settle_focus(window, cx);
-                        this.save(copy.clone(), cx);
+                        this.save_rail_row(i, cx);
                     })),
                 ),
         )
@@ -1468,7 +1476,7 @@ impl Desktop {
                 pill(
                     palette,
                     "hero-eq",
-                    &format!("Equalizer, {}", eq.label()),
+                    format!("Equalizer, {}", eq.label()),
                     eq_active,
                 )
                 .h(px(30.))
@@ -1873,7 +1881,6 @@ impl Desktop {
         let selected = self.player.current.url == station.url;
         let active = selected && self.player.active();
         let saved = self.is_saved(station);
-        let copy = station.clone();
         let subtitle = self.station_subtitle(station);
         let status = match (selected, &self.state) {
             (false, _) => None,
@@ -1946,7 +1953,7 @@ impl Desktop {
                 .child(
                     button(
                         ("save", i),
-                        &format!(
+                        format!(
                             "{} {}",
                             if saved {
                                 "Remove from library:"
@@ -1970,7 +1977,7 @@ impl Desktop {
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settle_focus(window, cx);
-                        this.save(copy.clone(), cx);
+                        this.save_row(i, cx);
                     })),
                 ),
         )
@@ -2228,6 +2235,7 @@ impl Desktop {
                     count,
                     cx.processor(
                         move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
+                            this.note_visible_list_range(range.clone());
                             let cursor = (this.list_focus.is_focused(window)
                                 && window.last_input_was_keyboard())
                             .then_some(this.list_cursor);

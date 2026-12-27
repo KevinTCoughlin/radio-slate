@@ -1,5 +1,7 @@
 //! Typed user-facing alerts with decoupled recovery suggestions and actions.
 
+use std::sync::OnceLock;
+
 use crate::domain::{PlaybackError, sanitize_diagnostic_text};
 
 /// Visual severity of a [`DisplayableAlert`].
@@ -62,17 +64,20 @@ pub const PLAYER_DOWNLOAD_URL: &str = "https://mpv.io/installation/";
 /// The command that installs the `mpv` audio backend here, when it is known.
 #[must_use]
 pub fn audio_backend_install_command() -> Option<&'static str> {
-    if cfg!(target_os = "macos") {
-        Some("brew install mpv")
-    } else if cfg!(windows) {
-        Some("winget install --id=shinchiro.mpv -e")
-    } else if std::path::Path::new("/run/ostree-booted").exists() {
-        // Silverblue, Bazzite and the like: the system is read-only to dnf.
-        None
-    } else {
-        let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-        linux_install_command(&os_release)
-    }
+    static CACHED: OnceLock<Option<&'static str>> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        if cfg!(target_os = "macos") {
+            Some("brew install mpv")
+        } else if cfg!(windows) {
+            Some("winget install --id=shinchiro.mpv -e")
+        } else if std::path::Path::new("/run/ostree-booted").exists() {
+            // Silverblue, Bazzite and the like: the system is read-only to dnf.
+            None
+        } else {
+            let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+            linux_install_command(&os_release)
+        }
+    })
 }
 
 /// Pick the package manager from the `ID` and `ID_LIKE` of an os-release file.
@@ -99,6 +104,16 @@ fn linux_install_command(os_release: &str) -> Option<&'static str> {
         })
 }
 
+/// Typed hint for why stream playback failed, avoiding false matches on station names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlaybackFailureHint {
+    #[default]
+    Generic,
+    AuthRejected,
+    StreamNotFound,
+    TimedOut,
+}
+
 /// Typed alerts presented by the application layer with decoupled title,
 /// message, recovery guidance, severity, copyable details, and actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +129,7 @@ pub enum DisplayableAlert {
     PlaybackFailed {
         station_name: String,
         details: String,
+        hint: PlaybackFailureHint,
     },
     DirectoryUnavailable {
         details: String,
@@ -241,30 +257,23 @@ impl DisplayableAlert {
                 "Connect speakers or headphones, or choose an output in your system's sound settings. Then press Retry. If your mpv.conf names a device, check that it is connected."
                     .to_owned(),
             ),
-            Self::PlaybackFailed { details, .. } => {
-                let lower = details.to_ascii_lowercase();
-                if lower.contains("401") || lower.contains("403") {
-                    Some(
-                        "The stream rejected the connection. The station may need a subscription. Try another one."
-                            .to_owned(),
-                    )
-                } else if lower.contains("404") || lower.contains("not found") {
-                    Some(
-                        "This station's stream may have moved. Search for the station again, or try another one."
-                            .to_owned(),
-                    )
-                } else if lower.contains("timeout") || lower.contains("timed out") {
-                    Some(
-                        "Check your internet connection and retry, or try another station."
-                            .to_owned(),
-                    )
-                } else {
-                    Some(
-                        "Retry playback, try another station, or export diagnostics if the problem persists."
-                            .to_owned(),
-                    )
-                }
-            }
+            Self::PlaybackFailed { hint, .. } => match hint {
+                PlaybackFailureHint::AuthRejected => Some(
+                    "The stream rejected the connection. The station may need a subscription. Try another one."
+                        .to_owned(),
+                ),
+                PlaybackFailureHint::StreamNotFound => Some(
+                    "This station's stream may have moved. Search for the station again, or try another one."
+                        .to_owned(),
+                ),
+                PlaybackFailureHint::TimedOut => Some(
+                    "Check your internet connection and retry, or try another station.".to_owned(),
+                ),
+                PlaybackFailureHint::Generic => Some(
+                    "Retry playback, try another station, or export diagnostics if the problem persists."
+                        .to_owned(),
+                ),
+            },
             Self::DirectoryUnavailable { .. } => Some(
                 "Check your internet connection and try again. Your saved library remains available offline."
                     .to_owned(),
@@ -366,6 +375,7 @@ impl DisplayableAlert {
             Self::PlaybackFailed {
                 station_name,
                 details,
+                ..
             } => Some(format!(
                 "Station: {station_name}\nDetails: {}",
                 sanitize_diagnostic_text(details.trim())
@@ -398,6 +408,24 @@ impl DisplayableAlert {
     }
 }
 
+fn infer_stream_failure_hint(station_name: &str, stream_details: &str) -> PlaybackFailureHint {
+    let without_name = if station_name.is_empty() {
+        stream_details.to_owned()
+    } else {
+        stream_details.replace(station_name, "")
+    };
+    let lower = without_name.to_ascii_lowercase();
+    if lower.contains("401") || lower.contains("403") {
+        PlaybackFailureHint::AuthRejected
+    } else if lower.contains("404") || lower.contains("not found") {
+        PlaybackFailureHint::StreamNotFound
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        PlaybackFailureHint::TimedOut
+    } else {
+        PlaybackFailureHint::Generic
+    }
+}
+
 /// The alert for a playback `error`, with any credentials in it removed.
 #[must_use]
 pub fn classify_playback_error(station_name: &str, error: &PlaybackError) -> DisplayableAlert {
@@ -408,12 +436,21 @@ pub fn classify_playback_error(station_name: &str, error: &PlaybackError) -> Dis
         },
         PlaybackError::PlayerBroken(_) => DisplayableAlert::BrokenAudioBackend { details },
         PlaybackError::NoSoundDevice => DisplayableAlert::NoSoundDevice,
-        PlaybackError::NoStationsConfigured
-        | PlaybackError::StationNotFound(_)
-        | PlaybackError::StreamFailed(_) => DisplayableAlert::PlaybackFailed {
-            station_name: station_name.to_owned(),
-            details,
-        },
+        PlaybackError::NoStationsConfigured | PlaybackError::StationNotFound(_) => {
+            DisplayableAlert::PlaybackFailed {
+                station_name: station_name.to_owned(),
+                details,
+                hint: PlaybackFailureHint::Generic,
+            }
+        }
+        PlaybackError::StreamFailed(_) => {
+            let hint = infer_stream_failure_hint(station_name, &details);
+            DisplayableAlert::PlaybackFailed {
+                station_name: station_name.to_owned(),
+                details,
+                hint,
+            }
+        }
     }
 }
 
@@ -510,6 +547,33 @@ mod tests {
         assert!(recovery.contains("rejected the connection"));
         assert!(alert.actions().contains(&AlertAction::Retry));
         assert!(alert.actions().contains(&AlertAction::CopyDetails));
+    }
+
+    #[test]
+    fn station_names_with_status_codes_and_station_not_found_do_not_misfire_recovery_hints() {
+        let named = classify_playback_error(
+            "404 Timeout 403 FM",
+            &PlaybackError::StreamFailed(
+                "could not play 404 Timeout 403 FM: no stream started".to_owned(),
+            ),
+        );
+        assert!(
+            named
+                .recovery_suggestion()
+                .unwrap()
+                .contains("Retry playback, try another station")
+        );
+
+        let missing = classify_playback_error(
+            "KEXP",
+            &PlaybackError::StationNotFound(crate::domain::StationId::new("station-missing")),
+        );
+        assert!(
+            missing
+                .recovery_suggestion()
+                .unwrap()
+                .contains("Retry playback, try another station")
+        );
     }
 
     #[test]

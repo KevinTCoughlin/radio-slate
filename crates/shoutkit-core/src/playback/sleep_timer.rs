@@ -11,6 +11,7 @@ pub struct SleepTimerMs {
 }
 
 impl SleepTimerMs {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -23,10 +24,12 @@ impl SleepTimerMs {
         self.deadline_ms = None;
     }
 
+    #[must_use]
     pub fn is_armed(&self) -> bool {
         self.deadline_ms.is_some()
     }
 
+    #[must_use]
     pub fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
         self.deadline_ms
             .map(|deadline| deadline.saturating_sub(now_ms))
@@ -43,7 +46,7 @@ impl SleepTimerMs {
     }
 }
 
-/// Monotonic [`Instant`] wrapper over [`SleepTimerMs`] for Rust callers.
+/// Monotonic [`Instant`] counterpart to [`SleepTimerMs`] for Rust callers.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SleepTimer {
     deadline: Option<Instant>,
@@ -61,13 +64,11 @@ impl SleepTimer {
 
     #[must_use]
     pub fn next_preset_minutes(current: u64) -> u64 {
-        match current {
-            0 => 15,
-            15 => 30,
-            30 => 60,
-            60 => 90,
-            _ => 0,
-        }
+        Self::PRESETS_MINUTES
+            .iter()
+            .position(|&(minutes, _)| minutes == current)
+            .and_then(|idx| Self::PRESETS_MINUTES.get(idx + 1))
+            .map_or(0, |&(minutes, _)| minutes)
     }
 
     #[must_use]

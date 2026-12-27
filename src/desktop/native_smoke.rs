@@ -61,6 +61,7 @@ fn main() -> anyhow::Result<()> {
     let reached_playing = exercised.clone();
     let fonts_loaded = has_fonts.clone();
     let verified_updates = update_flow_ok.clone();
+    let verified_marker = lock.with_file_name("smoke-verified.ok");
     app::window::run_with_close_policy(
         path,
         vec![],
@@ -123,12 +124,14 @@ fn main() -> anyhow::Result<()> {
                         );
                         this.open_settings(crate::app::settings::SettingsView::About, window, cx);
                         this.evaluate_update_payload(releases_fixture.to_owned(), cx);
-                        this.tune(0, cx);
+                        // Recent starts empty; tune the fixture from the Picks rail.
+                        this.activate_rail_row(0, cx);
                     })
                     .is_err()
                 {
                     return;
                 }
+                let verified_marker = verified_marker.clone();
                 cx.spawn(async move |cx| {
                     use radio_slate::infrastructure::UpdateCheckState;
 
@@ -173,6 +176,22 @@ fn main() -> anyhow::Result<()> {
                                 .await;
                             break;
                         }
+                    }
+                    // On macOS, `cx.quit()` invokes `[NSApp terminate:nil]` and
+                    // terminates the process before `app.run(...)` returns.
+                    // Record verification before closing so the supervisor
+                    // process enforces every invariant on both macOS and Windows.
+                    if fonts_loaded.get() && verified_updates.get() && reached_playing.get() {
+                        let _ = fs::write(&verified_marker, "ok\n");
+                    } else {
+                        eprintln!(
+                            "native smoke failed before window close: fonts={} updates={} playing={}",
+                            fonts_loaded.get(),
+                            verified_updates.get(),
+                            reached_playing.get(),
+                        );
+                        let _ = desktop.update(cx, |this, _| this.shutdown());
+                        std::process::exit(1);
                     }
                     // Exercise the real app's window-drop and quit flow. Do not
                     // stop playback explicitly here; the owning desktop must.
@@ -227,17 +246,35 @@ fn run_smoke() -> anyhow::Result<()> {
     )?;
     let config_home = scratch.path().join("config");
     let state_home = scratch.path().join("state");
+    let lock_path = scratch.path().join("playing.lock");
+    let verified_marker = scratch.path().join("smoke-verified.ok");
     let mut window = Command::new(test)
         .arg("--window")
         .env("PATH", path)
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", &state_home)
-        .env("SHOUTKIT_SMOKE_LOCK", scratch.path().join("playing.lock"))
+        .env("SHOUTKIT_SMOKE_LOCK", &lock_path)
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some(status) = window.try_wait()? {
             anyhow::ensure!(status.success(), "desktop smoke exited with {status}");
+            anyhow::ensure!(
+                verified_marker.is_file(),
+                "native window exited without confirming fonts, updates, and playback"
+            );
+            anyhow::ensure!(
+                lock_path.is_file(),
+                "fake mpv never launched to acquire playing.lock"
+            );
+            // Reacquiring the lock without blocking proves the child exited on
+            // both macOS (where cx.quit terminates early) and Windows.
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)?
+                .try_lock()
+                .context("the playback subprocess survived window close")?;
             let saved_config =
                 fs::read_to_string(config_home.join("radio-slate").join("config.json"))
                     .context("expected Settings toggle to persist config.json")?;
