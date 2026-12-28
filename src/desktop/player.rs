@@ -62,7 +62,11 @@ impl<P: AudioPlayback + Default> Player<P> {
     }
 
     pub fn active(&self) -> bool {
-        self.state() != PlaybackState::Stopped
+        self.service.playback_state_ref() != &PlaybackState::Stopped
+    }
+
+    pub fn track_revision(&self) -> u64 {
+        self.service.current_track_revision()
     }
 
     pub fn current_track_raw(&self) -> Option<String> {
@@ -85,7 +89,10 @@ impl<P: AudioPlayback + Default> Player<P> {
     pub fn play(&mut self, station: Station) -> Result<(), PlaybackError> {
         if self.current != station {
             self.stop()?;
-            *self = Self::with_options(station, self.equalizer, self.volume_percent);
+            self.service
+                .repository_mut()
+                .set_stations(vec![station.clone()]);
+            self.current = station;
         }
         self.service.select_default_station()?;
         self.service.play_selected().map(|_| ())

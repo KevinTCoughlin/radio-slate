@@ -39,12 +39,13 @@
   <meta property="og:image" content="https://kevintcoughlin.com/radio-slate/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="ShoutKit playing Radio Swiss Jazz beside a list of stations" />
+  <meta property="og:image:alt" content="ShoutKit desktop internet radio player in the dark theme, showing the left station rail and centered Now Playing stage" />
   <meta property="og:locale" content="en_US" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="ShoutKit: free internet radio for your desktop" />
   <meta name="twitter:description" content="A free, open-source internet radio player for macOS, Linux and Windows. Search thousands of stations, save the ones you like, and listen without an account or ads." />
   <meta name="twitter:image" content="https://kevintcoughlin.com/radio-slate/og-image.png" />
+  <meta name="twitter:image:alt" content="ShoutKit desktop internet radio player in the dark theme, showing the left station rail and centered Now Playing stage" />
 
   <link rel="stylesheet" href="assets/styles.css" />
 
@@ -62,7 +63,7 @@
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Internet Radio Player",
         "operatingSystem": "macOS 15+ (Apple Silicon), Linux (Wayland/X11), Windows 11",
-        "softwareVersion": "0.4.0",
+        "softwareVersion": "0.5.1",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
         "downloadUrl": "https://github.com/KevinTCoughlin/radio-slate/releases/latest",
@@ -110,7 +111,7 @@
           <circle cx="64" cy="64" r="9" fill="#ffa679"/>
         </svg>
         <span>ShoutKit</span>
-        <span class="ver-chip">v0.4.0</span>
+        <span class="ver-chip">v0.5.1</span>
       </a>
       <div class="nav-right">
         <ul class="nav-links">
@@ -140,13 +141,13 @@
           <circle cx="64" cy="64" r="9" fill="#ffa679"/>
         </svg>
       </div>
-      <p class="eyebrow">v0.4.0 · Free &amp; Open Source · MIT License · No Account · No Ads</p>
+      <p class="eyebrow">v0.5.1 · Free &amp; Open Source · MIT License · No Account · No Ads</p>
       <h1>Live internet radio, right on your desktop.</h1>
       <p class="lead">
         Pick a station and it plays. Search thousands more, save the ones you like, and see what song is on — built in Rust for macOS, Linux, and Windows.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Download ShoutKit 0.4.0</a>
+        <a class="btn btn-primary" href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">Download ShoutKit 0.5.1</a>
         <a class="btn btn-secondary" href="#install">Install from Terminal</a>
         <a class="btn btn-ghost" href="https://github.com/KevinTCoughlin/radio-slate">View Source on GitHub</a>
       </div>
@@ -160,20 +161,20 @@
     <div class="stage-section">
       <div class="stage-frame">
         <div class="stage-bar">
-          <span class="stage-label"><strong>ShoutKit Desktop</strong> · <span id="stage-caption">Dark · Discover</span></span>
+          <span class="stage-label"><strong>ShoutKit Desktop</strong> · <span id="stage-caption">Dark · Now Playing</span></span>
           <div class="segmented" role="group" aria-label="Screenshot preview">
-            <button class="seg-btn" type="button" data-shot="dark" aria-pressed="true">Dark · Discover</button>
-            <button class="seg-btn" type="button" data-shot="light" aria-pressed="false">Light · Library</button>
+            <button class="seg-btn" type="button" data-shot="dark" aria-pressed="true">Dark · Now Playing</button>
+            <button class="seg-btn" type="button" data-shot="light" aria-pressed="false">Light · Discover</button>
           </div>
         </div>
         <div class="stage-canvas">
-          <figure class="shot active" id="shot-dark" data-caption="Dark · Discover">
-            <img src="assets/shoutkit-macos.png" alt="ShoutKit in the dark theme. Radio Swiss Jazz is playing on the left, with a search field, genres and a station list on the right." width="1920" height="1332" />
-            <figcaption>Discover: featured and popular stations, filtered by genre or searched across Radio Browser.</figcaption>
+          <figure class="shot active" id="shot-dark" data-caption="Dark · Now Playing">
+            <img src="assets/shoutkit-macos.png" alt="ShoutKit in the dark theme, with the station rail on the left and Radio Swiss Jazz playing Waltz for Debby by Bill Evans Trio on the centered Now Playing stage." width="2080" height="1376" />
+            <figcaption>Now Playing: tune Saved, Recent, or Picks from the left station rail, with live track details and one-click Copy Track on a calm centered stage.</figcaption>
           </figure>
-          <figure class="shot" id="shot-light" data-caption="Light · Library">
-            <img src="assets/shoutkit-macos-light.png" alt="ShoutKit in the light theme, showing four saved stations in the library." width="1920" height="1332" />
-            <figcaption>Library: your saved bookmarks in the light theme, stored locally in plain JSON.</figcaption>
+          <figure class="shot" id="shot-light" data-caption="Light · Discover">
+            <img src="assets/shoutkit-macos-light.png" alt="ShoutKit in the light theme, showing four saved stations in the left rail, featured and popular stations with country and bitrate details in Discover, and the compact player bar docked at the bottom." width="2080" height="1376" />
+            <figcaption>Discover: search thousands of Radio Browser stations with country and bitrate details while a compact player bar stays docked below.</figcaption>
           </figure>
         </div>
         <div class="craft-bar" role="list" aria-label="Technical highlights">
@@ -209,9 +210,9 @@
       </div>
       <div class="bento">
         <article class="card card-wide">
-          <span class="card-tag">Discover &amp; Now Playing</span>
-          <h3>Thousands of stations and live ICY track info</h3>
-          <p>Start with featured and popular stations, filter by genre, or search the community-run Radio Browser directory. When a station broadcasts track titles, ShoutKit displays the current song and looks up album artwork from iTunes Search — which you can turn off in Settings.</p>
+          <span class="card-tag">Station Rail &amp; Now Playing</span>
+          <h3>Persistent dial, live ICY tracks, and worldwide directory</h3>
+          <p>Tune <strong>Saved</strong>, <strong>Recent</strong>, or featured <strong>Picks</strong> from the persistent left station rail while a calm <strong>Now Playing</strong> stage takes center — and a compact player bar docks below while you browse. Search thousands of Radio Browser stations with country and bitrate details, copy announced songs in one click, open them in Apple Music, or look up cover art from iTunes Search.</p>
           <div class="mini-ui" aria-hidden="true">
             <span class="live-badge"><span class="live-dot"></span>Live</span>
             <span class="mini-pill on">All</span>
@@ -245,7 +246,7 @@
         </article>
 
         <article class="card card-half">
-          <span class="card-tag">Reliability · v0.4.0</span>
+          <span class="card-tag">Stream Resilience</span>
           <h3>Outlasts outages &amp; spotty Wi-Fi</h3>
           <p>A station that has played keeps reconnecting for about 10 minutes (at most 30 seconds apart) so a router restart does not cut off your listening. Stalled streams reconnect after 30 seconds, and if <code>mpv</code> itself crashes or finds no sound device, ShoutKit tells you immediately instead of blaming the station.</p>
         </article>
@@ -326,7 +327,7 @@ git clone https://github.com/KevinTCoughlin/radio-slate.git
 cd radio-slate
 bash scripts/install-macos.sh</code></pre>
         </div>
-        <p class="panel-note">Needs Rust 1.100.1 or newer and the Xcode Command Line Tools. Installs <code>/Applications/ShoutKit GPUI.app</code>, signed with your own developer identity if you have one.</p>
+        <p class="panel-note">Needs Rust 1.101.0 or newer and the Xcode Command Line Tools. Installs <code>/Applications/ShoutKit GPUI.app</code>, signed with your own developer identity if you have one.</p>
 
         <div class="term-card">
           <div class="term-bar">
@@ -361,7 +362,7 @@ tar -xf shoutkit-linux-x86_64.tar.*
 bash shoutkit/scripts/install-shoutkit.sh --prebuilt
 ~/.local/bin/shoutkit</code></pre>
         </div>
-        <p class="panel-note">Download <code>shoutkit-linux-x86_64.tar.xz</code> (<code>.tar.gz</code> for 0.4.0) and <code>SHA256SUMS</code> from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
+        <p class="panel-note">Download <code>shoutkit-linux-x86_64.tar.xz</code> (<code>.tar.gz</code> for 0.4.0 and older) and <code>SHA256SUMS</code> from the <a href="https://github.com/KevinTCoughlin/radio-slate/releases/latest">release page</a> first.</p>
 
         <div class="term-card">
           <div class="term-bar">
@@ -417,7 +418,7 @@ radio-slate --play
 radio-slate --list --format json
 radio-slate --tray   # Linux only</code></pre>
         </div>
-        <p class="panel-note">Needs Rust 1.100.1 or newer, and mpv or ffplay. Shares its saved stations with the desktop app. On Linux, install the packages listed in the <a href="https://github.com/KevinTCoughlin/radio-slate#linux-fedora--ubuntu--wsl2">README</a> first.</p>
+        <p class="panel-note">Needs Rust 1.101.0 or newer, and mpv or ffplay. Shares its saved stations with the desktop app. On Linux, install the packages listed in the <a href="https://github.com/KevinTCoughlin/radio-slate#linux-fedora--ubuntu--wsl2">README</a> first.</p>
       </div>
     </section>
 
@@ -433,10 +434,10 @@ radio-slate --tray   # Linux only</code></pre>
           <div><dt><kbd>←</kbd><kbd>→</kbd></dt><dd>Previous or next station</dd></div>
           <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Move through the list</dd></div>
           <div><dt><kbd>Enter</kbd></dt><dd>Play the selected station</dd></div>
-          <div><dt><kbd>⌘F</kbd></dt><dd>Search stations</dd></div>
+          <div><dt><kbd>⌘F</kbd></dt><dd>Search or filter stations</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Leave search</dd></div>
           <div><dt><kbd>⌘D</kbd></dt><dd>Save or remove station</dd></div>
-          <div><dt><kbd>⌘1</kbd><kbd>⌘2</kbd><kbd>⌘3</kbd></dt><dd>Discover, Recent, Library</dd></div>
+          <div><dt><kbd>⌘1</kbd>–<kbd>⌘4</kbd></dt><dd>Now Playing, Discover, Saved Library, Recent</dd></div>
           <div><dt><kbd>⌘,</kbd></dt><dd>Settings</dd></div>
           <div><dt><kbd>⌘W</kbd></dt><dd>Close the window</dd></div>
           <div><dt><kbd>⌘Q</kbd></dt><dd>Quit ShoutKit</dd></div>
@@ -471,7 +472,7 @@ radio-slate --tray   # Linux only</code></pre>
             <div class="track-row">
               <div class="track-head">
                 <strong>Stable</strong>
-                <span class="track-tag">v0.4.0</span>
+                <span class="track-tag">v0.5.1</span>
               </div>
               <p>Reviewed tags on <code>main</code> matching <code>Cargo.toml</code>. Update directly in <strong>Settings → About</strong> on macOS &amp; Linux.</p>
             </div>
@@ -496,18 +497,18 @@ radio-slate --tray   # Linux only</code></pre>
       <div id="core" class="core-strip">
         <article class="card">
           <span class="card-tag">Shared Core</span>
-          <h3><code>shoutkit-core</code> &amp; UniFFI</h3>
-          <p><code>#[forbid(unsafe_code)]</code> MIT crate with Swift XCFramework and Kotlin/Android bindings in <code>shoutkit-core-ffi</code> for ICY parsing, artwork guards, EQ, directory, and timers.</p>
+          <h3><code>shoutkit-core</code> &amp; golden vectors</h3>
+          <p><code>#[forbid(unsafe_code)]</code> MIT crate for ICY parsing, artwork guards, EQ, directory, audio levels, and timers, sharing golden test vectors and <code>shoutkit-favorites.json</code> backups with ShoutKit mobile.</p>
         </article>
         <article class="card">
           <span class="card-tag">Resilient Streams</span>
           <h3>Bounded playlists &amp; redaction</h3>
-          <p>Resolves nested <code>.pls</code>, <code>.m3u</code>, <code>.xspf</code>, and <code>.asx</code> feeds up to two levels with strict timeouts, size caps, credential redaction, and backoff budgets.</p>
+          <p>Resolves nested <code>.pls</code>, <code>.m3u</code>, <code>.xspf</code>, and <code>.asx</code> feeds up to two levels with strict timeouts, size caps, thorough credential and header redaction in diagnostics, and backoff budgets.</p>
         </article>
         <article class="card">
           <span class="card-tag">Verification</span>
-          <h3>Fuzzing, mutation &amp; coverage</h3>
-          <p>Continuous CI runs <code>cargo-nextest</code>, 7 <code>libFuzzer</code> targets (including structured state-machine fuzzing), LLVM coverage gating, and <code>cargo-mutants</code>.</p>
+          <h3>Fuzzing, soak &amp; coverage</h3>
+          <p>Continuous CI runs <code>cargo-nextest</code>, 7 <code>libFuzzer</code> targets (including structured state-machine fuzzing), soak and startup profiling, LLVM coverage gating, and <code>cargo-mutants</code>.</p>
         </article>
       </div>
     </section>
@@ -527,8 +528,8 @@ radio-slate --tray   # Linux only</code></pre>
           <p>They do the audio decoding. Installing them yourself means Homebrew, DNF or APT keeps them up to date, and ShoutKit stays small.</p>
         </details>
         <details>
-          <summary>How do updates work in 0.4.0?</summary>
-          <p>ShoutKit can install updates itself on macOS and Linux from <strong>Settings → About</strong>. Turn on <em>Include Pre-releases / Nightly</em> if you also want nightly builds. Installs that it cannot replace in place, such as the Fedora RPM, link directly to the release page. Version 0.3.0 did not include the updater yet, so grab 0.4.0 from the release page first.</p>
+          <summary>How do in-app updates work?</summary>
+          <p>ShoutKit can install updates itself on macOS and Linux from <strong>Settings → About</strong>. Turn on <em>Include Pre-releases / Nightly</em> if you also want nightly builds. Installs that it cannot replace in place, such as the Fedora RPM, link directly to the release page. Linux installs on 0.4.0 or older used <code>.tar.gz</code> archives and cannot self-update to the smaller <code>.tar.xz</code> bundles, so grab 0.5.1 once from the release page.</p>
         </details>
         <details>
           <summary>Do the desktop app, command line player and tray share one library?</summary>

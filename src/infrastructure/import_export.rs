@@ -2,12 +2,36 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-use super::station_entries::{SkippedEntry, quoted, station_from_json};
+use super::station_entries::{SkippedEntry, favorite_from_json, quoted, station_from_json};
 use crate::application::playlist::parsers::lines as playlist_line_ranges;
 use crate::domain::{Station, redact_url, station_name_from_url};
 
 /// Playlist and JSON imports larger than this are rejected before parsing.
 const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
+
+/// Schema version shared with ShoutKit Android (`FavoritesBackupCodec`) and
+/// ShoutKit iOS (`FavoritesTransferDocument`).
+const FAVORITES_SCHEMA_VERSION: u32 = 1;
+
+#[derive(serde::Serialize)]
+struct FavoritesDocumentOut<'a> {
+    favorites: Vec<FavoriteOut<'a>>,
+    #[serde(rename = "schemaVersion")]
+    schema_version: u32,
+}
+
+#[derive(serde::Serialize)]
+struct FavoriteOut<'a> {
+    #[serde(rename = "artworkURL", skip_serializing_if = "Option::is_none")]
+    artwork_url: Option<&'a str>,
+    genre: &'a str,
+    id: &'a str,
+    name: &'a str,
+    #[serde(rename = "sortIndex")]
+    sort_index: usize,
+    #[serde(rename = "streamURL")]
+    stream_url: &'a str,
+}
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -27,8 +51,8 @@ pub struct ImportReport {
 /// Files larger than 1 MiB are rejected. A playlist that is not valid UTF-8
 /// is read as Windows-1252, the encoding older playlist writers used; JSON
 /// must be UTF-8. Entries that are not valid stations are skipped and listed
-/// in [`ImportReport::skipped`]; only an unreadable file, or JSON that is not
-/// an array, fails the import.
+/// in [`ImportReport::skipped`]; only an unreadable file, or JSON that is
+/// neither a ShoutKit favorites backup nor an array, fails the import.
 pub fn import_from_path(path: impl AsRef<Path>) -> anyhow::Result<ImportReport> {
     let path = path.as_ref();
     let ext = path
@@ -148,9 +172,25 @@ fn read_m3u(content: &str) -> ImportReport {
     report
 }
 
-/// Export `stations` as a pretty-printed JSON array.
+/// Export `stations` as a pretty-printed ShoutKit favorites backup JSON
+/// document (`schemaVersion: 1`), compatible with ShoutKit Android and iOS.
 pub fn export_to_json(stations: &[Station]) -> anyhow::Result<String> {
-    Ok(serde_json::to_string_pretty(stations)?)
+    let document = FavoritesDocumentOut {
+        favorites: stations
+            .iter()
+            .enumerate()
+            .map(|(sort_index, station)| FavoriteOut {
+                artwork_url: station.favicon.as_deref(),
+                genre: &station.genre,
+                id: station.id.as_ref(),
+                name: &station.name,
+                sort_index,
+                stream_url: &station.url,
+            })
+            .collect(),
+        schema_version: FAVORITES_SCHEMA_VERSION,
+    };
+    Ok(serde_json::to_string_pretty(&document)?)
 }
 
 /// Export `stations` as an Extended M3U playlist string.
@@ -266,13 +306,64 @@ fn extinf_title(info: &str) -> Option<&str> {
     None
 }
 
-/// Parse a JSON array of stations (used for JSON import). Text that is not
-/// a JSON array fails; an array entry that is not a valid station is skipped.
+/// Parse a ShoutKit favorites backup object (`schemaVersion: 1`) or a legacy
+/// JSON array of stations. Any other JSON shape fails; individual entries that
+/// are not valid stations are skipped and reported.
 fn parse_json(content: &str) -> anyhow::Result<ImportReport> {
-    let entries: Vec<serde_json::Value> = serde_json::from_str(strip_bom(content))?;
+    let root: serde_json::Value = serde_json::from_str(strip_bom(content))?;
+    match root {
+        serde_json::Value::Array(entries) => Ok(parse_legacy_json_array(entries)),
+        serde_json::Value::Object(map)
+            if map.contains_key("schemaVersion") || map.contains_key("favorites") =>
+        {
+            parse_favorites_document(map)
+        }
+        _ => {
+            anyhow::bail!("expected a ShoutKit favorites backup object or a JSON array of stations")
+        }
+    }
+}
+
+fn parse_legacy_json_array(entries: Vec<serde_json::Value>) -> ImportReport {
     let mut report = ImportReport::default();
     for (index, value) in entries.into_iter().enumerate() {
         match station_from_json(index, value) {
+            Ok(station) => report.stations.push(station),
+            Err(skipped) => report.skipped.push(skipped),
+        }
+    }
+    report
+}
+
+fn parse_favorites_document(
+    mut map: serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<ImportReport> {
+    let Some(version) = map.get("schemaVersion").and_then(serde_json::Value::as_i64) else {
+        anyhow::bail!("favorites backup is missing an integer schemaVersion");
+    };
+    if version != i64::from(FAVORITES_SCHEMA_VERSION) {
+        anyhow::bail!("unsupported favorites backup format version: {version}");
+    }
+    let Some(serde_json::Value::Array(entries)) = map.remove("favorites") else {
+        anyhow::bail!("favorites backup is missing a favorites array");
+    };
+
+    let mut indexed: Vec<(usize, i64, serde_json::Value)> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(file_index, value)| {
+            let sort_index = value
+                .get("sortIndex")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            (file_index, sort_index, value)
+        })
+        .collect();
+    indexed.sort_by_key(|&(_, sort_index, _)| sort_index);
+
+    let mut report = ImportReport::default();
+    for (file_index, _, value) in indexed {
+        match favorite_from_json(file_index, value) {
             Ok(station) => report.stations.push(station),
             Err(skipped) => report.skipped.push(skipped),
         }
@@ -750,14 +841,95 @@ https://world.example.test/live
         assert_eq!(parse_json(json).unwrap().stations[0].url, "http://a.test/x");
     }
 
+    #[test]
+    fn parse_json_imports_shoutkit_favorites_backup_and_sorts_stably() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "favorites": [
+                {
+                    "id": "uuid-second",
+                    "name": "Second FM",
+                    "streamURL": "https://second.example.test/live",
+                    "genre": "",
+                    "artworkURL": "javascript:alert(1)",
+                    "sortIndex": 2
+                },
+                {
+                    "id": "uuid-bad",
+                    "name": "No Stream",
+                    "genre": "jazz",
+                    "sortIndex": 1
+                },
+                {
+                    "id": "uuid-first",
+                    "name": "First FM",
+                    "streamURL": "https://first.example.test/live",
+                    "genre": "jazz",
+                    "artworkURL": "https://cdn.example.test/first.png",
+                    "sortIndex": 0
+                },
+                {
+                    "id": "uuid-tie",
+                    "name": "Tie FM",
+                    "streamURL": "https://tie.example.test/live",
+                    "genre": "eclectic",
+                    "sortIndex": 0
+                }
+            ]
+        }"#;
+        let report = parse_json(json).unwrap();
+        let ids: Vec<_> = report.stations.iter().map(|s| s.id.as_ref()).collect();
+        assert_eq!(ids, ["uuid-first", "uuid-tie", "uuid-second"]);
+        assert_eq!(
+            report.stations[0].favicon.as_deref(),
+            Some("https://cdn.example.test/first.png")
+        );
+        assert_eq!(report.stations[2].genre, "imported");
+        assert_eq!(report.stations[2].favicon, None);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(
+            report.skipped[0].entry,
+            r#"station 2 "No Stream" (id "uuid-bad")"#
+        );
+    }
+
+    #[test]
+    fn parse_json_rejects_unsupported_favorites_schema_version() {
+        let err = parse_json(r#"{"schemaVersion":2,"favorites":[]}"#).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unsupported favorites backup format version: 2"),
+            "{err}"
+        );
+        assert!(parse_json(r#"{"favorites":[]}"#).is_err());
+        assert!(parse_json(r#"{"schemaVersion":1,"favorites":"bad"}"#).is_err());
+    }
+
     // ── Export ───────────────────────────────────────────────────────────────
 
     #[test]
-    fn export_to_json_produces_valid_json() {
-        let station = Station::new("Echo", "https://example.test/stream", "jazz").unwrap();
-        let json = export_to_json(&[station]).unwrap();
+    fn export_to_json_produces_shoutkit_favorites_backup() {
+        let station = Station::new("Echo", "https://example.test/stream", "jazz")
+            .unwrap()
+            .with_favicon(Some("https://cdn.example.test/echo.png"));
+        let json = export_to_json(std::slice::from_ref(&station)).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(parsed.is_array());
+        assert_eq!(parsed["schemaVersion"], 1);
+        let favorites = parsed["favorites"].as_array().unwrap();
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0]["id"], station.id.as_ref());
+        assert_eq!(favorites[0]["name"], "Echo");
+        assert_eq!(favorites[0]["streamURL"], "https://example.test/stream");
+        assert_eq!(favorites[0]["genre"], "jazz");
+        assert_eq!(
+            favorites[0]["artworkURL"],
+            "https://cdn.example.test/echo.png"
+        );
+        assert_eq!(favorites[0]["sortIndex"], 0);
+
+        let report = parse_json(&json).unwrap();
+        assert!(report.skipped.is_empty());
+        assert_eq!(report.stations, [station]);
     }
 
     #[test]

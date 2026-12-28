@@ -76,6 +76,9 @@ until test -s "$HOME/child"; do kill -0 "$app"; sleep 0.1; done
 child=$(cat "$HOME/child")
 kill -0 "$child"
 
+# ShoutKit starts on Now Playing, where Ctrl+F filters the left rail.
+# Switch to Discover (Ctrl+2) so Ctrl+F focuses the directory search input.
+xdotool key ctrl+2
 xdotool key ctrl+f
 xdotool type jazz
 xdotool key Return

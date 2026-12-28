@@ -1,8 +1,8 @@
-use super::{Desktop, RecentView, Tab, directory, settings::SettingsView};
+use super::{Desktop, RailScope, RecentView, Tab, directory, settings::SettingsView};
 use gpui::{
-    AnimationExt, AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight, KeyDownEvent,
-    MouseButton, ObjectFit, Rgba, Role, SharedString, SpringAnimation, SpringConfig, Stateful,
-    Text, Window, div, img, point, prelude::*, px, rgb, rgba, uniform_list,
+    AnyView, App, BoxShadow, Context, Div, ElementId, FontWeight, KeyDownEvent, MouseButton,
+    ObjectFit, Rgba, Role, SharedString, Stateful, Text, Window, div, img, point, prelude::*, px,
+    rgb, rgba, uniform_list,
 };
 use gpui_component::{
     Sizable, input::Input, live_region::LiveRegion, slider::Slider, spinner::Spinner,
@@ -11,13 +11,25 @@ use gpui_component::{
 use gpui_kit_assets::{IconName as Icon, icon_assets};
 use radio_slate::{
     application::{AlertAction, AlertSeverity, DisplayableAlert},
-    domain::PlaybackState,
+    config::AppearanceMode,
+    core::playback::EqualizerPreset,
+    domain::{PlaybackState, Station},
 };
 
 icon_assets!(
     pub Icons,
     [
         Radio,
+        RadioTower,
+        Compass,
+        Clock,
+        Disc3,
+        Music2,
+        Plus,
+        Link2,
+        List,
+        Signal,
+        Sparkles,
         SkipBack,
         SkipForward,
         Play,
@@ -91,19 +103,19 @@ impl Palette {
         if is_dark {
             let (backdrop, panel, surface, chip, border) = if glass {
                 (
-                    rgba(0x0b1016d9),
-                    rgba(0x1620297d),
-                    rgba(0x17212994),
-                    rgba(0x0d131a8a),
-                    rgba(0xffffff1c),
+                    rgba(0x121316e0),
+                    rgba(0x191b1f88),
+                    rgba(0x1f2228a8),
+                    rgba(0x13151999),
+                    rgba(0xfff8f01c),
                 )
             } else {
                 (
-                    rgb(0x10151b),
-                    rgb(0x172129),
-                    rgb(0x172129),
-                    rgb(0x10151b),
-                    rgba(0x00000000),
+                    rgb(0x131417),
+                    rgb(0x191b20),
+                    rgb(0x1e2127),
+                    rgb(0x14161a),
+                    rgba(0xfff8f016),
                 )
             };
             Self {
@@ -112,38 +124,38 @@ impl Palette {
                 surface,
                 chip,
                 border,
-                text: rgb(0xf2f6f6),
-                muted: rgb(0xa1afb8),
+                text: rgb(0xf5f2ec),
+                muted: rgb(0xa8a39b),
                 accent: rgb(0x87efd1),
                 accent_hover: rgb(0xb1ffe7),
-                on_accent: rgb(0x10151b),
-                active_bg: rgb(0x1d3537),
-                hover: rgb(0x26323d),
+                on_accent: rgb(0x101715),
+                active_bg: rgb(0x1c322f),
+                hover: rgb(0x282c33),
                 warning: rgb(0xffc994),
-                warning_bg: rgba(0x3a2a18cc),
-                error: rgb(0xff9e9e),
-                on_error: rgb(0x10151b),
-                error_bg: rgba(0x3f1d22cc),
-                info_bg: rgba(0x173135cc),
+                warning_bg: rgba(0x3a2818d4),
+                error: rgb(0xffa1a1),
+                on_error: rgb(0x131417),
+                error_bg: rgba(0x3f1d22d4),
+                info_bg: rgba(0x173130d4),
                 live: rgb(0x87efd1),
-                connecting: rgb(0xffb07d),
+                connecting: rgb(0xffb383),
             }
         } else {
             let (backdrop, panel, surface, chip, border) = if glass {
                 (
-                    rgba(0xf3f6f8e6),
-                    rgba(0xe8eef3b8),
-                    rgba(0xffffffcc),
-                    rgba(0xe1e8edb8),
-                    rgba(0x0f1b241e),
+                    rgba(0xf7f4eee8),
+                    rgba(0xede8deb8),
+                    rgba(0xffffffd6),
+                    rgba(0xe7e1d6b8),
+                    rgba(0x1c19171e),
                 )
             } else {
                 (
-                    rgb(0xf4f7f9),
-                    rgb(0xe8eef3),
+                    rgb(0xf8f5ef),
+                    rgb(0xefeae1),
                     rgb(0xffffff),
-                    rgb(0xedf2f5),
-                    rgba(0x0f1b2418),
+                    rgb(0xf2ede4),
+                    rgba(0x1c19171a),
                 )
             };
             Self {
@@ -152,21 +164,21 @@ impl Palette {
                 surface,
                 chip,
                 border,
-                text: rgb(0x12202b),
-                muted: rgb(0x4b606e),
-                accent: rgb(0x0a6351),
-                accent_hover: rgb(0x084f41),
+                text: rgb(0x181614),
+                muted: rgb(0x5c564e),
+                accent: rgb(0x0b635b),
+                accent_hover: rgb(0x084f48),
                 on_accent: rgb(0xffffff),
-                active_bg: rgb(0xd4eee6),
-                hover: rgb(0xdce4ea),
-                warning: rgb(0x8a4b08),
-                warning_bg: rgba(0xfff1dce6),
+                active_bg: rgb(0xd7ede6),
+                hover: rgb(0xe4dfd5),
+                warning: rgb(0x874508),
+                warning_bg: rgba(0xfff0dbe8),
                 error: rgb(0x9e1c26),
                 on_error: rgb(0xffffff),
-                error_bg: rgba(0xfde8e9e6),
-                info_bg: rgba(0xe3f4efe6),
-                live: rgb(0x0a6351),
-                connecting: rgb(0x9a4508),
+                error_bg: rgba(0xfde8e9e8),
+                info_bg: rgba(0xe2f3eee8),
+                live: rgb(0x0b635b),
+                connecting: rgb(0x96420a),
             }
         }
     }
@@ -183,8 +195,8 @@ pub(super) fn icon(name: Icon, size: f32) -> impl IntoElement {
 }
 
 /// Focus is drawn inside the control, so it moves nothing and no list clips it.
-/// This green holds 3:1 against the panels of both themes.
-pub(super) const FOCUS: u32 = 0x1a9079;
+/// This teal holds 3:1 against the surfaces of both warm themes.
+pub(super) const FOCUS: u32 = 0x198f79;
 
 pub(super) fn focus_ring<S: gpui::Styled>(color: Rgba) -> impl FnOnce(S) -> S {
     move |style| {
@@ -209,7 +221,7 @@ pub(super) fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> T
 pub(super) fn pill(
     palette: Palette,
     id: impl Into<ElementId>,
-    label: &str,
+    label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
     button(id, label)
@@ -229,7 +241,74 @@ pub(super) fn pill(
         })
         .when(!active, |b| b.hover(move |s| s.bg(palette.hover)))
         .text_xs()
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .text_color(if active { palette.accent } else { palette.text })
+}
+
+pub(super) fn segmented_track(palette: Palette) -> Div {
+    row()
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded_lg()
+        .bg(palette.chip)
+        .border_1()
+        .border_color(palette.border)
+}
+
+pub(super) fn segmented_option(
+    palette: Palette,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
+    tab_button(id, label, active)
+        .rounded_md()
+        .h(px(26.))
+        .px_2p5()
+        .gap_1p5()
+        .text_xs()
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .when(active, |b| {
+            b.bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .text_color(palette.accent)
+        })
+        .when(!active, |b| {
+            b.text_color(palette.muted)
+                .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+        })
+}
+
+fn meta_badge(palette: Palette, label: impl Into<SharedString>, highlighted: bool) -> Div {
+    row()
+        .h(px(22.))
+        .px_2()
+        .flex_shrink_0()
+        .rounded_md()
+        .bg(if highlighted {
+            palette.active_bg
+        } else {
+            palette.chip
+        })
+        .border_1()
+        .border_color(palette.border)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if highlighted {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .child(label.into())
 }
 
 fn hint(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
@@ -276,14 +355,14 @@ fn genre_label(genre: &str) -> String {
         .map_or_default(|first| first.to_uppercase().chain(chars).collect())
 }
 
-/// Logos are drawn for a white page, so they get one in either theme.
-const LOGO_PLATE: u32 = 0xe4eaee;
+/// Logos are drawn for a light page, so they get a clean plate in either theme.
+const LOGO_PLATE: u32 = 0xece8df;
 
-pub(super) fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     row()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.to_owned())
+        .aria_label(label.into())
         .tab_index(0)
         .focus_visible(focus_ring(rgb(FOCUS)))
         .justify_center()
@@ -292,11 +371,15 @@ pub(super) fn button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         .rounded_full()
 }
 
-pub(super) fn tab_button(id: impl Into<ElementId>, label: &str, selected: bool) -> Stateful<Div> {
+pub(super) fn tab_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
     row()
         .id(id)
         .role(Role::Tab)
-        .aria_label(label.to_owned())
+        .aria_label(label.into())
         .aria_selected(selected)
         .tab_index(0)
         .focus_visible(focus_ring(rgb(FOCUS)))
@@ -316,11 +399,15 @@ impl Desktop {
             modifiers.control
         };
         if shortcut {
-            match key {
-                "f" if self.tab != Tab::Settings && !self.showing_tracks() => {
+            if key == "f" {
+                let focus_main = matches!(self.tab, Tab::Discover | Tab::Library)
+                    || (self.tab == Tab::Recent && !self.showing_tracks());
+                if focus_main {
                     self.input.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    self.rail_input
+                        .update(cx, |input, cx| input.focus(window, cx));
                 }
-                _ => {}
             }
         } else if key == "escape" {
             if self.alert.is_some() {
@@ -331,21 +418,31 @@ impl Desktop {
             } else {
                 self.focus.focus(window, cx);
             }
-        } else if self.focus.is_focused(window) || self.list_focus.is_focused(window) {
+        } else if self.focus.is_focused(window)
+            || self.list_focus.is_focused(window)
+            || self.rail_list_focus.is_focused(window)
+        {
             match key {
                 "space" if !event.is_held => self.toggle(cx),
                 "left" if !event.is_held => self.step(false, cx),
                 "right" if !event.is_held => self.step(true, cx),
-                "up" | "down" if self.tab != Tab::Settings && self.list_len() > 0 => {
-                    self.list_focus.focus(window, cx);
-                    cx.notify();
+                "up" | "down" => {
+                    if matches!(self.tab, Tab::Discover | Tab::Library | Tab::Recent)
+                        && self.list_len() > 0
+                    {
+                        self.list_focus.focus(window, cx);
+                        cx.notify();
+                    } else if !self.rail_rows.is_empty() {
+                        self.rail_list_focus.focus(window, cx);
+                        cx.notify();
+                    }
                 }
                 _ => {}
             }
         }
     }
 
-    /// Keys while the station or track list itself has the focus.
+    /// Keys while the main station or track list has the focus.
     fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() || !self.list_focus.is_focused(window) {
             return;
@@ -364,220 +461,35 @@ impl Desktop {
         cx.stop_propagation();
     }
 
+    /// Keys while the left rail station list has the focus.
+    fn rail_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() || !self.rail_list_focus.is_focused(window) {
+            return;
+        }
+        let at = self.rail_cursor;
+        match event.keystroke.key.as_str() {
+            "up" => self.move_rail_cursor(at.saturating_sub(1), cx),
+            "down" => self.move_rail_cursor(at + 1, cx),
+            "pageup" => self.move_rail_cursor(at.saturating_sub(8), cx),
+            "pagedown" => self.move_rail_cursor(at + 8, cx),
+            "home" => self.move_rail_cursor(0, cx),
+            "end" => self.move_rail_cursor(usize::MAX, cx),
+            "enter" | "space" if !event.is_held => self.activate_rail_row(at, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     pub(super) fn palette(&self) -> Palette {
         Palette::for_appearance(self.is_dark, self.config.window_glass)
     }
 
-    fn transport(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette();
-        let active = self.player.active();
-        let skip =
-            |forward| {
-                let (id, label, tip, glyph) = if forward {
-                    ("next", "Next station", "Next station  →", Icon::SkipForward)
-                } else {
-                    (
-                        "previous",
-                        "Previous station",
-                        "Previous station  ←",
-                        Icon::SkipBack,
-                    )
-                };
-                let base = button(id, label)
-                    .size(px(46.))
-                    .text_color(palette.text)
-                    .child(icon(glyph, 22.));
-                if self.play_queue.len() < 2 {
-                    return base.opacity(0.3).cursor_default().tab_stop(false).on_click(
-                        cx.listener(|this, _, window, cx| this.settle_focus(window, cx)),
-                    );
-                }
-                base.hover(move |s| s.bg(palette.hover))
-                    .tooltip(hint(tip))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settle_focus(window, cx);
-                        this.step(forward, cx);
-                    }))
-            };
-        row()
-            .gap_5()
-            .justify_center()
-            .child(skip(false))
-            .child(
-                button("toggle", if active { "Stop" } else { "Play" })
-                    .size(px(64.))
-                    .bg(palette.accent)
-                    .text_color(palette.on_accent)
-                    // Outside the button: nothing shows up on the accent itself.
-                    .focus_visible(move |s| {
-                        s.shadow(vec![BoxShadow {
-                            color: palette.text.into(),
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(3.),
-                            inset: false,
-                        }])
-                    })
-                    .tooltip(hint(if active { "Stop  Space" } else { "Play  Space" }))
-                    .hover(move |s| s.bg(palette.accent_hover).text_color(palette.on_accent))
-                    .child(icon(if active { Icon::Square } else { Icon::Play }, 28.))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.settle_focus(window, cx);
-                        this.toggle(cx);
-                    })),
-            )
-            .child(skip(true))
-    }
-
-    fn deck(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let palette = self.palette();
-        let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) * 0.42).clamp(300., 540.);
-        let title_height = if matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        ) {
-            f32::from(gpui_component::TITLE_BAR_HEIGHT)
-        } else {
-            0.
-        };
-        let side = (width - 74.)
-            .min(f32::from(viewport.height) - title_height - 372.)
-            .max(112.);
-        let (label, color) = match self.state {
-            PlaybackState::Stopped => ("Stopped", palette.muted),
-            PlaybackState::Buffering(_) => ("Connecting", palette.connecting),
-            PlaybackState::Playing(_) => ("Live", palette.live),
-        };
-        let station = &self.player.current;
-        let artwork = if let Some(cover) = self.artwork_manager.album_image() {
-            div().child(
-                img(cover)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .rounded_xl(),
-            )
-        } else if let Some(logo) = station
-            .favicon
-            .as_deref()
-            .and_then(|url| self.artwork_manager.station_image(url))
-        {
-            // Station logos are small; filling the deck with one only blurs it.
-            let logo_side = px((side * 0.55).min(192.));
-            row().justify_center().bg(palette.chip).child(
-                div().rounded_xl().bg(rgb(LOGO_PLATE)).child(
-                    img(logo)
-                        .size(logo_side)
-                        .object_fit(ObjectFit::Contain)
-                        .rounded_xl(),
-                ),
-            )
-        } else {
-            div().child(
-                img(self.default_artwork.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .rounded_xl(),
-            )
-        };
-        let (heading, subtitle) = self.deck_text();
-        column()
-            .w(px(width))
-            .flex_shrink_0()
-            .h_full()
-            .bg(palette.panel)
-            .border_r_1()
-            .border_color(palette.border)
-            .px_7()
-            .pt(self.top_pad())
-            .pb_6()
-            .items_center()
-            .justify_between()
-            .child(
-                row()
-                    .w_full()
-                    .h(px(40.))
-                    .justify_between()
-                    .cursor_grab()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                    .child(
-                        row()
-                            .gap_2()
-                            .text_color(palette.accent)
-                            .child(icon(Icon::Radio, 26.))
-                            .child(
-                                div()
-                                    .text_color(palette.text)
-                                    .text_size(px(21.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("ShoutKit"),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(color)
-                            .child(if matches!(self.state, PlaybackState::Buffering(_)) {
-                                Spinner::new()
-                                    .with_size(px(13.))
-                                    .color(color.into())
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .size(px(7.))
-                                    .rounded_full()
-                                    .bg(color)
-                                    .into_any_element()
-                            })
-                            .child(text("playback-status", label)),
-                    ),
-            )
-            .child(
-                artwork
-                    .size(px(side))
-                    .flex_shrink_0()
-                    .rounded_xl()
-                    .overflow_hidden()
-                    .shadow_lg(),
-            )
-            .child(
-                column()
-                    .w_full()
-                    .gap_1()
-                    .text_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .text_size(px(22.))
-                            .line_height(px(27.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(palette.text)
-                            .child(text("now-playing-title", heading)),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(palette.muted)
-                            .child(text("now-playing-detail", subtitle)),
-                    ),
-            )
-            .child(self.transport(cx))
-            .child(self.volume_row(cx))
-            .child(self.deck_pills(cx))
-    }
-
-    /// Room for the traffic lights when the title bar is shown. Both columns
-    /// use it, so their headers stay level.
-    fn top_pad(&self) -> gpui::Pixels {
+    /// Room for the macOS traffic lights when the native titlebar is shown.
+    fn rail_top_pad(&self) -> gpui::Pixels {
         if cfg!(target_os = "macos") && !self.config.hide_titlebar {
-            px(34.)
+            px(40.)
         } else {
-            px(24.)
+            px(14.)
         }
     }
 
@@ -598,191 +510,1240 @@ impl Desktop {
         }
     }
 
-    fn volume_row(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette();
-        let percent = self.config.volume_percent;
-        row()
-            .w_full()
-            .max_w(px(260.))
-            .gap_2()
-            .text_color(palette.muted)
-            .child(
-                button("mute", if percent == 0 { "Unmute" } else { "Mute" })
-                    .size(px(28.))
-                    .hover(move |s| s.bg(palette.hover))
-                    .tooltip(hint(if percent == 0 { "Unmute" } else { "Mute" }))
-                    .child(icon(
-                        if percent == 0 {
-                            Icon::VolumeX
-                        } else {
-                            Icon::Volume2
-                        },
-                        17.,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.settle_focus(window, cx);
-                        this.toggle_mute(window, cx);
-                    })),
+    fn playback_badge_colors(&self, palette: Palette) -> (&'static str, Rgba) {
+        match self.state {
+            PlaybackState::Stopped => ("Ready", palette.muted),
+            PlaybackState::Buffering(_) => ("Connecting", palette.connecting),
+            PlaybackState::Playing(_) => ("Live", palette.live),
+        }
+    }
+
+    fn station_artwork_badge(&self, station: &Station, size_px: f32) -> Div {
+        let rounded = if size_px >= 40. { px(10.) } else { px(7.) };
+        let badge = row()
+            .justify_center()
+            .size(px(size_px))
+            .flex_shrink_0()
+            .rounded(rounded)
+            .overflow_hidden();
+        if let Some(logo) = station
+            .favicon
+            .as_deref()
+            .and_then(|url| self.artwork_manager.station_image(url))
+        {
+            badge.bg(rgb(LOGO_PLATE)).child(
+                img(logo)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(rounded),
             )
-            .child(
-                div().flex_1().child(
-                    Slider::new(&self.volume)
-                        .accessibility_label("Volume")
-                        .bg(palette.accent)
-                        .text_color(rgb(0xffffff)),
+        } else {
+            let font_px = if size_px >= 40. {
+                14.
+            } else if size_px >= 36. {
+                13.
+            } else {
+                11.
+            };
+            badge
+                .bg(station_color(&station.url))
+                .text_color(rgb(0x10151b))
+                .text_size(px(font_px))
+                .font_weight(FontWeight::BOLD)
+                .child(station_initials(&station.name))
+        }
+    }
+
+    fn current_artwork_box(&self, side: f32) -> Div {
+        let palette = self.palette();
+        let station = &self.player.current;
+        let radius = if side >= 100. { px(14.) } else { px(8.) };
+        let inner = if let Some(cover) = self.artwork_manager.album_image() {
+            div().size_full().child(
+                img(cover)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(radius),
+            )
+        } else if let Some(logo) = station
+            .favicon
+            .as_deref()
+            .and_then(|url| self.artwork_manager.station_image(url))
+        {
+            let logo_side = px((side * 0.68).max(24.));
+            row().size_full().justify_center().bg(palette.chip).child(
+                div().rounded(px(side * 0.08)).bg(rgb(LOGO_PLATE)).child(
+                    img(logo)
+                        .size(logo_side)
+                        .object_fit(ObjectFit::Contain)
+                        .rounded(px(side * 0.08)),
                 ),
             )
-            .child(
+        } else {
+            div().size_full().child(
+                img(self.default_artwork.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(radius),
+            )
+        };
+        inner
+            .size(px(side))
+            .flex_shrink_0()
+            .rounded(radius)
+            .border_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+    }
+
+    fn station_subtitle(&self, station: &Station) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = genre_label(&station.genre);
+        let meta = self.station_meta.get(&station.url);
+        if let Some(country) = meta.and_then(|m| m.country_code.as_deref()) {
+            out.push_str("  ·  ");
+            out.push_str(country);
+        }
+        if let Some(bitrate) = meta.and_then(|m| m.bitrate_kbps) {
+            let _ = write!(out, "  ·  {bitrate} kbps");
+        } else if let Some(codec) =
+            directory::stream_codec_hint(&station.url).filter(|&c| c != "PLAYLIST")
+        {
+            out.push_str("  ·  ");
+            out.push_str(codec);
+        }
+        out
+    }
+
+    fn sidebar_rail(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let rail_width = (f32::from(window.viewport_size().width) * 0.27).clamp(240., 296.);
+        let (status_label, status_color) = self.playback_badge_colors(palette);
+        let active_playing = self.player.active();
+        let buffering = matches!(self.state, PlaybackState::Buffering(_));
+
+        let nav_item = |kind: Tab,
+                        id: &'static str,
+                        label: &'static str,
+                        glyph: Icon,
+                        trailing: Option<Div>| {
+            let selected = self.tab == kind;
+            tab_button(id, label, selected)
+                .w_full()
+                .h(px(34.))
+                .px_2p5()
+                .rounded_lg()
+                .justify_between()
+                .when(selected, |b| {
+                    b.bg(palette.active_bg)
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_color(palette.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!selected, |b| {
+                    b.border_1()
+                        .border_color(rgba(0x00000000))
+                        .text_color(palette.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |s| s.bg(palette.hover))
+                })
+                .child(
+                    row()
+                        .gap_2p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_color(if selected {
+                                    palette.accent
+                                } else {
+                                    palette.muted
+                                })
+                                .child(icon(glyph, 16.)),
+                        )
+                        .child(div().text_sm().truncate().child(label)),
+                )
+                .children(trailing)
+                .on_click(cx.listener(move |this, _, window, cx| this.switch(kind, window, cx)))
+        };
+
+        let now_playing_trailing = if buffering {
+            Some(
+                div().child(
+                    Spinner::new()
+                        .with_size(px(13.))
+                        .color(palette.connecting.into()),
+                ),
+            )
+        } else if active_playing {
+            Some(
                 div()
-                    .w(px(36.))
-                    .text_xs()
-                    .text_right()
-                    .child(format!("{percent}%")),
+                    .text_color(palette.live)
+                    .child(icon(Icon::AudioLines, 14.)),
+            )
+        } else {
+            None
+        };
+
+        let count_chip = |count: usize| {
+            div()
+                .px_1p5()
+                .py(px(1.))
+                .rounded_full()
+                .bg(palette.chip)
+                .border_1()
+                .border_color(palette.border)
+                .text_xs()
+                .text_color(palette.muted)
+                .child(count.to_string())
+        };
+
+        let scope_tab = |scope: RailScope, id: &'static str, label: &'static str| {
+            let active = self.rail_scope == scope;
+            segmented_option(palette, id, label, active)
+                .flex_1()
+                .h(px(24.))
+                .px_1()
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settle_focus(window, cx);
+                    this.set_rail_scope(scope, cx);
+                }))
+        };
+
+        let theme_icon = match self.config.appearance {
+            AppearanceMode::System => Icon::Monitor,
+            AppearanceMode::Light => Icon::Sun,
+            AppearanceMode::Dark => Icon::Moon,
+        };
+        let in_settings = self.tab == Tab::Settings;
+
+        column()
+            .w(px(rail_width))
+            .flex_shrink_0()
+            .h_full()
+            .bg(palette.panel)
+            .border_r_1()
+            .border_color(palette.border)
+            .pt(self.rail_top_pad())
+            // Brand + Live status header (draggable window handle)
+            .child(
+                row()
+                    .w_full()
+                    .h(px(36.))
+                    .px_3p5()
+                    .mb_2()
+                    .justify_between()
+                    .cursor_grab()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        row()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                row()
+                                    .size(px(26.))
+                                    .rounded_lg()
+                                    .bg(palette.active_bg)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .justify_center()
+                                    .text_color(palette.accent)
+                                    .child(icon(Icon::Radio, 16.)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(palette.text)
+                                    .child("ShoutKit"),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .h(px(22.))
+                            .px_2()
+                            .gap_1p5()
+                            .rounded_full()
+                            .bg(palette.chip)
+                            .border_1()
+                            .border_color(palette.border)
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(if buffering {
+                                Spinner::new()
+                                    .with_size(px(10.))
+                                    .color(status_color.into())
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(status_color)
+                                    .into_any_element()
+                            })
+                            .child(text("playback-status", status_label)),
+                    ),
+            )
+            // Primary workspace nav
+            .child(
+                column()
+                    .id("primary-tablist")
+                    .role(Role::TabList)
+                    .px_2p5()
+                    .gap_0p5()
+                    .child(nav_item(
+                        Tab::NowPlaying,
+                        "nav-now-playing",
+                        "Now Playing",
+                        Icon::Disc3,
+                        now_playing_trailing,
+                    ))
+                    .child(nav_item(
+                        Tab::Discover,
+                        "nav-discover",
+                        "Discover",
+                        Icon::Compass,
+                        None,
+                    ))
+                    .child(nav_item(
+                        Tab::Library,
+                        "nav-library",
+                        "Saved Library",
+                        Icon::Bookmark,
+                        Some(count_chip(self.library.len())),
+                    ))
+                    .child(nav_item(
+                        Tab::Recent,
+                        "nav-recent",
+                        "Recent & Tracks",
+                        Icon::Clock,
+                        (!self.app_state.heard_tracks.is_empty())
+                            .then(|| count_chip(self.app_state.heard_tracks.len())),
+                    )),
+            )
+            // Divider
+            .child(div().mx_3().my_2().h(px(1.)).bg(palette.border))
+            // Stations Dial Header + Import button
+            .child(
+                row()
+                    .px_3p5()
+                    .mb_1p5()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.muted)
+                            .child("STATIONS"),
+                    )
+                    .child(
+                        button("rail-import", "Import stations")
+                            .size(px(24.))
+                            .rounded_md()
+                            .text_color(palette.muted)
+                            .hover(move |s| s.bg(palette.hover).text_color(palette.accent))
+                            .tooltip(hint("Import stations (.pls, .m3u, .json)"))
+                            .child(icon(Icon::Plus, 15.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settle_focus(window, cx);
+                                this.import_library_dialog(window, cx);
+                            })),
+                    ),
+            )
+            // 3-way segmented scope switcher
+            .child(
+                div().px_3().mb_2().child(
+                    segmented_track(palette)
+                        .id("rail-scope-tabs")
+                        .role(Role::TabList)
+                        .w_full()
+                        .child(scope_tab(RailScope::Saved, "rail-scope-saved", "Saved"))
+                        .child(scope_tab(RailScope::Recent, "rail-scope-recent", "Recent"))
+                        .child(scope_tab(RailScope::Picks, "rail-scope-picks", "Picks")),
+                ),
+            )
+            // Compact rail filter input
+            .child(
+                div().px_3().mb_1p5().child(
+                    Input::new(&self.rail_input)
+                        .small()
+                        .cleanable(true)
+                        .prefix(icon(Icon::Search, 14.)),
+                ),
+            )
+            // Virtualized station rail list
+            .child(self.rail_station_list(cx))
+            // Utility Footer
+            .child(
+                row()
+                    .h(px(44.))
+                    .px_2p5()
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .justify_between()
+                    .child(
+                        button("nav-settings", "Settings")
+                            .h(px(30.))
+                            .px_2p5()
+                            .rounded_lg()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(in_settings, |b| {
+                                b.bg(palette.active_bg)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .text_color(palette.accent)
+                            })
+                            .when(!in_settings, |b| {
+                                b.text_color(palette.muted)
+                                    .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                            })
+                            .tooltip(hint(keys("Settings  ⌘,", "Settings  Ctrl+,")))
+                            .child(icon(Icon::Settings, 15.))
+                            .child("Settings")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(SettingsView::General, window, cx);
+                            })),
+                    )
+                    .child(
+                        button("rail-theme", "Cycle color theme")
+                            .size(px(30.))
+                            .rounded_lg()
+                            .text_color(palette.muted)
+                            .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                            .tooltip(hint("Switch theme (System / Light / Dark)"))
+                            .child(icon(theme_icon, 15.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settle_focus(window, cx);
+                                this.cycle_appearance_mode(window, cx);
+                            })),
+                    ),
             )
     }
 
-    fn deck_pills(&self, cx: &Context<Self>) -> Div {
+    fn rail_station_list(&self, cx: &Context<Self>) -> Stateful<Div> {
         let palette = self.palette();
+        let count = self.rail_rows.len();
+        if count == 0 {
+            let filtering = !self.rail_input.read(cx).value().trim().is_empty();
+            let (msg, show_picks) = if filtering {
+                ("No stations match this filter.", false)
+            } else {
+                match self.rail_scope {
+                    RailScope::Saved => ("No saved stations yet.", true),
+                    RailScope::Recent => ("Play a station to see it here.", true),
+                    RailScope::Picks => ("No featured stations available.", false),
+                }
+            };
+            return column()
+                .id("rail-list-empty")
+                .flex_1()
+                .min_h_0()
+                .px_4()
+                .py_6()
+                .gap_2p5()
+                .items_center()
+                .text_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(text("rail-empty-msg", msg)),
+                )
+                .when(show_picks, |c| {
+                    c.child(
+                        pill(palette, "rail-switch-picks", "Browse Picks", false)
+                            .h(px(26.))
+                            .px_3()
+                            .child("Browse Picks")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settle_focus(window, cx);
+                                this.set_rail_scope(RailScope::Picks, cx);
+                            })),
+                    )
+                });
+        }
+
+        div()
+            .id("rail-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .pb_2()
+            .track_focus(&self.rail_list_focus)
+            .role(Role::ListBox)
+            .aria_label("Stations")
+            .on_key_down(cx.listener(Self::rail_list_key))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    window.prevent_default();
+                }),
+            )
+            .child(
+                uniform_list(
+                    "rail-stations",
+                    count,
+                    cx.processor(
+                        move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
+                            this.note_visible_rail_range(range.clone());
+                            let cursor = (this.rail_list_focus.is_focused(window)
+                                && window.last_input_was_keyboard())
+                            .then_some(this.rail_cursor);
+                            range
+                                .map(|i| this.rail_station_row(i, cursor == Some(i), cx))
+                                .collect::<Vec<_>>()
+                        },
+                    ),
+                )
+                .track_scroll(&self.rail_scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+    }
+
+    fn rail_station_row(&self, i: usize, at_cursor: bool, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let station = &self.rail_rows[i];
+        let selected = self.player.current.url == station.url;
+        let active = selected && self.player.active();
+        let saved = self.is_saved(station);
+        let status = match (selected, &self.state) {
+            (false, _) => None,
+            (true, PlaybackState::Buffering(_)) => Some(
+                Spinner::new()
+                    .with_size(px(13.))
+                    .color(palette.connecting.into())
+                    .into_any_element(),
+            ),
+            (true, _) if active => Some(
+                div()
+                    .text_color(palette.live)
+                    .child(icon(Icon::AudioLines, 14.))
+                    .into_any_element(),
+            ),
+            (true, _) => Some(
+                div()
+                    .text_color(palette.muted)
+                    .child(icon(Icon::Play, 12.))
+                    .into_any_element(),
+            ),
+        };
+
+        div().w_full().h(px(52.)).py(px(1.)).child(
+            row()
+                .h_full()
+                .w_full()
+                .px_2()
+                .rounded_lg()
+                .overflow_hidden()
+                .group("rail-row")
+                .when(selected, |s| s.bg(palette.active_bg))
+                .when(!selected, |s| s.hover(move |s| s.bg(palette.hover)))
+                .when(at_cursor, focus_ring(rgb(FOCUS)))
+                .child(
+                    row()
+                        .id(("rail-tune", i))
+                        .role(Role::Button)
+                        .aria_label(format!(
+                            "{} {}",
+                            if active { "Stop" } else { "Play" },
+                            station.name
+                        ))
+                        .aria_selected(selected)
+                        .when(
+                            at_cursor,
+                            gpui::StatefulInteractiveElement::aria_active_descendant,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_2p5()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settle_focus(window, cx);
+                            this.activate_rail_row(i, cx);
+                        }))
+                        .child(self.station_artwork_badge(station, 32.))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .line_height(px(17.))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if selected {
+                                            palette.accent
+                                        } else {
+                                            palette.text
+                                        })
+                                        .child(station.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .text_color(palette.muted)
+                                        .child(genre_label(&station.genre)),
+                                ),
+                        )
+                        .children(status),
+                )
+                .child(
+                    button(
+                        ("rail-save", i),
+                        format!(
+                            "{} {}",
+                            if saved {
+                                "Remove from library:"
+                            } else {
+                                "Save to library:"
+                            },
+                            station.name
+                        ),
+                    )
+                    .tab_stop(false)
+                    .size(px(26.))
+                    .ml_1()
+                    .hover(move |s| s.bg(palette.chip))
+                    .text_color(if saved { palette.accent } else { palette.muted })
+                    .child(icon(
+                        if saved {
+                            Icon::BookmarkCheck
+                        } else {
+                            Icon::Bookmark
+                        },
+                        14.,
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        this.save_rail_row(i, cx);
+                    })),
+                ),
+        )
+    }
+
+    fn stage_header(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let (title, subtitle): (String, String) = match self.tab {
+            Tab::NowPlaying => {
+                let sub = if self.player.active() {
+                    "Live broadcast & station inspector".to_owned()
+                } else {
+                    "Choose a station from the rail or queue".to_owned()
+                };
+                ("Now Playing".to_owned(), sub)
+            }
+            Tab::Discover => (
+                "Discover".to_owned(),
+                if self.showing_results {
+                    "Live search results from Radio Browser".to_owned()
+                } else {
+                    "Featured picks & worldwide Radio Browser directory".to_owned()
+                },
+            ),
+            Tab::Library => (
+                "Saved Library".to_owned(),
+                format!(
+                    "{} stored locally",
+                    super::station_count(self.library.len())
+                ),
+            ),
+            Tab::Recent => (
+                "Recent & Tracks".to_owned(),
+                "Listening history kept only on this device".to_owned(),
+            ),
+            Tab::Settings => (
+                "Settings".to_owned(),
+                match self.settings_view {
+                    SettingsView::General => "Startup, privacy & backups".to_owned(),
+                    SettingsView::Audio => "Equalizer & sleep timer".to_owned(),
+                    SettingsView::Appearance => "Theme, glass & window chrome".to_owned(),
+                    SettingsView::Diagnostics => "System status & logs".to_owned(),
+                    SettingsView::About => "Updates, credits & links".to_owned(),
+                    SettingsView::Licenses => "Open source licenses & notices".to_owned(),
+                },
+            ),
+        };
+
+        let mut actions = row().gap_2().flex_shrink_0();
+        match self.tab {
+            Tab::NowPlaying => {
+                let saved = self.is_saved(&self.player.current);
+                actions = actions
+                    .child(
+                        pill(
+                            palette,
+                            "header-save",
+                            if saved {
+                                "Remove from library"
+                            } else {
+                                "Save to library"
+                            },
+                            saved,
+                        )
+                        .child(icon(
+                            if saved {
+                                Icon::BookmarkCheck
+                            } else {
+                                Icon::Bookmark
+                            },
+                            13.,
+                        ))
+                        .child(if saved { "Saved" } else { "Save" })
+                        .tooltip(hint(keys("Save station  ⌘D", "Save station  Ctrl+D")))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.settle_focus(window, cx);
+                            this.save(this.player.current.clone(), cx);
+                        })),
+                    )
+                    .child(
+                        pill(palette, "header-discover", "Discover Channels", false)
+                            .child(icon(Icon::Compass, 13.))
+                            .child("Discover")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.switch(Tab::Discover, window, cx);
+                            })),
+                    );
+            }
+            Tab::Discover => {
+                if self.showing_results {
+                    actions = actions.child(
+                        pill(
+                            palette,
+                            "header-reset-featured",
+                            "Show featured stations",
+                            false,
+                        )
+                        .child("Featured")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.select_genre(None, window, cx);
+                        })),
+                    );
+                }
+                actions = actions.child(meta_badge(palette, "Radio Browser", false));
+            }
+            Tab::Library => {
+                actions = actions
+                    .child(
+                        pill(palette, "header-import", "Import stations", false)
+                            .child(icon(Icon::Plus, 13.))
+                            .child("Import…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settle_focus(window, cx);
+                                this.import_library_dialog(window, cx);
+                            })),
+                    )
+                    .child(
+                        pill(palette, "header-backup", "Save backup", false)
+                            .child(icon(Icon::Download, 13.))
+                            .child("Backup…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settle_focus(window, cx);
+                                this.export_library_dialog(window, cx);
+                            })),
+                    );
+            }
+            Tab::Recent => {
+                let has_recent = match self.recent_view {
+                    RecentView::Stations => !self.app_state.recent_stations.is_empty(),
+                    RecentView::Tracks => !self.app_state.heard_tracks.is_empty(),
+                };
+                actions = actions.child(
+                    segmented_track(palette)
+                        .id("recent-segmented")
+                        .role(Role::TabList)
+                        .child(
+                            segmented_option(
+                                palette,
+                                "recent-stations",
+                                "Recent stations",
+                                self.recent_view == RecentView::Stations,
+                            )
+                            .child(format!(
+                                "Stations · {}",
+                                self.app_state.recent_stations.len()
+                            ))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.settle_focus(window, cx);
+                                    this.set_recent_view(RecentView::Stations, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            segmented_option(
+                                palette,
+                                "recent-tracks",
+                                "Heard tracks",
+                                self.recent_view == RecentView::Tracks,
+                            )
+                            .child(format!("Tracks · {}", self.app_state.heard_tracks.len()))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.settle_focus(window, cx);
+                                    this.set_recent_view(RecentView::Tracks, cx);
+                                },
+                            )),
+                        ),
+                );
+                if has_recent {
+                    actions = actions.child(
+                        pill(palette, "clear-recent", "Clear this list", false)
+                            .child("Clear…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settle_focus(window, cx);
+                                this.clear_recents(window, cx);
+                            })),
+                    );
+                }
+            }
+            Tab::Settings => {
+                actions =
+                    actions.child(meta_badge(palette, super::settings::version_label(), false));
+            }
+        }
+
+        let header_top_pad = if cfg!(target_os = "macos") && !self.config.hide_titlebar {
+            px(24.)
+        } else {
+            px(0.)
+        };
+        let header_h = if cfg!(target_os = "macos") && !self.config.hide_titlebar {
+            px(80.)
+        } else {
+            px(56.)
+        };
+
+        row()
+            .w_full()
+            .h(header_h)
+            .flex_shrink_0()
+            .pt(header_top_pad)
+            .px_6()
+            .border_b_1()
+            .border_color(palette.border)
+            .justify_between()
+            .gap_4()
+            .overflow_hidden()
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .cursor_grab()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        column()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("stage-heading")
+                                    .role(Role::Heading)
+                                    .aria_level(1)
+                                    .aria_label(title.clone())
+                                    .truncate()
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(palette.text)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(subtitle),
+                            ),
+                    ),
+            )
+            .child(actions)
+    }
+
+    fn now_playing_stage(&self, window: &Window, right_width: f32, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let viewport_h = f32::from(window.viewport_size().height);
+        let short = viewport_h < 600.;
+        let top_h = if cfg!(target_os = "macos") && !self.config.hide_titlebar {
+            36.
+        } else {
+            16.
+        };
+        let art_budget_h = viewport_h - top_h - if self.alert.is_some() { 410. } else { 320. };
+        let art_side = (right_width * 0.38).min(art_budget_h).clamp(108., 252.);
+
+        let station = &self.player.current;
+        let active = self.player.active();
+        let buffering = matches!(self.state, PlaybackState::Buffering(_));
+        let (status_label, status_color) = self.playback_badge_colors(palette);
+        let has_track = active && self.now_playing.as_ref().is_some_and(|t| t.title.is_some());
+        let (hero_title, hero_detail) = self.deck_text();
+        let station_sub = self.station_subtitle(station);
+        let subtitle = if has_track {
+            hero_detail
+        } else {
+            station_sub.clone()
+        };
+        let apple_music_url = self
+            .artwork_manager
+            .active_track_view_url()
+            .map(str::to_owned);
+        let saved = self.is_saved(station);
+        let eq = self.config.equalizer_preset;
+        let eq_active = eq != EqualizerPreset::Normal;
+        let sleep_active = self.sleep_remaining_secs.is_some();
         let sleep_label = match self.sleep_remaining_secs {
             Some(secs) => format!("Sleep {:02}:{:02}", secs / 60, secs % 60),
             None => "Sleep".to_owned(),
         };
-        let eq = self.config.equalizer_preset;
-        let eq_active = eq != radio_slate::core::playback::EqualizerPreset::Normal;
-        let saved = self.is_saved(&self.player.current);
-        let choice = |id: &'static str, label: &str, glyph, value: String, active: bool| {
-            pill(palette, id, label, active)
-                .h(px(30.))
-                .when(!active, |b| b.bg(palette.chip))
-                .child(icon(glyph, 13.))
-                .child(value)
-        };
-        // Whole minutes, so a screen reader is not told every second.
         let sleep_name = self
             .sleep_remaining_secs
             .map_or("Sleep timer, off".to_owned(), |secs| {
                 format!("Sleep timer, {} minutes left", secs.div_ceil(60))
             });
-        row()
+        let percent = self.config.volume_percent;
+
+        let skip =
+            |forward: bool| {
+                let (id, label, tip, glyph) = if forward {
+                    (
+                        "hero-next",
+                        "Next station",
+                        "Next station  →",
+                        Icon::SkipForward,
+                    )
+                } else {
+                    (
+                        "hero-previous",
+                        "Previous station",
+                        "Previous station  ←",
+                        Icon::SkipBack,
+                    )
+                };
+                let base = button(id, label)
+                    .size(px(44.))
+                    .text_color(palette.text)
+                    .child(icon(glyph, 20.));
+                if self.play_queue.len() < 2 {
+                    return base.opacity(0.3).cursor_default().tab_stop(false).on_click(
+                        cx.listener(|this, _, window, cx| this.settle_focus(window, cx)),
+                    );
+                }
+                base.hover(move |s| s.bg(palette.hover))
+                    .tooltip(hint(tip))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        this.step(forward, cx);
+                    }))
+            };
+
+        let mut pills_row = row()
             .gap_2()
             .justify_center()
+            .flex_wrap()
             .child(
-                choice(
-                    "sleep-timer",
-                    &sleep_name,
-                    Icon::Timer,
-                    sleep_label,
-                    self.sleep_remaining_secs.is_some(),
-                )
-                .tooltip(hint("Stop playing after 15, 30, 60 or 90 minutes"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.settle_focus(window, cx);
-                    this.cycle_sleep_timer(cx);
-                })),
+                pill(palette, "hero-sleep", &sleep_name, sleep_active)
+                    .h(px(30.))
+                    .when(!sleep_active, |b| b.bg(palette.chip))
+                    .tooltip(hint("Stop playing after 15, 30, 60 or 90 minutes"))
+                    .child(icon(Icon::Timer, 13.))
+                    .child(sleep_label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        this.cycle_sleep_timer(cx);
+                    })),
             )
             .child(
-                choice(
-                    "equalizer",
-                    &format!("Equalizer, {}", eq.label()),
-                    Icon::SlidersHorizontal,
-                    eq.label().to_owned(),
+                pill(
+                    palette,
+                    "hero-eq",
+                    format!("Equalizer, {}", eq.label()),
                     eq_active,
                 )
+                .h(px(30.))
+                .when(!eq_active, |b| b.bg(palette.chip))
                 .tooltip(hint("Equalizer: flat, bass, vocal or treble"))
+                .child(icon(Icon::SlidersHorizontal, 13.))
+                .child(eq.label())
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.settle_focus(window, cx);
                     this.cycle_equalizer(cx);
                 })),
             )
             .child(
-                choice(
-                    "save-current",
+                pill(
+                    palette,
+                    "hero-save",
                     if saved {
                         "Remove from library"
                     } else {
                         "Save to library"
                     },
+                    saved,
+                )
+                .h(px(30.))
+                .when(!saved, |b| b.bg(palette.chip))
+                .tooltip(hint(keys(
+                    "Keep this station in your library  ⌘D",
+                    "Keep this station in your library  Ctrl+D",
+                )))
+                .child(icon(
                     if saved {
                         Icon::BookmarkCheck
                     } else {
                         Icon::Bookmark
                     },
-                    if saved { "Saved" } else { "Save" }.to_owned(),
-                    saved,
-                )
-                .tooltip(hint(keys(
-                    "Keep this station in your library  ⌘D",
-                    "Keep this station in your library  Ctrl+D",
-                )))
+                    13.,
+                ))
+                .child(if saved { "Saved" } else { "Save" })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.settle_focus(window, cx);
                     this.save(this.player.current.clone(), cx);
                 })),
-            )
-    }
+            );
+        if has_track {
+            pills_row = pills_row.child(
+                pill(palette, "hero-copy-track", "Copy current track", false)
+                    .h(px(30.))
+                    .bg(palette.chip)
+                    .child(icon(Icon::Copy, 13.))
+                    .child("Copy Track")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        this.copy_current_track(cx);
+                    })),
+            );
+        }
+        if let Some(url) = apple_music_url {
+            pills_row = pills_row.child(
+                pill(palette, "hero-apple-music", "Open in Apple Music", false)
+                    .h(px(30.))
+                    .bg(palette.chip)
+                    .child(icon(Icon::ExternalLink, 13.))
+                    .child("Apple Music")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        cx.open_url(&url);
+                    })),
+            );
+        }
 
-    fn tabs(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette();
-        let tab = |kind, label: &'static str| {
-            let active = self.tab == kind;
-            tab_button(label, label, active)
-                .hover(move |s| s.bg(palette.hover))
-                .w(px(96.))
-                .h(px(40.))
-                .text_size(px(18.))
-                .text_color(if active { palette.text } else { palette.muted })
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| this.switch(kind, window, cx)))
-        };
-        let marker_x = match self.tab {
-            Tab::Discover => 9.,
-            Tab::Recent => 105.,
-            Tab::Library => 201.,
-            Tab::Settings => 201.,
-        };
-        let in_settings = self.tab == Tab::Settings;
         column()
-            .gap_1()
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        row()
-                            .id("primary-tablist")
-                            .role(Role::TabList)
-                            .child(tab(Tab::Discover, "Discover"))
-                            .child(tab(Tab::Recent, "Recent"))
-                            .child(tab(Tab::Library, "Library")),
-                    )
-                    .child(
-                        button("Settings", "Settings")
-                            .size(px(36.))
-                            .when(in_settings, |b| b.bg(palette.active_bg))
-                            .hover(move |s| s.bg(palette.hover))
-                            .text_color(if in_settings {
-                                palette.accent
-                            } else {
-                                palette.muted
-                            })
-                            .tooltip(hint(keys("Settings  ⌘,", "Settings  Ctrl+,")))
-                            .child(icon(Icon::Settings, 18.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsView::General, window, cx);
-                            })),
-                    ),
-            )
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
             .child(
                 div()
-                    .h(px(3.))
-                    .w(px(78.))
-                    .when(!in_settings, |m| m.bg(palette.accent))
-                    .rounded_full()
-                    .with_spring(
-                        "tab-marker",
-                        SpringAnimation::new(SpringConfig::new(340., 29., 1.)).to(px(marker_x)),
-                        gpui::Styled::ml,
+                    .w_full()
+                    .h(px(top_h))
+                    .flex_shrink_0()
+                    .cursor_grab()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    }),
+            )
+            .when_some(self.alert.as_ref(), |s, alert| {
+                s.child(div().px_8().pb_2().child(self.alert_banner(alert, cx)))
+            })
+            .child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px_8()
+                    .pb_6()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        column()
+                            .w_full()
+                            .max_w(px(460.))
+                            .items_center()
+                            .text_center()
+                            .gap(if short { px(12.) } else { px(18.) })
+                            .child(
+                                row()
+                                    .h(px(24.))
+                                    .px_2p5()
+                                    .gap_1p5()
+                                    .rounded_full()
+                                    .bg(if active {
+                                        palette.active_bg
+                                    } else {
+                                        palette.chip
+                                    })
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(status_color)
+                                    .child(if buffering {
+                                        Spinner::new()
+                                            .with_size(px(10.))
+                                            .color(status_color.into())
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(status_color)
+                                            .into_any_element()
+                                    })
+                                    .child(status_label),
+                            )
+                            .child(self.current_artwork_box(art_side).shadow_lg())
+                            .child(
+                                column()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .line_clamp(2)
+                                            .text_ellipsis()
+                                            .text_size(px(24.))
+                                            .line_height(px(30.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(palette.text)
+                                            .child(text("now-playing-title", hero_title)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_size(px(15.))
+                                            .line_height(px(21.))
+                                            .font_weight(if has_track {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if has_track {
+                                                palette.accent
+                                            } else {
+                                                palette.muted
+                                            })
+                                            .child(text("now-playing-detail", subtitle)),
+                                    )
+                                    .when(has_track, |c| {
+                                        c.child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .line_height(px(16.))
+                                                .text_color(palette.muted)
+                                                .child(station_sub),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                row()
+                                    .gap_5()
+                                    .justify_center()
+                                    .child(skip(false))
+                                    .child(
+                                        button("hero-toggle", if active { "Stop" } else { "Play" })
+                                            .size(px(60.))
+                                            .bg(palette.accent)
+                                            .text_color(palette.on_accent)
+                                            .focus_visible(move |s| {
+                                                s.shadow(vec![BoxShadow {
+                                                    color: palette.text.into(),
+                                                    offset: point(px(0.), px(0.)),
+                                                    blur_radius: px(0.),
+                                                    spread_radius: px(3.),
+                                                    inset: false,
+                                                }])
+                                            })
+                                            .tooltip(hint(if active {
+                                                "Stop  Space"
+                                            } else {
+                                                "Play  Space"
+                                            }))
+                                            .hover(move |s| s.bg(palette.accent_hover))
+                                            .child(icon(
+                                                if active { Icon::Square } else { Icon::Play },
+                                                26.,
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.settle_focus(window, cx);
+                                                this.toggle(cx);
+                                            })),
+                                    )
+                                    .child(skip(true)),
+                            )
+                            .child(
+                                row()
+                                    .w_full()
+                                    .max_w(px(260.))
+                                    .gap_2()
+                                    .text_color(palette.muted)
+                                    .child(
+                                        button(
+                                            "hero-mute",
+                                            if percent == 0 { "Unmute" } else { "Mute" },
+                                        )
+                                        .size(px(28.))
+                                        .hover(move |s| {
+                                            s.bg(palette.hover).text_color(palette.text)
+                                        })
+                                        .tooltip(hint(if percent == 0 { "Unmute" } else { "Mute" }))
+                                        .child(icon(
+                                            if percent == 0 {
+                                                Icon::VolumeX
+                                            } else {
+                                                Icon::Volume2
+                                            },
+                                            17.,
+                                        ))
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.settle_focus(window, cx);
+                                                this.toggle_mute(window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Slider::new(&self.volume)
+                                                .accessibility_label("Volume")
+                                                .bg(palette.accent)
+                                                .text_color(rgb(0xffffff)),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(36.))
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_right()
+                                            .child(format!("{percent}%")),
+                                    ),
+                            )
+                            .child(pills_row),
                     ),
             )
     }
@@ -801,7 +1762,6 @@ impl Desktop {
         let mut actions_row = row().gap_2().flex_wrap().pt_1();
         let confirming = matches!(alert, DisplayableAlert::ConfirmClearHistory { .. });
         for (idx, action) in alert.actions().into_iter().enumerate() {
-            // The close button already dismisses everything but a question.
             let dismiss = action == AlertAction::Dismiss;
             if dismiss && !confirming {
                 continue;
@@ -921,45 +1881,22 @@ impl Desktop {
         let selected = self.player.current.url == station.url;
         let active = selected && self.player.active();
         let saved = self.is_saved(station);
-        let copy = station.clone();
-        let badge = row()
-            .justify_center()
-            .size(px(42.))
-            .flex_shrink_0()
-            .rounded_lg()
-            .overflow_hidden();
-        let badge = if let Some(logo) = station
-            .favicon
-            .as_deref()
-            .and_then(|url| self.artwork_manager.station_image(url))
-        {
-            badge.bg(rgb(LOGO_PLATE)).child(
-                img(logo)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .rounded_lg(),
-            )
-        } else {
-            badge
-                .bg(station_color(&station.url))
-                .text_color(rgb(0x10151b))
-                .font_weight(FontWeight::BOLD)
-                .child(station_initials(&station.name))
-        };
+        let subtitle = self.station_subtitle(station);
         let status = match (selected, &self.state) {
             (false, _) => None,
             (true, PlaybackState::Buffering(_)) => Some(
                 Spinner::new()
-                    .with_size(px(18.))
+                    .with_size(px(16.))
                     .color(palette.connecting.into())
                     .into_any_element(),
             ),
             (true, _) => Some(
-                icon(if active { Icon::AudioLines } else { Icon::Play }, 18.).into_any_element(),
+                icon(if active { Icon::AudioLines } else { Icon::Play }, 16.).into_any_element(),
             ),
         };
-        div().w_full().h(px(68.)).py(px(2.)).child(
+        div().w_full().h(px(64.)).py(px(2.)).child(
             self.row_shell(selected, at_cursor)
+                .overflow_hidden()
                 .child(
                     row()
                         .id(("tune", i))
@@ -983,14 +1920,17 @@ impl Desktop {
                             this.settle_focus(window, cx);
                             this.activate_row(i, cx);
                         }))
-                        .child(badge)
+                        .child(self.station_artwork_badge(station, 42.))
                         .child(
                             column()
                                 .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
                                 .child(
                                     div()
                                         .truncate()
+                                        .text_size(px(14.))
+                                        .line_height(px(19.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if selected {
                                             palette.accent
@@ -1002,9 +1942,10 @@ impl Desktop {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_sm()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
                                         .text_color(palette.muted)
-                                        .child(genre_label(&station.genre)),
+                                        .child(subtitle),
                                 ),
                         )
                         .children(status.map(|s| div().mr_2().text_color(palette.accent).child(s))),
@@ -1012,7 +1953,7 @@ impl Desktop {
                 .child(
                     button(
                         ("save", i),
-                        &format!(
+                        format!(
                             "{} {}",
                             if saved {
                                 "Remove from library:"
@@ -1022,9 +1963,8 @@ impl Desktop {
                             station.name
                         ),
                     )
-                    // The list is one Tab stop; from the keyboard this is Cmd or Ctrl+D.
                     .tab_stop(false)
-                    .size(px(36.))
+                    .size(px(34.))
                     .hover(move |s| s.bg(palette.chip))
                     .text_color(if saved { palette.accent } else { palette.muted })
                     .child(icon(
@@ -1033,11 +1973,11 @@ impl Desktop {
                         } else {
                             Icon::Bookmark
                         },
-                        19.,
+                        18.,
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settle_focus(window, cx);
-                        this.save(copy.clone(), cx);
+                        this.save_row(i, cx);
                     })),
                 ),
         )
@@ -1050,9 +1990,10 @@ impl Desktop {
             Some(artist) => format!("{artist}  ·  {}", track.station_name),
             None => track.station_name.clone(),
         };
-        div().w_full().h(px(60.)).py(px(2.)).child(
+        div().w_full().h(px(58.)).py(px(2.)).child(
             self.row_shell(false, at_cursor)
-                .id(("heard-track", i))
+                .id(("stage-track", i))
+                .overflow_hidden()
                 .role(Role::Button)
                 .aria_label(format!("Copy {}, {subtitle}", track.title))
                 .when(
@@ -1070,9 +2011,12 @@ impl Desktop {
                     column()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .child(
                             div()
                                 .truncate()
+                                .text_size(px(14.))
+                                .line_height(px(19.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text)
                                 .child(track.title.clone()),
@@ -1080,7 +2024,8 @@ impl Desktop {
                         .child(
                             div()
                                 .truncate()
-                                .text_sm()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
                                 .text_color(palette.muted)
                                 .child(subtitle),
                         ),
@@ -1091,7 +2036,7 @@ impl Desktop {
                         .p(px(9.))
                         .text_color(palette.muted)
                         .group_hover("track", move |s| s.text_color(palette.accent))
-                        .child(icon(Icon::Copy, 17.)),
+                        .child(icon(Icon::Copy, 16.)),
                 ),
         )
     }
@@ -1114,57 +2059,6 @@ impl Desktop {
         bar
     }
 
-    fn recent_toggle(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette();
-        let chip = |view: RecentView, label: String| {
-            let active = self.recent_view == view;
-            pill(
-                palette,
-                match view {
-                    RecentView::Stations => "recent-stations",
-                    RecentView::Tracks => "recent-tracks",
-                },
-                &label,
-                active,
-            )
-            .aria_selected(active)
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.settle_focus(window, cx);
-                this.set_recent_view(view, cx);
-            }))
-        };
-        let has_recent = match self.recent_view {
-            RecentView::Stations => !self.app_state.recent_stations.is_empty(),
-            RecentView::Tracks => !self.app_state.heard_tracks.is_empty(),
-        };
-        row()
-            .gap_2()
-            .justify_between()
-            .child(
-                row()
-                    .gap_2()
-                    .child(chip(
-                        RecentView::Stations,
-                        format!("Stations  ·  {}", self.app_state.recent_stations.len()),
-                    ))
-                    .child(chip(
-                        RecentView::Tracks,
-                        format!("Tracks  ·  {}", self.app_state.heard_tracks.len()),
-                    )),
-            )
-            .when(has_recent, |s| {
-                s.child(
-                    pill(palette, "clear-recent", "Clear this list", false)
-                        .child("Clear…")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settle_focus(window, cx);
-                            this.clear_recents(window, cx);
-                        })),
-                )
-            })
-    }
-
     /// What the list on screen is, and how many rows it has.
     fn caption(&self, cx: &Context<Self>) -> (&'static str, usize) {
         let filtering = !self.input.read(cx).value().trim().is_empty();
@@ -1174,6 +2068,7 @@ impl Desktop {
                 .iter()
                 .find(|(_, tag)| Some(*tag) == self.active_genre)
                 .map_or("Search results", |(label, _)| *label),
+            Tab::NowPlaying => "Channel queue",
             Tab::Settings => "Settings",
             _ if filtering => "Matches",
             Tab::Library => "Saved stations",
@@ -1200,7 +2095,9 @@ impl Desktop {
                     "Stations you play show up here."
                 }
                 Tab::Recent => "No recent stations match.",
-                _ if self.library.is_empty() => "Bookmark a station to keep it here.",
+                _ if self.library.is_empty() => {
+                    "Bookmark a station or import a playlist to build your library."
+                }
                 _ => "No saved stations match.",
             }
         }
@@ -1210,13 +2107,14 @@ impl Desktop {
         let palette = self.palette();
         let searching = self.search.is_some();
         let can_retry = !searching && self.last_failed_query.is_some();
+        let empty_library = self.tab == Tab::Library && self.library.is_empty();
         let glyph = match self.tab {
             _ if self.showing_tracks() => Icon::AudioLines,
             Tab::Library => Icon::Bookmark,
             _ => Icon::Radio,
         };
         column()
-            .p_6()
+            .p_8()
             .gap_3()
             .items_center()
             .text_center()
@@ -1228,12 +2126,12 @@ impl Desktop {
             } else {
                 div()
                     .text_color(palette.muted)
-                    .child(icon(glyph, 24.))
+                    .child(icon(glyph, 26.))
                     .into_any_element()
             })
             .child(
                 div()
-                    .max_w(px(320.))
+                    .max_w(px(340.))
                     .text_sm()
                     .text_color(palette.muted)
                     .child(text("empty-hint", self.empty_hint())),
@@ -1247,6 +2145,29 @@ impl Desktop {
                             this.focus.focus(window, cx);
                             this.retry_failed_search(cx);
                         })),
+                )
+            })
+            .when(empty_library, |c| {
+                c.child(
+                    row()
+                        .gap_2()
+                        .child(
+                            pill(palette, "empty-browse-discover", "Browse Discover", true)
+                                .child(icon(Icon::Compass, 13.))
+                                .child("Browse Discover")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.switch(Tab::Discover, window, cx);
+                                })),
+                        )
+                        .child(
+                            pill(palette, "empty-import-library", "Import Stations…", false)
+                                .child(icon(Icon::Plus, 13.))
+                                .child("Import Stations…")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settle_focus(window, cx);
+                                    this.import_library_dialog(window, cx);
+                                })),
+                        ),
                 )
             })
     }
@@ -1300,8 +2221,6 @@ impl Desktop {
                     .role(Role::ListBox)
                     .aria_label(caption)
                     .on_key_down(cx.listener(Self::list_key))
-                    // A click between rows must not aim Space at a row whose
-                    // focus ring is hidden.
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -1316,6 +2235,7 @@ impl Desktop {
                     count,
                     cx.processor(
                         move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
+                            this.note_visible_list_range(range.clone());
                             let cursor = (this.list_focus.is_focused(window)
                                 && window.last_input_was_keyboard())
                             .then_some(this.list_cursor);
@@ -1338,64 +2258,295 @@ impl Desktop {
             )
     }
 
-    fn browser(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn channel_browser_stage(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette();
-        let page = column()
+        let discover = self.tab == Tab::Discover;
+        let (caption, count) = self.caption(cx);
+        let cramped = self.alert.is_some() && window.viewport_size().height < px(600.);
+        let explained = matches!(
+            self.alert,
+            Some(DisplayableAlert::DirectoryUnavailable { .. })
+        );
+        column()
+            .flex_1()
+            .min_h_0()
+            .px_6()
+            .pt_4()
+            .gap_3()
+            .when(!self.showing_tracks(), |s| s.child(self.search_row(cx)))
+            .when(discover && !cramped, |s| s.child(self.genre_pills(cx)))
+            .child(
+                row()
+                    .px_2()
+                    .justify_between()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.muted)
+                    .child(text("list-caption", format!("{caption}  ·  {count}")))
+                    .when(discover && self.showing_results, |s| {
+                        s.child("Radio Browser")
+                    }),
+            )
+            .when(count == 0 && !explained, |s| s.child(self.empty_state(cx)))
+            .child(self.list(caption, count, cx))
+    }
+
+    fn bottom_player_bar(&self, right_width: f32, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
+        let active = self.player.active();
+        let saved = self.is_saved(&self.player.current);
+        let (heading, subtitle) = self.deck_text();
+        let percent = self.config.volume_percent;
+        let show_percent = right_width >= 540.;
+
+        let skip = |forward: bool| {
+            let (id, label, tip, glyph) = if forward {
+                (
+                    "bar-next",
+                    "Next station",
+                    "Next station  →",
+                    Icon::SkipForward,
+                )
+            } else {
+                (
+                    "bar-previous",
+                    "Previous station",
+                    "Previous station  ←",
+                    Icon::SkipBack,
+                )
+            };
+            let base = button(id, label)
+                .size(px(30.))
+                .text_color(palette.text)
+                .child(icon(glyph, 16.));
+            if self.play_queue.len() < 2 {
+                return base
+                    .opacity(0.32)
+                    .cursor_default()
+                    .tab_stop(false)
+                    .on_click(cx.listener(|this, _, window, cx| this.settle_focus(window, cx)));
+            }
+            base.hover(move |s| s.bg(palette.hover))
+                .tooltip(hint(tip))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settle_focus(window, cx);
+                    this.step(forward, cx);
+                }))
+        };
+
+        let left_zone = row()
+            .id("bar-now-playing")
+            .role(Role::Button)
+            .aria_label(format!("Open Now Playing: {heading}"))
+            .tab_index(0)
+            .focus_visible(focus_ring(rgb(FOCUS)))
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_3()
+            .px_1p5()
+            .py_1()
+            .rounded_lg()
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.switch(Tab::NowPlaying, window, cx);
+            }))
+            .child(self.current_artwork_box(40.))
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text)
+                            .child(text("bar-title", heading)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(palette.muted)
+                            .child(text("bar-detail", subtitle)),
+                    ),
+            );
+
+        let center_zone = row()
+            .flex_shrink_0()
+            .gap_1p5()
+            .child(skip(false))
+            .child(
+                button("bar-toggle", if active { "Stop" } else { "Play" })
+                    .size(px(38.))
+                    .bg(palette.accent)
+                    .text_color(palette.on_accent)
+                    .focus_visible(move |s| {
+                        s.shadow(vec![BoxShadow {
+                            color: palette.text.into(),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(2.),
+                            inset: false,
+                        }])
+                    })
+                    .tooltip(hint(if active { "Stop  Space" } else { "Play  Space" }))
+                    .hover(move |s| s.bg(palette.accent_hover))
+                    .child(icon(if active { Icon::Square } else { Icon::Play }, 16.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        this.toggle(cx);
+                    })),
+            )
+            .child(skip(true));
+
+        let mut right_zone = row()
+            .flex_shrink_0()
+            .gap_1p5()
+            .child(
+                button(
+                    "bar-save",
+                    if saved {
+                        "Remove from library"
+                    } else {
+                        "Save to library"
+                    },
+                )
+                .size(px(30.))
+                .hover(move |s| s.bg(palette.hover))
+                .text_color(if saved { palette.accent } else { palette.muted })
+                .tooltip(hint(keys("Save station  ⌘D", "Save station  Ctrl+D")))
+                .child(icon(
+                    if saved {
+                        Icon::BookmarkCheck
+                    } else {
+                        Icon::Bookmark
+                    },
+                    16.,
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.settle_focus(window, cx);
+                    this.save(this.player.current.clone(), cx);
+                })),
+            )
+            .child(
+                button("bar-mute", if percent == 0 { "Unmute" } else { "Mute" })
+                    .size(px(30.))
+                    .text_color(palette.muted)
+                    .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                    .tooltip(hint(if percent == 0 { "Unmute" } else { "Mute" }))
+                    .child(icon(
+                        if percent == 0 {
+                            Icon::VolumeX
+                        } else {
+                            Icon::Volume2
+                        },
+                        16.,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle_focus(window, cx);
+                        this.toggle_mute(window, cx);
+                    })),
+            )
+            .child(
+                div().w(px(92.)).flex_shrink_0().child(
+                    Slider::new(&self.volume)
+                        .accessibility_label("Volume")
+                        .bg(palette.accent)
+                        .text_color(rgb(0xffffff)),
+                ),
+            );
+        if show_percent {
+            right_zone = right_zone.child(
+                div()
+                    .w(px(34.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_right()
+                    .text_color(palette.muted)
+                    .child(format!("{percent}%")),
+            );
+        }
+
+        row()
+            .w_full()
+            .h(px(66.))
+            .flex_shrink_0()
+            .px_4()
+            .gap_3()
+            .overflow_hidden()
+            .bg(palette.panel)
+            .border_t_1()
+            .border_color(palette.border)
+            .child(left_zone)
+            .child(center_zone)
+            .child(right_zone)
+    }
+
+    fn main_stage(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let viewport_w = f32::from(window.viewport_size().width);
+        let rail_w = (viewport_w * 0.27).clamp(240., 296.);
+        let right_width = (viewport_w - rail_w).max(380.);
+
+        if self.tab == Tab::NowPlaying {
+            return column()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(self.now_playing_stage(window, right_width, cx))
+                .when_some(self.toast.as_ref(), |s, toast| {
+                    s.child(self.toast_view(toast, cx))
+                });
+        }
+
+        let body = match self.tab {
+            Tab::NowPlaying => unreachable!("handled above"),
+            Tab::Settings => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .px_6()
+                .pt_4()
+                .overflow_hidden()
+                .child(self.settings_panel(cx)),
+            Tab::Discover | Tab::Library | Tab::Recent => self.channel_browser_stage(window, cx),
+        };
+
+        column()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_6()
-            .pt(self.top_pad())
-            .gap_3()
-            .child(self.tabs(cx));
-        let page = if self.tab == Tab::Settings {
-            page.when_some(self.alert.as_ref(), |s, alert| {
-                s.child(self.alert_banner(alert, cx))
+            .overflow_hidden()
+            .child(self.stage_header(cx))
+            .when_some(self.alert.as_ref(), |s, alert| {
+                s.child(div().px_6().pt_3().child(self.alert_banner(alert, cx)))
             })
-            .child(self.settings_panel(cx))
-        } else {
-            let discover = self.tab == Tab::Discover;
-            let (caption, count) = self.caption(cx);
-            // A tall alert in a short window would leave no room for a station.
-            let cramped = self.alert.is_some() && window.viewport_size().height < px(600.);
-            // This alert already says why there is nothing to show.
-            let explained = matches!(
-                self.alert,
-                Some(DisplayableAlert::DirectoryUnavailable { .. })
-            );
-            page.when(!self.showing_tracks(), |s| s.child(self.search_row(cx)))
-                .when(discover && !cramped, |s| s.child(self.genre_pills(cx)))
-                .when(self.tab == Tab::Recent, |s| s.child(self.recent_toggle(cx)))
-                .child(
-                    row()
-                        .px_3()
-                        .justify_between()
-                        .text_sm()
-                        .text_color(palette.muted)
-                        .child(text("list-caption", format!("{caption}  ·  {count}")))
-                        .when(discover && self.showing_results, |s| {
-                            s.child("Radio Browser")
-                        }),
-                )
-                .when_some(self.alert.as_ref(), |s, alert| {
-                    s.child(self.alert_banner(alert, cx))
-                })
-                .when(count == 0 && !explained, |s| s.child(self.empty_state(cx)))
-                .child(self.list(caption, count, cx))
-        };
-        page.when_some(self.toast.as_ref(), |s, toast| {
-            s.child(self.toast_view(toast, cx))
-        })
+            .child(body)
+            .child(self.bottom_player_bar(right_width, cx))
+            .when_some(self.toast.as_ref(), |s, toast| {
+                s.child(self.toast_view(toast, cx))
+            })
     }
 
-    /// A passing notice over the bottom of the page. It takes the other
-    /// theme's colours to stand out from what is under it.
+    /// A passing notice floating cleanly near the bottom of the stage.
     fn toast_view(&self, toast: &super::Toast, cx: &Context<Self>) -> Div {
         let palette = Palette::for_appearance(!self.is_dark, false);
         row()
             .absolute()
-            .bottom_5()
+            .bottom(if self.tab == Tab::NowPlaying {
+                px(22.)
+            } else {
+                px(80.)
+            })
             .left_0()
             .right_0()
             .px_6()
@@ -1511,8 +2662,8 @@ impl Render for Desktop {
                     .flex_1()
                     .w_full()
                     .min_h_0()
-                    .child(self.deck(window, cx))
-                    .child(self.browser(window, cx)),
+                    .child(self.sidebar_rail(window, cx))
+                    .child(self.main_stage(window, cx)),
             )
             .child(self.announcements())
     }

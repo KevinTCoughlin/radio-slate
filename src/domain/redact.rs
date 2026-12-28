@@ -17,8 +17,15 @@ const HIDDEN: &str = "…";
 /// works on the malformed URLs that import warnings name. Text without a
 /// `scheme://` is read as a path.
 pub fn redact_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    redact_url_into(url, &mut out);
+    out
+}
+
+fn redact_url_into(url: &str, out: &mut String) {
     let url = url.trim();
-    let (prefix, rest) = match url.split_once("://") {
+    let start_len = out.len();
+    let rest = match url.split_once("://") {
         Some((scheme, rest)) if is_scheme(scheme) => {
             let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
             let (authority, rest) = rest.split_at(end);
@@ -29,30 +36,32 @@ pub fn redact_url(url: &str) -> String {
             } else {
                 host_port
             };
-            (
-                format!("{}://{host_port}", scheme.to_ascii_lowercase()),
-                rest,
-            )
+            for b in scheme.bytes() {
+                out.push(char::from(b.to_ascii_lowercase()));
+            }
+            out.push_str("://");
+            out.push_str(host_port);
+            rest
         }
-        _ => (String::new(), url),
+        _ => url,
     };
     // Trimmed first, so the last segment is judged as it will be shown.
     let path = rest.split(['?', '#']).next().unwrap_or("").trim_end();
-    let mut redacted = prefix;
     let mut first = true;
     for segment in path.split(['/', '\\']) {
         if !first {
-            redacted.push('/');
+            out.push('/');
         }
         first = false;
-        redacted.push_str(if looks_secret(segment) {
+        out.push_str(if looks_secret(segment) {
             HIDDEN
         } else {
             segment
         });
     }
     // What was trimmed off the input may now end the output.
-    redacted.trim_end().to_string()
+    let trimmed_len = out[start_len..].trim_end().len();
+    out.truncate(start_len + trimmed_len);
 }
 
 fn is_scheme(scheme: &str) -> bool {
@@ -69,18 +78,31 @@ fn looks_secret(segment: &str) -> bool {
     if segment.contains(['@', ':', ';', '=']) {
         return true;
     }
-    let hex = segment.chars().filter(char::is_ascii_hexdigit).count();
-    if hex >= 32
-        && segment
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | '.'))
-    {
+    if segment.len() < 16 {
+        return false;
+    }
+    let mut hex_count = 0usize;
+    let mut all_hex_or_sep = true;
+    for c in segment.chars() {
+        if c.is_ascii_hexdigit() {
+            hex_count += 1;
+        } else if !matches!(c, '-' | '.') {
+            all_hex_or_sep = false;
+        }
+    }
+    if hex_count >= 32 && all_hex_or_sep {
         return true;
     }
     segment.split(|c: char| !c.is_alphanumeric()).any(|run| {
-        run.chars().count() >= 16
-            && run.chars().any(char::is_numeric)
-            && run.chars().any(char::is_alphabetic)
+        let mut len = 0usize;
+        let mut has_num = false;
+        let mut has_alpha = false;
+        for c in run.chars() {
+            len += 1;
+            has_num |= c.is_numeric();
+            has_alpha |= c.is_alphabetic();
+        }
+        len >= 16 && has_num && has_alpha
     })
 }
 
@@ -92,48 +114,67 @@ pub fn sanitize_diagnostic_text(text: &str) -> String {
         let (line, newline) = chunk
             .strip_suffix('\n')
             .map_or((chunk, ""), |stripped| (stripped, "\n"));
-        out.push_str(&sanitize_line(line));
+        sanitize_line_into(line, &mut out);
         out.push_str(newline);
     }
     out
 }
 
-fn sanitize_line(line: &str) -> String {
-    let needle = "authorization:";
-    if let Some(idx) = line
-        .as_bytes()
-        .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
-        && line.is_char_boundary(idx + needle.len())
-    {
-        let prefix = sanitize_tokens(&line[..idx + needle.len()]);
-        return format!("{prefix} [redacted]");
+fn find_authorization_header_end(line: &str) -> Option<usize> {
+    const NEEDLE: &[u8] = b"authorization";
+    let bytes = line.as_bytes();
+    let mut offset = 0;
+    while offset + NEEDLE.len() < bytes.len() {
+        let rel = bytes[offset..]
+            .windows(NEEDLE.len())
+            .position(|window| window.eq_ignore_ascii_case(NEEDLE))?;
+        let after_word = offset + rel + NEEDLE.len();
+        if line.is_char_boundary(after_word) {
+            let rest = &line[after_word..];
+            if let Some(after_colon) = rest.strip_prefix(':') {
+                return Some(line.len() - after_colon.len());
+            }
+            if let Some(after_quote) = rest.strip_prefix('"')
+                && let Some(after_colon) = after_quote
+                    .trim_start_matches([' ', '\t'])
+                    .strip_prefix(':')
+            {
+                return Some(line.len() - after_colon.len());
+            }
+        }
+        offset = after_word;
     }
-
-    sanitize_tokens(line)
+    None
 }
 
-fn sanitize_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+fn sanitize_line_into(line: &str, out: &mut String) {
+    if let Some(header_end) = find_authorization_header_end(line) {
+        sanitize_tokens_into(&line[..header_end], out);
+        out.push_str(" [redacted]");
+        return;
+    }
+
+    sanitize_tokens_into(line, out);
+}
+
+fn sanitize_tokens_into(text: &str, out: &mut String) {
     let mut token_start = 0;
     for (idx, ch) in text.char_indices() {
         if matches!(ch, ' ' | '\t') {
             if token_start < idx {
-                out.push_str(&sanitize_token(&text[token_start..idx]));
+                sanitize_token_into(&text[token_start..idx], out);
             }
             out.push(ch);
             token_start = idx + ch.len_utf8();
         }
     }
     if token_start < text.len() {
-        out.push_str(&sanitize_token(&text[token_start..]));
+        sanitize_token_into(&text[token_start..], out);
     }
-    out
 }
 
-fn sanitize_token(token: &str) -> String {
+fn sanitize_token_into(token: &str, out: &mut String) {
     let mut remaining = token;
-    let mut out = String::with_capacity(token.len());
     while let Some(scheme_idx) = find_url_start(remaining) {
         let prefix = &remaining[..scheme_idx];
         let rest = &remaining[scheme_idx..];
@@ -141,13 +182,12 @@ fn sanitize_token(token: &str) -> String {
         let (raw_url, suffix) = rest.split_at(end);
         let trimmed_url = raw_url.trim_end_matches(['.', ',']);
         let trailing_punct = &raw_url[trimmed_url.len()..];
-        out.push_str(&redact_bare_credentials(prefix, true));
-        out.push_str(&redact_url(trimmed_url));
+        redact_bare_credentials_into(prefix, true, out);
+        redact_url_into(trimmed_url, out);
         out.push_str(trailing_punct);
         remaining = suffix;
     }
-    out.push_str(&redact_bare_credentials(remaining, false));
-    out
+    redact_bare_credentials_into(remaining, false, out);
 }
 
 fn is_bare_credential_delimiter(ch: char) -> bool {
@@ -171,25 +211,24 @@ fn is_bare_credential_delimiter(ch: char) -> bool {
     )
 }
 
-fn redact_bare_credentials(segment: &str, before_url: bool) -> String {
+fn redact_bare_credentials_into(segment: &str, before_url: bool, out: &mut String) {
     if !segment.contains('@') {
-        return segment.to_owned();
+        out.push_str(segment);
+        return;
     }
-    let mut out = String::with_capacity(segment.len());
     let mut chunk_start = 0;
     for (idx, ch) in segment.char_indices() {
         if is_bare_credential_delimiter(ch) {
             if chunk_start < idx {
-                redact_bare_credential_chunk(&segment[chunk_start..idx], false, &mut out);
+                redact_bare_credential_chunk(&segment[chunk_start..idx], false, out);
             }
             out.push(ch);
             chunk_start = idx + ch.len_utf8();
         }
     }
     if chunk_start < segment.len() {
-        redact_bare_credential_chunk(&segment[chunk_start..], before_url, &mut out);
+        redact_bare_credential_chunk(&segment[chunk_start..], before_url, out);
     }
-    out
 }
 
 fn redact_bare_credential_chunk(chunk: &str, before_url: bool, out: &mut String) {
@@ -238,17 +277,17 @@ fn find_url_end(rest: &str) -> usize {
 fn find_url_start(token: &str) -> Option<usize> {
     for (marker_idx, _) in token.match_indices("://") {
         let before = &token[..marker_idx];
-        let scheme_start = before
+        let raw_start = before
             .char_indices()
             .rev()
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
             .map_or(0, |(idx, c)| idx + c.len_utf8());
-        let scheme = &before[scheme_start..];
-        let mut chars = scheme.chars();
-        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        if valid {
-            return Some(scheme_start);
+        let candidate = &before[raw_start..];
+        if let Some(alpha_rel) = candidate.find(|c: char| c.is_ascii_alphabetic()) {
+            let scheme_start = raw_start + alpha_rel;
+            if is_scheme(&before[scheme_start..]) {
+                return Some(scheme_start);
+            }
         }
     }
     None
@@ -511,6 +550,29 @@ mod tests {
         assert!(sanitized_multi.contains("[redacted]@h1.example"));
         assert!(sanitized_multi.contains("[redacted]@[::1]:8080"));
         assert!(sanitized_multi.contains("\"email\":\"alice@example.com\""));
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_urls_after_punctuation_or_digits_and_json_auth() {
+        for raw in [
+            "...https://radio.example/listen/a8f3k29dk3l0qp7z/live?token=secret",
+            "--https://u:pw@radio.example/live?token=secret",
+            "1.https://u:pw@radio.example/live?token=secret",
+        ] {
+            let sanitized = sanitize_diagnostic_text(raw);
+            assert!(!sanitized.contains("secret"), "{sanitized} from {raw}");
+            assert!(!sanitized.contains("u:pw"), "{sanitized} from {raw}");
+            assert!(!sanitized.contains("a8f3k29dk3l0qp7z"), "{sanitized}");
+            assert!(sanitized.contains("https://radio.example/"), "{sanitized}");
+        }
+
+        let json_auth = r#"{"Authorization": "Bearer supersecret123"}"#;
+        let sanitized_auth = sanitize_diagnostic_text(json_auth);
+        assert!(
+            !sanitized_auth.contains("supersecret123"),
+            "{sanitized_auth}"
+        );
+        assert!(sanitized_auth.contains("[redacted]"), "{sanitized_auth}");
     }
 
     #[test]

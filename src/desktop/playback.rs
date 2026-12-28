@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, ScrollStrategy, Window};
+use gpui::{ClipboardItem, Context, ScrollStrategy, Window};
 #[cfg(target_os = "linux")]
 use radio_slate::infrastructure::MprisCommand;
 use radio_slate::{
@@ -62,6 +62,7 @@ impl Desktop {
         } else {
             // A timer left running would cut off whatever plays next.
             self.set_sleep_timer_minutes(0, cx);
+            self.last_track_revision = 0;
             self.last_raw_track = None;
             self.now_playing = None;
             self.artwork_manager.clear_album_art();
@@ -86,6 +87,7 @@ impl Desktop {
 
     pub(super) fn play_station(&mut self, station: &Station, cx: &mut Context<Self>) {
         self.sound_change_due = None;
+        self.last_track_revision = 0;
         self.last_raw_track = None;
         self.now_playing = None;
         self.artwork_manager.clear_album_art();
@@ -125,6 +127,9 @@ impl Desktop {
         if self.tab == Tab::Recent && !self.rows.iter().any(|s| s.url == station.url) {
             self.filter(cx);
         }
+        if self.rail_scope == super::RailScope::Recent {
+            self.refresh_rail_rows(cx);
+        }
     }
 
     pub(super) fn record_playback_error(&mut self, error: &PlaybackError) {
@@ -158,20 +163,30 @@ impl Desktop {
     }
 
     pub(super) fn sync_track(&mut self, cx: &mut Context<Self>) {
-        let raw = if self.player.active() {
-            self.player.current_track_raw()
-        } else {
-            None
-        };
+        if !self.player.active() {
+            if self.last_raw_track.is_none() && self.now_playing.is_none() {
+                return;
+            }
+            self.last_track_revision = 0;
+            self.last_raw_track = None;
+            self.now_playing = None;
+            self.artwork_manager.clear_album_art();
+            self.sync_media_controls();
+            cx.notify();
+            return;
+        }
+        let revision = self.player.track_revision();
+        if revision != 0 && revision == self.last_track_revision {
+            return;
+        }
+        self.last_track_revision = revision;
+
+        let raw = self.player.current_track_raw();
         if raw == self.last_raw_track {
             return;
         }
         self.last_raw_track = raw;
-        let track = if self.player.active() {
-            self.player.current_track()
-        } else {
-            None
-        };
+        let track = self.player.current_track();
         if track == self.now_playing {
             return;
         }
@@ -193,6 +208,36 @@ impl Desktop {
             self.artwork_manager.clear_album_art();
         }
         self.sync_media_controls();
+        cx.notify();
+    }
+
+    pub(crate) fn copy_current_track(&mut self, cx: &mut Context<Self>) {
+        let Some(label) = self.now_playing.as_ref().and_then(|track| {
+            track
+                .title
+                .as_deref()
+                .map(|title| format_track_label(track.artist.as_deref(), title))
+        }) else {
+            return;
+        };
+        self.copy_track_label(label, cx);
+    }
+
+    pub(super) fn copy_heard_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(label) = self
+            .app_state
+            .heard_tracks
+            .get(index)
+            .map(|track| format_track_label(track.artist.as_deref(), &track.title))
+        else {
+            return;
+        };
+        self.copy_track_label(label, cx);
+    }
+
+    fn copy_track_label(&mut self, label: String, cx: &mut Context<Self>) {
+        self.set_notice(format!("Copied “{label}”."));
+        cx.write_to_clipboard(ClipboardItem::new_string(label));
         cx.notify();
     }
 
@@ -332,7 +377,12 @@ impl Desktop {
         let remaining = self.sleep_timer.remaining(now).map(|d| d.as_secs());
         if remaining != self.sleep_remaining_secs {
             self.sleep_remaining_secs = remaining;
-            cx.notify();
+            if self.tab == Tab::NowPlaying
+                || (self.tab == Tab::Settings
+                    && self.settings_view == super::settings::SettingsView::Audio)
+            {
+                cx.notify();
+            }
         }
     }
 
@@ -366,5 +416,12 @@ impl Desktop {
         }
         self.sync_media_controls();
         cx.notify();
+    }
+}
+
+fn format_track_label(artist: Option<&str>, title: &str) -> String {
+    match artist {
+        Some(artist) => format!("{artist} - {title}"),
+        None => title.to_owned(),
     }
 }

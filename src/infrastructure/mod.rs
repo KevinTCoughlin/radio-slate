@@ -1,5 +1,11 @@
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 pub mod audio_player;
 pub mod curl_playlist;
+
+pub(crate) fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 pub mod diagnostics;
 pub mod import_export;
 pub mod in_memory_store;

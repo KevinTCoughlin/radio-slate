@@ -3,14 +3,53 @@
 Changes that people who use ShoutKit or Radio Slate will notice. Versions
 follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.5.1 (2026-12-27)
 
 ### Changed
 
+- Faster station library startup, bulk imports, directory searches, audio-level
+  analysis, and station switching across the CLI, core library, and ShoutKit
+  desktop app, with lower idle polling overhead and cleaner artwork memory
+  handling when closing the window.
+- Opening Settings loads audio backend checks and startup-item status in the
+  background instead of pausing the window.
+
+### Fixed
+
+- Diagnostic logs now also redact credentials placed before a URL, URLs
+  preceded by punctuation or prefixes, and JSON `Authorization` headers.
+- Streams whose combined title field contains only repeated separators (such as
+  `" - - "`) now fall back to separate track and artist tags.
+- Station names containing numbers or status words no longer trigger misleading
+  playback error hints, and switching stations cancels pending `mpv` IPC
+  retries immediately.
+
+## 0.5.0 (2026-12-27)
+
+### Added
+
+- A persistent left sidebar for switching views and tuning Saved, Recent or
+  featured Picks stations from anywhere in ShoutKit, with a quick filter,
+  one-click playlist import and a theme switcher.
+- Copy Track and Apple Music links on Now Playing when a station announces a
+  song, and country and bitrate details on stations where known.
+
+### Changed
+
+- Inverted the ShoutKit window: navigation and your station dial now sit in a
+  left rail, Now Playing is a calm centered stage on the right, and a compact
+  player bar docks at the bottom while browsing Discover, Library, Recent or
+  Settings, using a warmer light and dark palette.
 - Downloads are smaller, and so are the installed apps.
 - The Linux downloads are now `.tar.xz` files, which are smaller still.
-  ShoutKit 0.4.0 on Linux cannot install them itself, so get the next version
-  from the release page.
+  ShoutKit 0.4.0 on Linux cannot install them itself, so get 0.5.0 from the
+  release page.
+
+### Fixed
+
+- Streams that send a blank or separator-only combined title field now fall
+  back to separate track and artist tags.
+- Saving stations keeps distinct numeric suffixes in station IDs.
 
 ## 0.4.0 (2026-12-26)
 

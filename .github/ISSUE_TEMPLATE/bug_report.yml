@@ -21,7 +21,7 @@ body:
     attributes:
       label: ShoutKit version
       description: Version shown in **Settings > About**, or in the name of the file you downloaded.
-      placeholder: 0.4.0
+      placeholder: 0.5.1
     validations:
       required: true
 

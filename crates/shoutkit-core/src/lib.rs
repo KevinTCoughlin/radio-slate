@@ -2,8 +2,8 @@
 //!
 //! Intentionally depends only on `std`, `serde`, `serde_json`, and `url` —
 //! never on GPUI, GTK, `mpv`, `curl`, or OS-specific APIs — so `radio-slate`
-//! (CLI, tray, ShoutKit GPUI) and mobile clients (iOS Swift & Android Kotlin
-//! via `shoutkit-core-ffi`) share one tested implementation.
+//! (CLI, tray, ShoutKit GPUI) and ShoutKit mobile clients share one tested
+//! specification and golden test corpus.
 
 #![cfg_attr(
     test,

@@ -244,15 +244,20 @@ pub fn detect_audio_backends() -> String {
 
 #[cfg(target_os = "macos")]
 fn os_version_detail() -> Option<String> {
-    let output = background_command("/usr/bin/sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!version.is_empty()).then(|| format!("macOS {version}"))
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let output = background_command("/usr/bin/sw_vers")
+                .arg("-productVersion")
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            (!version.is_empty()).then(|| format!("macOS {version}"))
+        })
+        .clone()
 }
 
 #[cfg(not(target_os = "macos"))]

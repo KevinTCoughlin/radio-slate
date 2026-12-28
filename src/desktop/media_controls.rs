@@ -85,9 +85,36 @@ fn window_hwnd(_window: &Window) -> Option<*mut c_void> {
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LastMediaSync {
+    active: bool,
+    station_name: String,
+    track_artist: Option<String>,
+    track_title: Option<String>,
+    cover_url: Option<String>,
+}
+
+impl LastMediaSync {
+    fn matches(
+        &self,
+        active: bool,
+        station_name: &str,
+        track_artist: Option<&str>,
+        track_title: Option<&str>,
+        cover_url: Option<&str>,
+    ) -> bool {
+        self.active == active
+            && self.station_name == station_name
+            && self.track_artist.as_deref() == track_artist
+            && self.track_title.as_deref() == track_title
+            && self.cover_url.as_deref() == cover_url
+    }
+}
+
 pub(crate) struct SystemMediaControls {
     controls: MediaControls,
     rx: mpsc::Receiver<MediaCommand>,
+    last_sync: Option<LastMediaSync>,
 }
 
 impl SystemMediaControls {
@@ -120,7 +147,11 @@ impl SystemMediaControls {
             return None;
         }
         tracing::debug!("initialized native OS media controls");
-        Some(Self { controls, rx })
+        Some(Self {
+            controls,
+            rx,
+            last_sync: None,
+        })
     }
 
     pub(crate) fn try_recv(&self) -> impl Iterator<Item = MediaCommand> + '_ {
@@ -135,6 +166,11 @@ impl SystemMediaControls {
         track_title: Option<&str>,
         cover_url: Option<&str>,
     ) {
+        if self.last_sync.as_ref().is_some_and(|last| {
+            last.matches(active, station_name, track_artist, track_title, cover_url)
+        }) {
+            return;
+        }
         let playback = if active {
             MediaPlayback::Playing { progress: None }
         } else {
@@ -158,9 +194,17 @@ impl SystemMediaControls {
         if let Err(error) = self.controls.set_metadata(metadata) {
             tracing::debug!(%error, "failed to update OS media metadata");
         }
+        self.last_sync = Some(LastMediaSync {
+            active,
+            station_name: station_name.to_owned(),
+            track_artist: track_artist.map(str::to_owned),
+            track_title: track_title.map(str::to_owned),
+            cover_url: cover_url.map(str::to_owned),
+        });
     }
 
     pub(crate) fn detach(&mut self) {
+        self.last_sync = None;
         let _ = self.controls.set_playback(MediaPlayback::Stopped);
         let _ = self.controls.detach();
     }

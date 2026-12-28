@@ -15,14 +15,14 @@ use std::{
     hash::{BuildHasher, RandomState},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::audio_player::recover_lock;
+use super::recover_lock;
 use crate::core::playback::{EqualizerPreset, mpv_audio_filter};
 
 /// mpv opens its endpoint a moment after it starts.
@@ -107,9 +107,52 @@ pub(super) struct RunningSound {
     control: Option<Control>,
 }
 
+struct CancelSignal {
+    cancelled: Mutex<bool>,
+    notify: Condvar,
+}
+
+impl CancelSignal {
+    fn new() -> Self {
+        Self {
+            cancelled: Mutex::new(false),
+            notify: Condvar::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        *recover_lock(&self.cancelled) = true;
+        self.notify.notify_all();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        *recover_lock(&self.cancelled)
+    }
+
+    /// Sleep up to `delay`, waking immediately if cancelled. Returns `true` if cancelled.
+    fn wait_for(&self, delay: Duration) -> bool {
+        let guard = recover_lock(&self.cancelled);
+        if *guard {
+            return true;
+        }
+        let (guard, _) = self
+            .notify
+            .wait_timeout(guard, delay)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard
+    }
+}
+
 struct Control {
     changes: mpsc::Sender<Sound>,
+    cancel: Arc<CancelSignal>,
     _endpoint: Endpoint,
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 impl RunningSound {
@@ -125,16 +168,19 @@ impl RunningSound {
     pub fn controlled(sound: Sound, endpoint: Endpoint) -> Self {
         let mut running = Self::fixed(sound);
         let (changes, received) = mpsc::channel();
+        let cancel = Arc::new(CancelSignal::new());
+        let worker_cancel = Arc::clone(&cancel);
         let path = endpoint.path.clone();
         let applied = Arc::clone(&running.applied);
-        // The thread ends when `changes` is dropped. mpv is gone by then, so
-        // an exchange under way fails instead of holding it up.
+        // The thread ends when `changes` is dropped and `cancel` wakes any
+        // in-progress socket connect retry immediately.
         running.control = std::thread::Builder::new()
             .name("mpv-control".to_string())
-            .spawn(move || apply_changes(&path, &received, &applied))
+            .spawn(move || apply_changes(&path, &received, &applied, &worker_cancel))
             .ok()
             .map(|_| Control {
                 changes,
+                cancel,
                 _endpoint: endpoint,
             });
         running
@@ -153,8 +199,16 @@ impl RunningSound {
     }
 }
 
-fn apply_changes(path: &Path, changes: &mpsc::Receiver<Sound>, applied: &Mutex<Option<Sound>>) {
+fn apply_changes(
+    path: &Path,
+    changes: &mpsc::Receiver<Sound>,
+    applied: &Mutex<Option<Sound>>,
+    cancel: &CancelSignal,
+) {
     while let Ok(next) = changes.recv() {
+        if cancel.is_cancelled() {
+            return;
+        }
         // Dragging the volume sends many; only the last one matters.
         let sound = changes.try_iter().last().unwrap_or(next);
         let current = *recover_lock(applied);
@@ -163,7 +217,11 @@ fn apply_changes(path: &Path, changes: &mpsc::Receiver<Sound>, applied: &Mutex<O
         }
         // A connection per change: mpv sends events to every open one, and
         // nobody would read them between changes.
-        let result = connect(path).and_then(|stream| exchange(&stream, &commands(current, sound)));
+        let result =
+            connect(path, cancel).and_then(|stream| exchange(&stream, &commands(current, sound)));
+        if cancel.is_cancelled() {
+            return;
+        }
         if let Err(error) = &result {
             tracing::debug!(%error, "mpv did not take a sound change");
         }
@@ -207,12 +265,23 @@ fn open(path: &Path) -> io::Result<Stream> {
         .open(path)
 }
 
-fn connect(path: &Path) -> io::Result<Stream> {
+fn connect(path: &Path, cancel: &CancelSignal) -> io::Result<Stream> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         match open(path) {
-            Err(_) if Instant::now() < deadline => std::thread::sleep(CONNECT_RETRY),
-            result => return result,
+            Ok(stream) => return Ok(stream),
+            Err(err) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(err);
+                }
+                if cancel.wait_for(remaining.min(CONNECT_RETRY)) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+            }
         }
     }
 }
@@ -225,12 +294,16 @@ struct Reply {
 
 /// Send `commands` and wait until mpv has confirmed each of them.
 fn exchange(mut stream: &Stream, commands: &[Value]) -> io::Result<()> {
-    let mut request = String::new();
+    let mut request = Vec::with_capacity(commands.len() * 64);
     for (id, command) in (1_u64..).zip(commands) {
-        request += &json!({ "command": command, "request_id": id }).to_string();
-        request.push('\n');
+        serde_json::to_writer(
+            &mut request,
+            &json!({ "command": command, "request_id": id }),
+        )
+        .map_err(io::Error::other)?;
+        request.push(b'\n');
     }
-    stream.write_all(request.as_bytes())?;
+    stream.write_all(&request)?;
 
     let deadline = Instant::now() + REPLY_TIMEOUT;
     let mut reader = BufReader::new(stream);

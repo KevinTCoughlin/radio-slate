@@ -73,16 +73,141 @@ pub fn featured() -> Result<Vec<Station>> {
     .collect()
 }
 
-pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StationMeta {
+    pub(crate) country_code: Option<String>,
+    pub(crate) bitrate_kbps: Option<u32>,
+}
+
+pub(crate) fn featured_meta() -> Vec<(String, StationMeta)> {
+    [
+        (
+            "https://stream.radioparadise.com/mp3-192",
+            Some("US"),
+            Some(192),
+        ),
+        (
+            "https://stream-relay-geo.ntslive.net/stream",
+            Some("GB"),
+            None,
+        ),
+        (
+            "https://stream.srg-ssr.ch/m/rsj/mp3_128",
+            Some("CH"),
+            Some(128),
+        ),
+        ("https://stream.wqxr.org/wqxr", Some("US"), None),
+        ("https://stream.wbez.org/wbez128.mp3", Some("US"), Some(128)),
+        (
+            "https://stream.radioparadise.com/mellow-192",
+            Some("US"),
+            Some(192),
+        ),
+        ("https://stream.wqxr.org/q2", Some("US"), None),
+        (
+            "https://stream-relay-geo.ntslive.net/stream2",
+            Some("GB"),
+            None,
+        ),
+    ]
+    .into_iter()
+    .map(|(url, country, bitrate)| {
+        (
+            url.to_owned(),
+            StationMeta {
+                country_code: country.map(str::to_owned),
+                bitrate_kbps: bitrate,
+            },
+        )
+    })
+    .collect()
+}
+
+fn ends_with_ascii_ci(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text
+            .as_bytes()
+            .get(text.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix.as_bytes()))
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+pub(crate) fn stream_codec_hint(raw_url: &str) -> Option<&'static str> {
+    let trimmed = raw_url.trim();
+    let without_suffix = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let after_scheme = radio_slate::core::directory::strip_http_scheme(without_suffix)?;
+    let path_start = after_scheme.find(['/', '\\'])?;
+    let path = &after_scheme[path_start..];
+    if ends_with_ascii_ci(path, ".m3u8") {
+        Some("HLS")
+    } else if [".pls", ".m3u", ".xspf", ".asx", ".wax", ".wvx"]
+        .iter()
+        .any(|ext| ends_with_ascii_ci(path, ext))
+    {
+        Some("PLAYLIST")
+    } else if ends_with_ascii_ci(path, ".flac")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "flac"))
+    {
+        Some("FLAC")
+    } else if ends_with_ascii_ci(path, ".opus")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "opus"))
+    {
+        Some("OPUS")
+    } else if ends_with_ascii_ci(path, ".ogg")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "vorbis"))
+    {
+        Some("OGG")
+    } else if ends_with_ascii_ci(path, ".aac")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "aac"))
+    {
+        Some("AAC")
+    } else if ends_with_ascii_ci(path, ".mp3")
+        || path.split('/').any(|seg| contains_ascii_ci(seg, "mp3"))
+    {
+        Some("MP3")
+    } else {
+        None
+    }
+}
+
+pub(super) type ParsedStations = (Vec<Station>, Vec<(String, StationMeta)>);
+
+pub(super) fn parse_stations_with_meta(bytes: &[u8]) -> Result<ParsedStations> {
     let entries = parse_radio_browser_stations(bytes, 50)?;
-    Ok(entries
-        .into_iter()
-        .filter_map(|item| {
-            Station::new(&item.name, &item.url, &item.genre)
-                .ok()
-                .map(|s| s.with_favicon(item.favicon.as_deref()))
-        })
-        .collect())
+    let mut stations = Vec::with_capacity(entries.len());
+    let mut meta = Vec::with_capacity(entries.len());
+    for item in entries {
+        if let Ok(station) = Station::new(&item.name, &item.url, &item.genre)
+            .map(|s| s.with_favicon(item.favicon.as_deref()))
+        {
+            if item.country_code.is_some() || item.bitrate.is_some() {
+                meta.push((
+                    station.url.clone(),
+                    StationMeta {
+                        country_code: item.country_code,
+                        bitrate_kbps: item.bitrate,
+                    },
+                ));
+            }
+            stations.push(station);
+        }
+    }
+    Ok((stations, meta))
+}
+
+#[cfg(test)]
+pub(super) fn parse_stations(bytes: &[u8]) -> Result<Vec<Station>> {
+    parse_stations_with_meta(bytes).map(|(stations, _)| stations)
 }
 
 /// Own the process, not just the task waiting for its result.
@@ -169,6 +294,52 @@ mod tests {
         assert_eq!(stations[0].url, "https://example.com/play");
         assert_eq!(stations[0].genre, "jazz");
         assert_eq!(stations[1].genre, "Radio");
+        Ok(())
+    }
+
+    #[test]
+    fn parses_station_metadata_and_stream_hints() -> Result<()> {
+        let (stations, meta) = parse_stations_with_meta(
+            br#"[
+                {"name":"Radio Swiss Jazz","tags":"jazz","url":"https://stream.srg-ssr.ch/m/rsj/mp3_128","countrycode":"ch","bitrate":128},
+                {"name":"No Meta","tags":"rock","url":"https://example.test/live.aac"}
+            ]"#,
+        )?;
+        assert_eq!(stations.len(), 2);
+        assert_eq!(meta.len(), 1);
+        assert_eq!(meta[0].0, "https://stream.srg-ssr.ch/m/rsj/mp3_128");
+        assert_eq!(meta[0].1.country_code.as_deref(), Some("CH"));
+        assert_eq!(meta[0].1.bitrate_kbps, Some(128));
+
+        assert_eq!(
+            stream_codec_hint("https://example.test/live.m3u8"),
+            Some("HLS")
+        );
+        assert_eq!(
+            stream_codec_hint("https://example.test/listen.pls"),
+            Some("PLAYLIST")
+        );
+        assert_eq!(
+            stream_codec_hint("https://example.test/stream/flac"),
+            Some("FLAC")
+        );
+        assert_eq!(
+            stream_codec_hint("https://example.test/live.opus"),
+            Some("OPUS")
+        );
+        assert_eq!(
+            stream_codec_hint("https://example.test/live.ogg"),
+            Some("OGG")
+        );
+        assert_eq!(
+            stream_codec_hint("https://example.test/kexp160.aac"),
+            Some("AAC")
+        );
+        assert_eq!(
+            stream_codec_hint("https://stream.radioparadise.com/mp3-192"),
+            Some("MP3")
+        );
+        assert_eq!(stream_codec_hint("https://example.test/stream"), None);
         Ok(())
     }
 }

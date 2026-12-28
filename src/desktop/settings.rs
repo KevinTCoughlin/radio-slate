@@ -1,25 +1,27 @@
 use gpui::{
-    Context, Div, ElementId, FontWeight, Menu, MenuItem, Role, SharedString, Stateful,
-    SystemMenuType, div, prelude::*, px,
+    ClipboardItem, Context, Div, ElementId, FontWeight, Menu, MenuItem, Role, SharedString,
+    Stateful, SystemMenuType, Window, div, prelude::*, px,
 };
 use gpui_component::{Sizable, spinner::Spinner, switch::Switch};
 use gpui_kit_assets::IconName as Icon;
 use radio_slate::{
-    application::HistoryScope,
+    application::{DisplayableAlert, HistoryScope},
     config::AppearanceMode,
     core::playback::{EqualizerPreset, SleepTimer},
-    infrastructure::{UpdateCheckState, log_file_path},
+    infrastructure::{UpdateCheckState, detect_audio_backends, log_file_path},
 };
 
-#[cfg(target_os = "macos")]
 use super::login_item;
 use super::{
     CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
     MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
     OpenSourceCode, PreviousStation, QuitApp, ReportIssue, RevealLogFile, ShowAllApps,
-    ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit, ToggleGlass, TogglePlayback,
-    ToggleSaved, ToggleTitlebar, ZoomWindow,
-    view::{FOCUS, Palette, button, column, focus_ring, icon, pill, row, tab_button, text},
+    ShowDiscover, ShowLibrary, ShowNowPlaying, ShowRecent, SupportShoutKit, Tab, ToggleGlass,
+    TogglePlayback, ToggleSaved, ToggleTitlebar, ZoomWindow,
+    view::{
+        FOCUS, Palette, button, column, focus_ring, icon, pill, row, segmented_option,
+        segmented_track, text,
+    },
 };
 
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/KevinTCoughlin/radio-slate";
@@ -165,9 +167,10 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         "Reveal Log File"
     };
     let mut view = vec![
+        MenuItem::action("Now Playing", ShowNowPlaying),
         MenuItem::action("Discover", ShowDiscover),
-        MenuItem::action("Recent", ShowRecent),
         MenuItem::action("Library", ShowLibrary),
+        MenuItem::action("Recent", ShowRecent),
         MenuItem::separator(),
         MenuItem::action("Translucent Window", ToggleGlass),
     ];
@@ -305,10 +308,11 @@ fn card(palette: Palette, content: Div) -> Div {
 fn chip_button(
     palette: Palette,
     id: impl Into<ElementId>,
-    label: String,
+    label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
-    pill(palette, id, &label, active)
+    let label = label.into();
+    pill(palette, id, label.clone(), active)
         .h(px(30.))
         .when(!active, |b| b.bg(palette.chip))
         .child(label)
@@ -317,11 +321,12 @@ fn chip_button(
 fn icon_chip_button(
     palette: Palette,
     id: impl Into<ElementId>,
-    label: String,
+    label: impl Into<SharedString>,
     glyph: Icon,
     active: bool,
 ) -> Stateful<Div> {
-    pill(palette, id, &label, active)
+    let label = label.into();
+    pill(palette, id, label.clone(), active)
         .h(px(30.))
         .when(!active, |b| b.bg(palette.chip))
         .child(icon(glyph, 13.))
@@ -428,6 +433,107 @@ pub(crate) fn version_label() -> String {
 }
 
 impl Desktop {
+    pub(crate) fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
+        let next = !self.launch_at_login;
+        match login_item::set_enabled(next) {
+            Ok(enabled) => {
+                self.launch_at_login = enabled;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "launch-at-login update failed");
+                self.launch_at_login = login_item::is_enabled();
+                self.set_last_error(format!("Launch on login failed: {error}"));
+                if cfg!(target_os = "macos") {
+                    self.alert = Some(DisplayableAlert::LoginItemNeedsApproval {
+                        details: Some(error.to_string()),
+                    });
+                } else {
+                    self.set_operation_error(
+                        "Change Open at Login",
+                        "Check your system's startup settings.",
+                        &error,
+                    );
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_settings(
+        &mut self,
+        view: SettingsView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Moving between settings tabs leaves the pressed tab on screen; every
+        // other way in or out removes whatever had the focus.
+        let between_tabs = self.tab == Tab::Settings
+            && self.settings_view != SettingsView::Licenses
+            && view != SettingsView::Licenses;
+        self.set_search_aside(cx);
+        if self.tab != Tab::Settings {
+            self.clear_transient_alert();
+        }
+        if view == SettingsView::Diagnostics {
+            if self.player_label.is_empty() {
+                self.player_label = "Checking…".to_owned();
+            }
+            cx.spawn(async move |this, cx| {
+                let label = cx
+                    .background_executor()
+                    .spawn(async { detect_audio_backends() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.player_label != label {
+                        this.player_label = label;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if view == SettingsView::General {
+            cx.spawn(async move |this, cx| {
+                let enabled = cx
+                    .background_executor()
+                    .spawn(async { login_item::is_enabled() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.launch_at_login != enabled {
+                        this.launch_at_login = enabled;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.tab = Tab::Settings;
+        self.settings_view = view;
+        self.settings_scroll.scroll_to_item(0);
+        if between_tabs {
+            self.settle_focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn select_license(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < BUNDLED_LICENSES.len() {
+            self.selected_license = index;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_selected_license(&mut self, cx: &mut Context<Self>) {
+        let license = BUNDLED_LICENSES
+            .get(self.selected_license)
+            .unwrap_or(&BUNDLED_LICENSES[0]);
+        cx.write_to_clipboard(ClipboardItem::new_string(license.text.to_owned()));
+        self.set_notice(format!("Copied the {} license.", license.spdx));
+        cx.notify();
+    }
+
     pub(super) fn settings_panel(&self, cx: &Context<Self>) -> Div {
         if self.settings_view == SettingsView::Licenses {
             return self.licenses_panel(cx);
@@ -442,29 +548,17 @@ impl Desktop {
             SettingsView::Licenses => unreachable!("handled above"),
         };
 
-        let mut tab_bar = row()
+        let mut tab_bar = segmented_track(palette)
             .id("settings-tablist")
-            .gap_1p5()
+            .self_start()
             .flex_wrap()
             .role(Role::TabList);
         for (idx, &(view, label, glyph)) in SettingsView::TABS.iter().enumerate() {
             let active = self.settings_view == view;
             tab_bar = tab_bar.child(
-                tab_button(("settings-tab", idx), label, active)
-                    .h(px(30.))
+                segmented_option(palette, ("settings-tab", idx), label, active)
+                    .h(px(28.))
                     .px_3()
-                    .gap_1p5()
-                    .bg(if active {
-                        palette.active_bg
-                    } else {
-                        palette.surface
-                    })
-                    .border_1()
-                    .border_color(palette.border)
-                    .when(active, |b| b.border_color(palette.accent))
-                    .when(!active, |b| b.hover(move |s| s.bg(palette.hover)))
-                    .text_xs()
-                    .text_color(if active { palette.accent } else { palette.text })
                     .child(icon(glyph, 13.))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -473,32 +567,16 @@ impl Desktop {
             );
         }
 
-        column()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .child(
-                div()
-                    .id("settings-heading")
-                    .role(Role::Heading)
-                    .aria_level(1)
-                    .aria_label("Settings")
-                    .px_3()
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(palette.text)
-                    .child("Settings"),
-            )
-            .child(tab_bar)
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_scroll)
-                    .child(body),
-            )
+        column().flex_1().min_h_0().gap_3().child(tab_bar).child(
+            div()
+                .id("settings-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .overflow_y_scroll()
+                .track_scroll(&self.settings_scroll)
+                .child(body),
+        )
     }
 
     fn settings_general_pane(&self, cx: &Context<Self>) -> Div {
@@ -1429,6 +1507,7 @@ impl Desktop {
                     .id("licenses-scroll")
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .overflow_y_scroll()
                     .track_scroll(&self.license_scroll)
                     .child(body),
@@ -1467,6 +1546,10 @@ mod tests {
         assert!(app_items.contains(&"Quit ShoutKit"));
 
         let view_items = action_names(&menus[2]);
+        assert!(view_items.contains(&"Now Playing"));
+        assert!(view_items.contains(&"Discover"));
+        assert!(view_items.contains(&"Library"));
+        assert!(view_items.contains(&"Recent"));
         assert!(view_items.contains(&"Translucent Window"));
         assert_eq!(
             view_items.contains(&"Show or Hide Title Bar"),

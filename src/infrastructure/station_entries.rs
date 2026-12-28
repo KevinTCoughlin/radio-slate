@@ -1,9 +1,10 @@
 //! Reading a station list one entry at a time, so that one bad entry in the
 //! library file or in an import does not lose every other station.
 
+use serde::Deserialize;
 use serde_json::Value;
 
-use crate::domain::Station;
+use crate::domain::{Station, StationId};
 
 /// Longest name or id quoted in a [`SkippedEntry`] label, in characters.
 const MAX_LABEL_CHARS: usize = 60;
@@ -51,6 +52,45 @@ pub(crate) fn station_from_json(index: usize, value: Value) -> Result<Station, S
     // the single entry rather than the file.
     let mut station: Station = serde_json::from_value(value)
         .map_err(|error| SkippedEntry::new(entry.clone(), error.to_string()))?;
+    station.normalize();
+    station
+        .validate()
+        .map_err(|reason| SkippedEntry::new(entry, reason))?;
+    Ok(station)
+}
+
+#[derive(Deserialize)]
+struct FavoriteEntry {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "streamURL", default)]
+    stream_url: Option<String>,
+    #[serde(default)]
+    genre: String,
+    #[serde(rename = "artworkURL", default)]
+    artwork_url: Option<String>,
+}
+
+/// Entry `index` (0-based) of a ShoutKit `favorites` backup document
+/// (`schemaVersion: 1`) as a station: deserialized from the shared mobile and
+/// desktop schema, trimmed with [`Station::normalize`] and validated.
+pub(crate) fn favorite_from_json(index: usize, value: Value) -> Result<Station, SkippedEntry> {
+    let entry = json_entry_label(index, &value);
+    let favorite: FavoriteEntry = serde_json::from_value(value)
+        .map_err(|error| SkippedEntry::new(entry.clone(), error.to_string()))?;
+    let genre = if favorite.genre.trim().is_empty() {
+        "imported".to_owned()
+    } else {
+        favorite.genre
+    };
+    let mut station = Station {
+        id: StationId::new(favorite.id.trim()),
+        name: favorite.name,
+        url: favorite.stream_url.unwrap_or_default(),
+        genre,
+        favicon: favorite.artwork_url,
+    };
     station.normalize();
     station
         .validate()

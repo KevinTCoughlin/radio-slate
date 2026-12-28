@@ -8,14 +8,17 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_component::Root;
-use radio_slate::{config::FileStore, domain::Station};
+use radio_slate::{
+    config::{AppConfig, FileStore},
+    domain::Station,
+};
 
 use super::{
     CheckForUpdates, CloseWindow, Desktop, ExportDiagnostics, HideApp, HideOtherApps,
     MinimizeWindow, NextStation, OpenAbout, OpenLicenses, OpenRadioBrowser, OpenSettings,
     OpenSourceCode, PreviousStation, QuitApp, ReportIssue, RevealLogFile, ShowAllApps,
-    ShowDiscover, ShowLibrary, ShowRecent, SupportShoutKit, Tab, ToggleGlass, TogglePlayback,
-    ToggleSaved, ToggleTitlebar, ZoomWindow,
+    ShowDiscover, ShowLibrary, ShowNowPlaying, ShowRecent, SupportShoutKit, Tab, ToggleGlass,
+    TogglePlayback, ToggleSaved, ToggleTitlebar, ZoomWindow,
     appearance::{apply_theme, resolve_is_dark, window_appearance_override},
     library::reload_library_or_fallback,
     settings::{
@@ -32,7 +35,6 @@ impl Global for DesktopWindow {}
 #[derive(Clone)]
 pub(super) struct AppLaunchContext {
     pub(super) path: PathBuf,
-    pub(super) library: Vec<Station>,
     pub(super) featured: Vec<Station>,
 }
 
@@ -61,13 +63,13 @@ pub(crate) fn run_with_close_policy(
     });
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
-        let initial_config = FileStore::from_env().load_config_or_default();
+        let store = FileStore::from_env();
+        let (initial_config, config_warning) = store.load_config_with_warning();
         cx.set_window_appearance(window_appearance_override(initial_config.appearance));
         let initial_dark = resolve_is_dark(initial_config.appearance, cx.window_appearance());
         apply_theme(initial_dark, None, cx);
         cx.set_global(AppLaunchContext {
             path: path.clone(),
-            library: library.clone(),
             featured: featured.clone(),
         });
         register_menu_actions(cx);
@@ -78,7 +80,16 @@ pub(crate) fn run_with_close_policy(
             }
         })
         .detach();
-        let opening = open_main_window(cx, path, library, featured, on_open);
+        let opening = open_main_window(
+            cx,
+            path,
+            library,
+            featured,
+            store,
+            initial_config,
+            config_warning,
+            on_open,
+        );
         cx.spawn(async move |_| {
             if let Err(error) = opening.await {
                 tracing::error!(error = %format!("{error:#}"), "could not open the ShoutKit window");
@@ -90,15 +101,18 @@ pub(crate) fn run_with_close_policy(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open_main_window(
     cx: &mut App,
     path: PathBuf,
     library: Vec<Station>,
     featured: Vec<Station>,
+    store: FileStore,
+    initial_config: AppConfig,
+    config_warning: Option<String>,
     on_open: impl FnOnce(Entity<Desktop>, &mut Window, &mut App) + 'static,
 ) -> Task<Result<gpui::WindowHandle<Root>>> {
-    let bounds = Bounds::centered(None, size(px(960.), px(666.)), cx);
-    let initial_config = FileStore::from_env().load_config_or_default();
+    let bounds = Bounds::centered(None, size(px(1040.), px(688.)), cx);
     let window_background = if initial_config.window_glass {
         WindowBackgroundAppearance::Blurred
     } else {
@@ -131,14 +145,28 @@ pub(super) fn open_main_window(
         },
         move |window, cx| {
             window.set_window_title("ShoutKit");
-            let desktop = cx.new(|cx| Desktop::new(path, library, featured, window, cx));
+            let desktop = cx.new(|cx| {
+                Desktop::new(
+                    path,
+                    library,
+                    featured,
+                    store,
+                    initial_config,
+                    config_warning,
+                    window,
+                    cx,
+                )
+            });
             cx.set_global(DesktopWindow(desktop.downgrade()));
             let closing = desktop.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 if hide_instead_of_close(&closing, cx) {
                     return false;
                 }
-                let _ = closing.update(cx, |this, _| this.shutdown());
+                let _ = closing.update(cx, |this, cx| {
+                    this.shutdown();
+                    this.release_cached_images(cx);
+                });
                 true
             });
             on_open(desktop.clone(), window, cx);
@@ -168,18 +196,7 @@ pub(super) fn reopen_main_window_if_needed(cx: &mut App) {
         cx.activate(true);
         return;
     }
-    let Some(launch) = cx.try_global::<AppLaunchContext>().cloned() else {
-        return;
-    };
-    let library = reload_library_or_fallback(&launch.path, launch.library);
-    let opening = open_main_window(cx, launch.path, library, launch.featured, |_, _, _| {});
-    cx.spawn(async move |_| {
-        if let Err(error) = opening.await {
-            tracing::error!(%error, "could not reopen ShoutKit window");
-        }
-    })
-    .detach();
-    cx.activate(true);
+    ensure_window_and_update(cx, |_, _, _| {});
 }
 
 /// Run `f` on the open window once the current event is done with it.
@@ -202,12 +219,17 @@ pub(super) fn ensure_window_and_update(
         let Some(launch) = cx.try_global::<AppLaunchContext>().cloned() else {
             return;
         };
-        let library = reload_library_or_fallback(&launch.path, launch.library);
+        let library = reload_library_or_fallback(&launch.path, Vec::new());
+        let store = FileStore::from_env();
+        let (config, config_warning) = store.load_config_with_warning();
         let opening = open_main_window(
             cx,
             launch.path,
             library,
             launch.featured,
+            store,
+            config,
+            config_warning,
             move |desktop, window, cx| {
                 desktop.update(cx, |desktop, cx| f(desktop, window, cx));
             },
@@ -242,9 +264,11 @@ pub(super) fn register_menu_actions(cx: &mut App) {
         KeyBinding::new("cmd-m", MinimizeWindow, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-d", ToggleSaved, None),
-        KeyBinding::new("cmd-1", ShowDiscover, None),
-        KeyBinding::new("cmd-2", ShowRecent, None),
+        KeyBinding::new("cmd-0", ShowNowPlaying, None),
+        KeyBinding::new("cmd-1", ShowNowPlaying, None),
+        KeyBinding::new("cmd-2", ShowDiscover, None),
         KeyBinding::new("cmd-3", ShowLibrary, None),
+        KeyBinding::new("cmd-4", ShowRecent, None),
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
@@ -252,9 +276,11 @@ pub(super) fn register_menu_actions(cx: &mut App) {
         KeyBinding::new("ctrl-q", QuitApp, None),
         KeyBinding::new("ctrl-w", CloseWindow, None),
         KeyBinding::new("ctrl-d", ToggleSaved, None),
-        KeyBinding::new("ctrl-1", ShowDiscover, None),
-        KeyBinding::new("ctrl-2", ShowRecent, None),
+        KeyBinding::new("ctrl-0", ShowNowPlaying, None),
+        KeyBinding::new("ctrl-1", ShowNowPlaying, None),
+        KeyBinding::new("ctrl-2", ShowDiscover, None),
         KeyBinding::new("ctrl-3", ShowLibrary, None),
+        KeyBinding::new("ctrl-4", ShowRecent, None),
     ]);
 
     cx.on_action(|_: &OpenSettings, cx| {
@@ -309,6 +335,11 @@ pub(super) fn register_menu_actions(cx: &mut App) {
         ensure_window_and_update(cx, |desktop, window, cx| {
             desktop.open_settings(SettingsView::Diagnostics, window, cx);
             desktop.export_diagnostics_dialog(window, cx);
+        });
+    });
+    cx.on_action(|_: &ShowNowPlaying, cx| {
+        ensure_window_and_update(cx, |desktop, window, cx| {
+            desktop.switch(Tab::NowPlaying, window, cx);
         });
     });
     cx.on_action(|_: &ShowDiscover, cx| {

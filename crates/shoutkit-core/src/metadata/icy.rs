@@ -57,22 +57,28 @@ fn parse(raw_metadata: &str, depth: usize) -> AudioTrackInfo {
         return suppressed;
     }
 
-    if let Some(parsed_fields) = fields(raw_metadata) {
+    if let Some(parsed_fields) = parse_fields_borrowed(raw_metadata) {
+        let field = |target: &str| {
+            parsed_fields
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(target))
+                .map(|(_, v)| *v)
+        };
         for key in COMBINED_TITLE_KEYS {
-            if let Some(combined) = parsed_fields.get(*key).filter(|s| !is_blank_combined(s)) {
+            if let Some(combined) = field(key).filter(|s| !is_blank_combined(s)) {
                 return parse(combined, depth + 1);
             }
         }
 
-        if parsed_fields.contains_key("title") || parsed_fields.contains_key("artist") {
-            let title = parsed_fields
-                .get("title")
-                .map(|s| s.trim())
+        let title_field = field("title");
+        let artist_field = field("artist");
+        if title_field.is_some() || artist_field.is_some() {
+            let title = title_field
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let artist = parsed_fields
-                .get("artist")
-                .map(|s| s.trim())
+            let artist = artist_field
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             return finalize(AudioTrackInfo::new(title, artist), depth);
@@ -101,8 +107,12 @@ fn finalize(info: AudioTrackInfo, depth: usize) -> AudioTrackInfo {
     if let Some(nested) = info
         .title
         .as_deref()
-        .filter(|s| fields(s).is_some())
-        .or_else(|| info.artist.as_deref().filter(|s| fields(s).is_some()))
+        .filter(|s| parse_fields_borrowed(s).is_some())
+        .or_else(|| {
+            info.artist
+                .as_deref()
+                .filter(|s| parse_fields_borrowed(s).is_some())
+        })
     {
         return parse(nested, depth + 1);
     }
@@ -131,7 +141,9 @@ fn is_blank_combined(text: &str) -> bool {
 }
 
 fn is_ad_cue_marker(text: &str) -> bool {
-    AD_CUE_MARKERS.contains(&text.to_lowercase().as_str())
+    AD_CUE_MARKERS
+        .iter()
+        .any(|marker| text.eq_ignore_ascii_case(marker))
 }
 
 fn contains_soup_marker(text: &str) -> bool {
@@ -140,13 +152,8 @@ fn contains_soup_marker(text: &str) -> bool {
         .any(|value| value.trim_start().starts_with(['"', '\'']))
 }
 
-/// Tokenize a wire-format metadata block into lowercased-key fields.
-///
-/// Returns `None` when the string does not fully decompose into `key=value`
-/// pairs, or decomposes into a single pair whose key is not independently
-/// recognizable (keeping legitimate titles like `"E=MC² - Song"` intact).
-pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
-    let mut parsed = HashMap::new();
+fn parse_fields_borrowed(raw_metadata: &str) -> Option<Vec<(&str, &str)>> {
+    let mut parsed: Vec<(&str, &str)> = Vec::new();
     let mut rest = raw_metadata;
 
     loop {
@@ -155,7 +162,7 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
             break;
         }
         let eq = rest.find('=')?;
-        let key = rest[..eq].trim().to_lowercase();
+        let key = rest[..eq].trim();
         if key.is_empty() || !key.chars().all(is_key_char) {
             return None;
         }
@@ -169,26 +176,32 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
             && let Some((start, end)) = closing_quote(&trimmed_after_eq[quote.len_utf8()..], quote)
         {
             let body = &trimmed_after_eq[quote.len_utf8()..];
-            let val = body[..start].to_owned();
+            let val = &body[..start];
             rest = &body[end..];
             val
         } else if let Some(sep) = unquoted_separator(after_eq) {
-            let val = after_eq[..sep].to_owned();
+            let val = &after_eq[..sep];
             rest = &after_eq[sep..];
             val
         } else {
-            let val = after_eq.to_owned();
+            let val = after_eq;
             rest = "";
             val
         };
 
-        parsed.insert(key, value);
+        if let Some((_, existing)) = parsed.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            *existing = value;
+        } else {
+            parsed.push((key, value));
+        }
     }
 
     if parsed.len() >= 2
-        || parsed
-            .keys()
-            .any(|k| RECOGNIZED_SINGLE_FIELD_KEYS.contains(&k.as_str()))
+        || parsed.iter().any(|(k, _)| {
+            RECOGNIZED_SINGLE_FIELD_KEYS
+                .iter()
+                .any(|known| k.eq_ignore_ascii_case(known))
+        })
     {
         Some(parsed)
     } else {
@@ -196,11 +209,38 @@ pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
     }
 }
 
+/// Tokenize a wire-format metadata block into lowercased-key fields.
+///
+/// Returns `None` when the string does not fully decompose into `key=value`
+/// pairs, or decomposes into a single pair whose key is not independently
+/// recognizable (keeping legitimate titles like `"E=MC² - Song"` intact).
+pub fn fields(raw_metadata: &str) -> Option<HashMap<String, String>> {
+    let borrowed = parse_fields_borrowed(raw_metadata)?;
+    let mut parsed = HashMap::with_capacity(borrowed.len());
+    for (k, v) in borrowed {
+        parsed.insert(k.to_lowercase(), v.to_owned());
+    }
+    Some(parsed)
+}
+
+fn is_field_separator_char(c: char) -> bool {
+    c == ';' || c == ',' || c.is_whitespace()
+}
+
 fn unquoted_separator(text: &str) -> Option<usize> {
-    for (idx, ch) in text.char_indices() {
-        if (ch == ';' || ch == ',') && looks_like_field_boundary(&text[idx + ch.len_utf8()..]) {
+    let mut offset = 0;
+    while offset < text.len() {
+        let rel = text[offset..].find([';', ','])?;
+        let idx = offset + rel;
+        let next = idx + 1;
+        if looks_like_field_boundary(&text[next..]) {
             return Some(idx);
         }
+        // Skip the entire contiguous run of `;`/`,`/whitespace so long
+        // separator runs never trigger quadratic rescanning.
+        let rest = &text[next..];
+        let trimmed = rest.trim_start_matches(is_field_separator_char);
+        offset = next + (rest.len() - trimmed.len());
     }
     None
 }
@@ -211,18 +251,22 @@ fn closing_quote(text: &str, quote: char) -> Option<(usize, usize)> {
         let start = offset + rel;
         let end = start + quote.len_utf8();
         let after = &text[end..];
-        let separated = after.is_empty()
-            || after.starts_with(|c: char| c == ';' || c == ',' || c.is_whitespace());
+        let separated = after.is_empty() || after.starts_with(is_field_separator_char);
         if separated && looks_like_field_boundary(after) {
             return Some((start, end));
         }
-        offset = end;
+        if separated {
+            let trimmed = after.trim_start_matches(is_field_separator_char);
+            offset = end + (after.len() - trimmed.len());
+        } else {
+            offset = end;
+        }
     }
     None
 }
 
 fn looks_like_field_boundary(after: &str) -> bool {
-    let trimmed = after.trim_start_matches(|c: char| c == ';' || c == ',' || c.is_whitespace());
+    let trimmed = after.trim_start_matches(is_field_separator_char);
     if trimmed.is_empty() {
         return true;
     }

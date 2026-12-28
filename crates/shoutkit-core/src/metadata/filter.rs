@@ -3,6 +3,8 @@
 //!
 //! Ported from ShoutKit iOS's `SongTitleFilter.swift`.
 
+use std::borrow::Cow;
+
 use super::AudioTrackInfo;
 
 /// Substrings seen in broadcaster promo copy that leaks into `StreamTitle`.
@@ -55,57 +57,75 @@ pub fn is_likely_song_title(info: &AudioTrackInfo, station_name: &str) -> bool {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    for text in [Some(title), artist].into_iter().flatten() {
-        if looks_like_url(text)
-            || matches_station_name(text, station_name)
-            || contains_promo_phrasing(text)
+    let title_lower = to_lowercase_cow(title);
+    if looks_like_url(title, &title_lower)
+        || matches_station_name(title, station_name)
+        || contains_promo_phrasing(&title_lower)
+    {
+        return false;
+    }
+
+    if let Some(artist) = artist {
+        let artist_lower = to_lowercase_cow(artist);
+        if looks_like_url(artist, &artist_lower)
+            || matches_station_name(artist, station_name)
+            || contains_promo_phrasing(&artist_lower)
         {
             return false;
         }
+        return true;
     }
 
-    !(artist.is_none() && is_bare_single_word_id(title))
+    !is_bare_single_word_id(title, &title_lower)
 }
 
-fn looks_like_url(text: &str) -> bool {
-    let lower = text.to_lowercase();
+fn to_lowercase_cow(text: &str) -> Cow<'_, str> {
+    if text
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.to_lowercase())
+    }
+}
+
+fn looks_like_url(text: &str, lower: &str) -> bool {
     if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
         return true;
     }
     if text.chars().any(char::is_whitespace) {
         return false;
     }
-    KNOWN_TLDS
-        .iter()
-        .any(|tld| lower.ends_with(tld) || lower.contains(&format!("{tld}/")))
+    let host = lower
+        .split_once(['/', '?', '#'])
+        .map_or(lower, |(host, _)| host);
+    KNOWN_TLDS.iter().any(|tld| host.ends_with(tld))
+}
+
+fn normalized_alnum_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
 }
 
 fn matches_station_name(text: &str, station_name: &str) -> bool {
-    let normalized_station = normalize_alnum(station_name);
-    if normalized_station.is_empty() {
+    let mut station_chars = normalized_alnum_chars(station_name).peekable();
+    if station_chars.peek().is_none() {
         return false;
     }
-    normalize_alnum(text) == normalized_station
+    normalized_alnum_chars(text).eq(station_chars)
 }
 
-fn normalize_alnum(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect()
-}
-
-fn contains_promo_phrasing(text: &str) -> bool {
-    let lower = text.to_lowercase();
+fn contains_promo_phrasing(lower: &str) -> bool {
     PROMO_PHRASES.iter().any(|phrase| lower.contains(phrase))
 }
 
-fn is_bare_single_word_id(title: &str) -> bool {
+fn is_bare_single_word_id(title: &str, lower: &str) -> bool {
     if title.chars().any(char::is_whitespace) {
         return false;
     }
-    JUNK_SINGLE_WORDS.contains(&title.to_lowercase().as_str())
-        || title.chars().any(char::is_numeric)
+    JUNK_SINGLE_WORDS.contains(&lower) || title.chars().any(char::is_numeric)
 }
 
 #[cfg(test)]
