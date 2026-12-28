@@ -52,7 +52,20 @@ pub(crate) fn find_player(name: &str) -> Option<PathBuf> {
         )
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(&file))
-        .find(|candidate| Path::is_file(candidate))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// Whether anything on this computer can play a stream.
@@ -173,5 +186,74 @@ mod tests {
         });
         assert!(has(&http, ["--proto", "=https,http"]), "{http:?}");
         assert!(!http.iter().any(|arg| arg == "--location"), "{http:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "subprocess fixture for find_player_skips_non_executable_files"]
+    fn find_player_fixture() {
+        if std::env::var_os("RADIO_SLATE_TEST_FIND_PLAYER").as_deref() != Some("1".as_ref()) {
+            return;
+        }
+        let expected = PathBuf::from(
+            std::env::var_os("RADIO_SLATE_TEST_EXPECTED_MPV")
+                .expect("RADIO_SLATE_TEST_EXPECTED_MPV must be set"),
+        );
+        assert_eq!(
+            find_player("mpv").as_deref(),
+            Some(expected.as_path()),
+            "find_player should skip non-executable mpv and resolve the later executable"
+        );
+        assert_eq!(
+            find_player("shoutkit-nonexec-probe"),
+            None,
+            "find_player must ignore a non-executable regular file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_player_skips_non_executable_files() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use tempfile::TempDir;
+
+        let root = TempDir::new().unwrap();
+        let nonexec_dir = root.path().join("nonexec");
+        let exec_dir = root.path().join("exec");
+        fs::create_dir_all(&nonexec_dir).unwrap();
+        fs::create_dir_all(&exec_dir).unwrap();
+
+        let nonexec_mpv = nonexec_dir.join("mpv");
+        fs::write(&nonexec_mpv, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&nonexec_mpv, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let nonexec_probe = nonexec_dir.join("shoutkit-nonexec-probe");
+        fs::write(&nonexec_probe, "not executable").unwrap();
+        fs::set_permissions(&nonexec_probe, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let exec_mpv = exec_dir.join("mpv");
+        fs::write(&exec_mpv, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&exec_mpv, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path = std::env::join_paths([nonexec_dir.as_path(), exec_dir.as_path()]).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--nocapture",
+                "--exact",
+                "infrastructure::process::tests::find_player_fixture",
+            ])
+            .env("RADIO_SLATE_TEST_FIND_PLAYER", "1")
+            .env("RADIO_SLATE_TEST_EXPECTED_MPV", &exec_mpv)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "find_player fixture failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
