@@ -348,26 +348,20 @@ fn parse_favorites_document(
         anyhow::bail!("favorites backup is missing a favorites array");
     };
 
-    let mut indexed: Vec<(usize, i64, serde_json::Value)> = entries
-        .into_iter()
-        .enumerate()
-        .map(|(file_index, value)| {
-            let sort_index = value
-                .get("sortIndex")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0);
-            (file_index, sort_index, value)
-        })
-        .collect();
-    indexed.sort_by_key(|&(_, sort_index, _)| sort_index);
-
     let mut report = ImportReport::default();
-    for (file_index, _, value) in indexed {
+    let mut stations = Vec::new();
+    for (file_index, value) in entries.into_iter().enumerate() {
+        let sort_index = value
+            .get("sortIndex")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
         match favorite_from_json(file_index, value) {
-            Ok(station) => report.stations.push(station),
+            Ok(station) => stations.push((sort_index, station)),
             Err(skipped) => report.skipped.push(skipped),
         }
     }
+    stations.sort_by_key(|(sort_index, _)| *sort_index);
+    report.stations = stations.into_iter().map(|(_, station)| station).collect();
     Ok(report)
 }
 
@@ -890,6 +884,31 @@ https://world.example.test/live
         assert_eq!(
             report.skipped[0].entry,
             r#"station 2 "No Stream" (id "uuid-bad")"#
+        );
+    }
+
+    #[test]
+    fn parse_json_reports_skipped_favorites_in_file_order() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "favorites": [
+                {"id":"first", "name":"First", "sortIndex":2},
+                {"id":"valid", "name":"Valid", "streamURL":"https://a.test/live", "sortIndex":1},
+                {"id":"last", "name":"Last", "sortIndex":0}
+            ]
+        }"#;
+        let report = parse_json(json).unwrap();
+        let skipped: Vec<_> = report
+            .skipped
+            .iter()
+            .map(|entry| entry.entry.as_str())
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                r#"station 1 "First" (id "first")"#,
+                r#"station 3 "Last" (id "last")"#,
+            ]
         );
     }
 
