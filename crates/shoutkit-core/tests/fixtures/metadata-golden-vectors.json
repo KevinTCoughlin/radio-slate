@@ -298,6 +298,13 @@
   ],
   "songTitleFilter": [
     {
+      "name": "bare_domain_with_query",
+      "title": "kexp.org?listen=true",
+      "artist": null,
+      "station": "KEXP",
+      "expected": false
+    },
+    {
       "name": "real_song_with_artist",
       "title": "Paranoid Android",
       "artist": "Radiohead",
