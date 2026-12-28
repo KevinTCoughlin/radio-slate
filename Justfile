@@ -25,12 +25,6 @@ licenses:
 bootstrap:
     bash scripts/bootstrap.sh
 
-build-apple-core:
-    bash scripts/build-apple-xcframework.sh
-
-build-android-core:
-    bash scripts/build-android-bindings.sh
-
 verify-release:
     rm -rf target/verify-release
     cargo install --path . --locked --root target/verify-release
