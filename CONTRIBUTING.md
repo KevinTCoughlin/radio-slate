@@ -3,7 +3,7 @@
 ## Start a checkout
 
 Follow the [Linux prerequisites](README.md#build-from-source) and install Rust
-1.100.1 with rustfmt and Clippy. CI uses that version. Open the repository
+1.101.0 with rustfmt and Clippy. CI uses that version. Open the repository
 root in Antigravity IDE, VS Code, or Zed. Both `.vscode/settings.json` and
 `.zed/settings.json` enable all Cargo features and Clippy on save, and
 `AGENTS.md` documents the workspace rules for coding agents. The dev container

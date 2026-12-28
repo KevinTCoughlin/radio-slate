@@ -14,7 +14,7 @@ URL:            https://github.com/KevinTCoughlin/radio-slate
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
 
-BuildRequires:  cargo >= 1.100.1
+BuildRequires:  cargo >= 1.101.0
 BuildRequires:  gcc
 BuildRequires:  desktop-file-utils
 BuildRequires:  pkgconfig(fontconfig)

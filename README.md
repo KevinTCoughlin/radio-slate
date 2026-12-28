@@ -29,7 +29,7 @@ Install **mpv** (0.32 or newer, recommended) or **ffplay** first, then install f
 
 ### macOS (Apple Silicon)
 
-Requires Rust 1.100.1+ (`aarch64-apple-darwin`) and Xcode Command Line Tools.
+Requires Rust 1.101.0+ (`aarch64-apple-darwin`) and Xcode Command Line Tools.
 
 ```sh
 brew install mpv
@@ -42,7 +42,7 @@ bash scripts/install-macos.sh
 
 ### Linux (Fedora & Ubuntu / WSL2)
 
-Use Rust 1.100.1+ and a Wayland or X11 desktop with a Vulkan driver.
+Use Rust 1.101.0+ and a Wayland or X11 desktop with a Vulkan driver.
 
 **Fedora**
 
@@ -72,7 +72,7 @@ Convenience helpers are also included for [Fedora](scripts/install-fedora.sh) (`
 
 ### Windows 11 (Source)
 
-Requires Rust 1.100.1+ (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`), the matching Visual Studio C++ build tools, and the Windows SDK (`fxc.exe`) with Direct3D 11. Place an `mpv.exe` or `ffplay.exe` build directory on your user `PATH` and restart ShoutKit after editing `PATH`:
+Requires Rust 1.101.0+ (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`), the matching Visual Studio C++ build tools, and the Windows SDK (`fxc.exe`) with Direct3D 11. Place an `mpv.exe` or `ffplay.exe` build directory on your user `PATH` and restart ShoutKit after editing `PATH`:
 
 ```sh
 cargo run --locked --features desktop --bin shoutkit
