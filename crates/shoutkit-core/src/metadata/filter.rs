@@ -37,14 +37,7 @@ const JUNK_SINGLE_WORDS: &[&str] = &[
     "advertisement",
 ];
 
-const KNOWN_TLDS: &[(&str, &str)] = &[
-    (".com", ".com/"),
-    (".org", ".org/"),
-    (".net", ".net/"),
-    (".fm", ".fm/"),
-    (".io", ".io/"),
-    (".co", ".co/"),
-];
+const KNOWN_TLDS: &[&str] = &[".com", ".org", ".net", ".fm", ".io", ".co"];
 
 /// Return `true` when `info` looks like a real song title rather than a URL,
 /// station plug, promo phrase, or placeholder ID.
@@ -104,9 +97,10 @@ fn looks_like_url(text: &str, lower: &str) -> bool {
     if text.chars().any(char::is_whitespace) {
         return false;
     }
-    KNOWN_TLDS
-        .iter()
-        .any(|&(tld, tld_slash)| lower.ends_with(tld) || lower.contains(tld_slash))
+    let host = lower
+        .split_once(['/', '?', '#'])
+        .map_or(lower, |(host, _)| host);
+    KNOWN_TLDS.iter().any(|tld| host.ends_with(tld))
 }
 
 fn normalized_alnum_chars(s: &str) -> impl Iterator<Item = char> + '_ {
