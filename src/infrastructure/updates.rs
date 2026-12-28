@@ -28,10 +28,17 @@ impl ReleaseVersion {
             .strip_prefix('v')
             .or_else(|| trimmed.strip_prefix('V'))
             .unwrap_or(trimmed);
-        // Build metadata does not affect precedence in SemVer 2.0.0.
-        let without_build = without_v
-            .split_once('+')
-            .map_or(without_v, |(head, _)| head);
+        // Build metadata does not affect precedence in SemVer 2.0.0,
+        // but it must still be valid dot-separated identifiers (§10).
+        let without_build = match without_v.split_once('+') {
+            Some((head, build)) => {
+                if !is_valid_build_metadata(build) {
+                    return None;
+                }
+                head
+            }
+            None => without_v,
+        };
 
         let (core, prerelease) = match without_build.split_once('-') {
             Some((core, pre)) => {
@@ -535,6 +542,16 @@ fn parse_ascii_u64(part: &str) -> Option<u64> {
     part.parse::<u64>().ok()
 }
 
+fn is_valid_build_metadata(build: &str) -> bool {
+    !build.is_empty()
+        && build.split('.').all(|ident| {
+            !ident.is_empty()
+                && ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 fn is_valid_prerelease(pre: &str) -> bool {
     !pre.is_empty()
         && pre.split('.').all(|ident| {
@@ -611,6 +628,10 @@ mod tests {
             "v1.2.3-",
             "v1.2.3-alpha..1",
             "v1.2.3-alpha_1",
+            "v1.2.3+",
+            "v1.2.3+build..1",
+            "v1.2.3+bad_meta",
+            "v1.2.3+a+b",
             "v+1.2.3",
         ] {
             assert!(
