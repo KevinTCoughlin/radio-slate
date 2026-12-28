@@ -18,7 +18,7 @@ if ! need rustup; then
     exit 1
 fi
 
-rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
 
 case "$uname_s" in
     Darwin)

@@ -1,7 +1,7 @@
-FROM rust:1.100-bookworm AS development
+FROM rust:1.101-bookworm AS development
 
-RUN rustup toolchain install 1.100.1 --profile minimal \
-    && rustup default 1.100.1 \
+RUN rustup toolchain install 1.101.0 --profile minimal \
+    && rustup default 1.101.0 \
     && rustup component add rustfmt clippy
 
 RUN apt-get update \

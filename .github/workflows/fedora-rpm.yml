@@ -47,8 +47,14 @@ jobs:
         shell: bash
         run: |
           dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
+          # Fedora 44's cargo RPM is 1.100.1; build with the pinned rustup toolchain.
+          dnf -y --setopt=install_weak_deps=False install rustup
+          rustup-init -y --profile minimal --default-toolchain 1.101.0
+          # shellcheck disable=SC1091
+          . "${CARGO_HOME:-$HOME/.cargo}/env"
           dnf clean all
           rustc --version
+          test "$(rustc --version | awk '{print $2}')" = "1.101.0"
           # The container user differs from the owner of the mounted checkout.
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
             bash packaging/fedora/build-rpm.sh dist

@@ -14,7 +14,9 @@ URL:            https://github.com/KevinTCoughlin/radio-slate
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
 
-BuildRequires:  cargo >= 1.100.1
+# Fedora 44 packages cargo 1.100.1. rpmbuild checks RPM Provides, so the
+# 1.101.0 compiler pin is enforced in %build after CI installs rustup.
+BuildRequires:  cargo
 BuildRequires:  gcc
 BuildRequires:  desktop-file-utils
 BuildRequires:  pkgconfig(fontconfig)
@@ -42,6 +44,11 @@ It does not install the CLI or the GTK tray launcher.
 grep -Fx 'version = "%{version}"' Cargo.toml
 
 %build
+rustc_version=$(rustc --version | awk '{print $2}')
+if [ "$(printf '%s\n' "$rustc_version" "1.101.0" | sort -V | head -n1)" != "1.101.0" ]; then
+  echo "rustc $rustc_version is older than 1.101.0" >&2
+  exit 1
+fi
 cargo build --locked --release --features desktop --bin shoutkit --target-dir target
 
 %install
