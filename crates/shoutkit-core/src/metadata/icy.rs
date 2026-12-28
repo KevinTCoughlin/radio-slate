@@ -604,11 +604,13 @@ mod tests {
             parse_track(r#"StreamTitle=' - - ';text="Radiohead - Weird Fishes""#),
             AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()))
         );
+        // Repeated-separator StreamTitle or bare value with no fallback remains suppressed.
         assert_eq!(
             parse_track("StreamTitle=' - - ';StreamUrl='';"),
             AudioTrackInfo::default()
         );
         assert_eq!(parse_track(" - - "), AudioTrackInfo::default());
+        // A single literal dash without `" - "` stays intact.
         assert_eq!(
             parse_track("-"),
             AudioTrackInfo::new(Some("-".into()), None)

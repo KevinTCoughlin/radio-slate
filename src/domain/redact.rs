@@ -597,7 +597,9 @@ mod tests {
             "upstream=[redacted]@https://relay.example:8080/stream"
         );
 
+        // Trailing colon/at prose without a host or following URL stays intact.
         assert_eq!(sanitize_diagnostic_text("note:user@"), "note:user@");
+        // A delimiter between `key:val@` and a URL means it is not directly before the URL.
         assert_eq!(
             sanitize_diagnostic_text(r#"note:user@"https://radio.example/live""#),
             r#"note:user@"https://radio.example/live""#
