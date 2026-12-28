@@ -75,9 +75,24 @@ fn looks_like_url(text: &str) -> bool {
     if text.chars().any(char::is_whitespace) {
         return false;
     }
-    KNOWN_TLDS
-        .iter()
-        .any(|tld| lower.ends_with(tld) || lower.contains(&format!("{tld}/")))
+    let authority = lower
+        .split_once('/')
+        .map_or(lower.as_str(), |(authority, _)| authority);
+    let host = strip_port(authority);
+    KNOWN_TLDS.iter().any(|tld| host.ends_with(tld))
+}
+
+fn strip_port(authority: &str) -> &str {
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|p| p > 0) =>
+        {
+            host
+        }
+        _ => authority,
+    }
 }
 
 fn matches_station_name(text: &str, station_name: &str) -> bool {
@@ -169,6 +184,43 @@ mod tests {
         assert!(is_likely_song_title(
             &AudioTrackInfo::new(Some("Paranoid Android".into()), Some(" Radiohead ".into())),
             "KEXP 90.3 FM"
+        ));
+    }
+
+    #[test]
+    fn rejects_bare_domain_urls_with_ports() {
+        for raw in [
+            "kexp.org:8000",
+            "kexp.org:8000/live",
+            "somafm.com:443/groovesalad",
+            "stream.radio.net:8080",
+        ] {
+            assert!(
+                !is_likely_song_title(
+                    &AudioTrackInfo::new(Some("Live Session".into()), Some(raw.into())),
+                    "Station"
+                ),
+                "expected artist {raw:?} to be rejected as URL"
+            );
+            assert!(
+                !is_likely_song_title(
+                    &AudioTrackInfo::new(Some(raw.into()), Some("DJ".into())),
+                    "Station"
+                ),
+                "expected title {raw:?} to be rejected as URL"
+            );
+        }
+        assert!(is_likely_song_title(
+            &AudioTrackInfo::new(Some("Midnight.fm:0".into()), Some("DJ".into())),
+            "Station"
+        ));
+        assert!(is_likely_song_title(
+            &AudioTrackInfo::new(Some("Midnight.fm:99999".into()), Some("DJ".into())),
+            "Station"
+        ));
+        assert!(is_likely_song_title(
+            &AudioTrackInfo::new(Some("Midnight.fm:intro".into()), Some("DJ".into())),
+            "Station"
         ));
     }
 }
