@@ -18,7 +18,7 @@
 - **ShoutKit Desktop (`shoutkit`)**: GPU-accelerated [Zed GPUI](https://www.gpui.rs/) player for **macOS 15+ (Apple Silicon)**, **Linux (Wayland/X11)**, and **Windows 11 (x64 and ARM64)**, with a persistent left station rail (`Saved`, `Recent`, `Picks`), calm centered `Now Playing` stage, docked compact player bar on secondary views, warm light and dark themes, optional translucent window, full keyboard control, native menus on macOS, and built-in updates on macOS and Linux (`Settings → About`, with opt-in pre-release and nightly builds).
 - **Listening Tools**: equalizer presets (`Flat`, `Bass`, `Vocal`, `Treble`), sleep timer (15, 30, 60 or 90 minutes), recent stations and heard tracks, one-click **Copy Track** and **Apple Music** links on `Now Playing` when a station announces a song, station country/bitrate/format details where known, and album artwork from iTunes Search that you can turn off.
 - **Native OS Media & File Dialogs**: Control Center / Now Playing on macOS and SMTC on Windows (`souvlaki`), MPRIS D-Bus + desktop notifications on Linux, plus native Open/Save dialogs (`rfd`) for importing `.pls`/`.m3u`/`.m3u8`/`.json` playlists and exporting backups.
-- **Shared Core (`crates/shoutkit-core` & `crates/shoutkit-core-ffi`)**: MIT-licensed platform-neutral core with UniFFI Swift and Kotlin bindings powering playlist parsing, ICY track filtering, artwork validation, equalizer presets, Radio Browser search, and timers.
+- **Shared Core (`crates/shoutkit-core`)**: MIT-licensed platform-neutral core powering ICY track parsing and filtering, artwork validation, equalizer presets, Radio Browser search, audio levels, and timers, with shared golden test vectors and `shoutkit-favorites.json` backup compatibility with ShoutKit for iOS and Android.
 - **Radio Slate CLI & Tray (`radio-slate`)**: Headless CLI playback (`--play`, `--list`, `--status`, `--add-station`, `--import`, `--export`, `--verbose` tracing) and Linux GTK/AppIndicator tray (`--tray`) sharing the same `stations.json` library.
 
 ![ShoutKit in the light theme browsing Discover with saved stations in the left rail and the compact player bar docked below](docs/assets/shoutkit-macos-light.png)
@@ -183,15 +183,13 @@ radio-slate --tray   # Linux GTK/AppIndicator tray
 - **Steam Deck / SteamOS**: Supported in Desktop Mode via `bash scripts/install-steamos.sh [--enable-autostart]`.
 - **WSL notes**: CLI playback works in WSL2 shells; tray mode requires WSLg.
 
-## Shared Core & Bindings
+## Shared Core
 
-- `crates/shoutkit-core`: `#[forbid(unsafe_code)]`, MIT-licensed core library covering ICY metadata filtering, HTTP URL & HTML-body artwork guards, iTunes Search URL/cache helpers, FFT audio levels, equalizer gain tables, sleep timers, and Radio Browser parsing.
-- `crates/shoutkit-core-ffi`: [UniFFI](https://mozilla.github.io/uniffi-rs/) bindings with `scripts/build-apple-xcframework.sh` (macOS/iOS/tvOS/watchOS XCFramework) and `scripts/build-android-bindings.sh` (Android `.so` + Kotlin bindings).
+- `crates/shoutkit-core`: `#[forbid(unsafe_code)]`, MIT-licensed core library covering ICY metadata filtering, HTTP URL & HTML-body artwork guards, iTunes Search URL/cache helpers, FFT audio levels, equalizer gain tables, sleep timers, and Radio Browser parsing, verified against golden test vectors shared with ShoutKit mobile (`audio-levels` and `metadata-golden-vectors.json`).
 
 ## Workspace Layout & Quality Gates
 
-- `crates/shoutkit-core`: shared platform-neutral library
-- `crates/shoutkit-core-ffi`: UniFFI C/Swift/Kotlin bindings
+- `crates/shoutkit-core`: shared platform-neutral library and golden test fixtures
 - `src/domain`, `src/application`, `src/infrastructure`, `src/ui`, `src/desktop`: workspace application, adapters, CLI/tray, and ShoutKit GPUI app
 - `fuzz/`: 7 `libFuzzer` harnesses including `arbitrary`-driven `PlaybackService` state-machine fuzzing
 

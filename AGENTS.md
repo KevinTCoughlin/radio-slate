@@ -5,8 +5,7 @@
 Cargo workspace (Rust `1.100.1`, edition `2024`, pinned in `rust-toolchain.toml`):
 
 - Root crate (`radio-slate`): CLI (`radio-slate`), Linux tray, and optional GPUI desktop app (`shoutkit`, enabled with `--features desktop`).
-- `crates/shoutkit-core`: Platform-neutral core (ICY metadata, artwork lookup, station directory, equalizer, sleep timer). Must not touch files, processes, or the network.
-- `crates/shoutkit-core-ffi`: UniFFI bindings (`publish = false`) for Apple/Android targets.
+- `crates/shoutkit-core`: Platform-neutral core (ICY metadata, artwork lookup, station directory, equalizer, sleep timer) with shared golden test vectors for mobile parity. Must not touch files, processes, or the network.
 
 ## Architecture & Invariants
 

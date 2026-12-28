@@ -15,7 +15,6 @@ import sys
 
 GROUPS: list[tuple[str, str]] = [
     ("shoutkit-core", "crates/shoutkit-core/src/"),
-    ("shoutkit-core-ffi", "crates/shoutkit-core-ffi/src/"),
     ("radio-slate / domain", "src/domain/"),
     ("radio-slate / application", "src/application/"),
     ("radio-slate / infrastructure", "src/infrastructure/"),

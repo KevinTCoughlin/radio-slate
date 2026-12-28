@@ -33,5 +33,5 @@ jobs:
           allow-licenses: MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, 0BSD, Unlicense, BSL-1.0, CC0-1.0, MPL-2.0, NCSA
           # Workspace path crates lack registry license metadata in Dependency Graph;
           # upload-artifact can miss license metadata and Swatinem/rust-cache is LGPL-3.0 (CI-only).
-          allow-dependencies-licenses: pkg:cargo/radio-slate, pkg:cargo/shoutkit-core, pkg:cargo/shoutkit-core-ffi, pkg:githubactions/actions/upload-artifact, pkg:githubactions/Swatinem/rust-cache
+          allow-dependencies-licenses: pkg:cargo/radio-slate, pkg:cargo/shoutkit-core, pkg:githubactions/actions/upload-artifact, pkg:githubactions/Swatinem/rust-cache
           comment-summary-in-pr: always

@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/shoutkit-core", "crates/shoutkit-core-ffi"]
+members = [".", "crates/shoutkit-core"]
 
 # The release workflows read each package's own `version`, so that one is not
 # shared here.
