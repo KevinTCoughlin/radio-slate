@@ -298,7 +298,7 @@ impl Desktop {
     pub(crate) fn export_library_dialog(&mut self, window: &Window, cx: &mut Context<Self>) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_title("Save Station Library")
-            .set_file_name("shoutkit-stations.json")
+            .set_file_name("shoutkit-favorites.json")
             .add_filter("JSON Backup", &["json"])
             .add_filter("M3U Playlist", &["m3u", "m3u8"])
             .set_parent(window)
