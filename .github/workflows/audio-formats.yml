@@ -39,11 +39,9 @@ jobs:
       - name: Install native libraries and Rust 1.101.0
         shell: bash
         run: |
-          # Fedora 44 still packages cargo 1.100.1, older than rust-version.
-          dnf -y --setopt=install_weak_deps=False install \
-            rustup gcc desktop-file-utils pkgconf-pkg-config \
-            fontconfig-devel gtk3-devel libxkbcommon-x11-devel \
-            libappindicator-gtk3-devel
+          dnf -y --setopt=install_weak_deps=False builddep packaging/fedora/shoutkit.spec
+          # Fedora 44's cargo RPM is 1.100.1, older than rust-version.
+          dnf -y --setopt=install_weak_deps=False install rustup
           rustup-init -y --profile minimal --default-toolchain 1.101.0
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
       - name: Show which decoders are in use
