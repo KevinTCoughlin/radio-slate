@@ -23,7 +23,15 @@ sudo dnf install -y \
   gtk3-devel \
   libappindicator-gtk3-devel \
   mpv \
-  pkgconf-pkg-config
+  pkgconf-pkg-config \
+  rustup
+
+rustc_version=$(rustc --version 2>/dev/null | awk '{print $2}' || true)
+if [[ -z "$rustc_version" || "$(printf '%s\n' "$rustc_version" "1.101.0" | sort -V | head -n1)" != "1.101.0" ]]; then
+  rustup-init -y --profile minimal --default-toolchain 1.101.0
+  # shellcheck disable=SC1090,SC1091
+  source "${CARGO_HOME:-$HOME/.cargo}/env"
+fi
 
 cargo install --path "$REPO_ROOT" --locked --force
 

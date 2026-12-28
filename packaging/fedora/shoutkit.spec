@@ -14,6 +14,7 @@ URL:            https://github.com/KevinTCoughlin/radio-slate
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
 
+# Fedora 44 currently packages cargo 1.100.1. CI installs 1.101.0 with rustup.
 BuildRequires:  cargo >= 1.101.0
 BuildRequires:  gcc
 BuildRequires:  desktop-file-utils

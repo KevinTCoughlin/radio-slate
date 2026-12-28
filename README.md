@@ -48,7 +48,8 @@ Use Rust 1.101.0+ and a Wayland or X11 desktop with a Vulkan driver.
 
 ```sh
 sudo dnf install git gcc pkgconf-pkg-config gtk3-devel libappindicator-gtk3-devel \
-  libxkbcommon-x11-devel fontconfig-devel curl mpv
+  libxkbcommon-x11-devel fontconfig-devel curl mpv rustup
+rustup-init -y --profile minimal --default-toolchain 1.101.0
 ```
 
 **Ubuntu 24.04**

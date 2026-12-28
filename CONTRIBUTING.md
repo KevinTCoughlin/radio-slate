@@ -167,8 +167,9 @@ processes. This covers the window, playback child lifecycle, and search
 cancellation; it is not a real audio, hardware graphics, or Wayland test.
 
 To reproduce the build in a disposable Fedora 44 x86-64 container with a Git
-checkout, install the tools and the spec's build dependencies as in the
-workflow. Then run `bash packaging/fedora/build-rpm.sh dist` from the checkout.
+checkout, install the tools and Rust 1.101.0 as in the workflow. Fedora 44's
+own cargo package is older than that pin. Then run
+`bash packaging/fedora/build-rpm.sh dist` from the checkout.
 It builds the checked-out commit in a temporary directory and downloads locked
 Cargo dependencies. The RPM is an upstream package, not a submission to the
 Fedora repositories.
