@@ -107,7 +107,13 @@ impl AutoGain {
             .map_or(0.0, |prev| now_ms.saturating_sub(prev) as f32 / 1000.0);
         // A stale frame must not make the next frame count elapsed time twice.
         self.last_update_ms = Some(self.last_update_ms.map_or(now_ms, |prev| prev.max(now_ms)));
-        let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let sanitize = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         let loudest = bands.iter().copied().map(sanitize).fold(0.0_f32, f32::max);
         let base_reference = if self.reference.is_finite() {
             self.reference
@@ -538,6 +544,23 @@ mod tests {
         // Subsequent normal frames must still scale normally instead of collapsing to 0.
         let next = ag.apply(&AudioLevels { bands: vec![0.15] }, 100);
         assert!((next.bands[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn auto_gain_clamps_overrange_finite_bands_without_suppressing_later_frames() {
+        let mut ag = AutoGain::new();
+        let loud = ag.apply(
+            &AudioLevels {
+                bands: vec![10.0, f32::MAX, 0.5],
+            },
+            0,
+        );
+        assert_eq!(loud.bands, vec![1.0, 1.0, 0.5]);
+        assert_eq!(ag.reference, 1.0);
+
+        let later = ag.apply(&AudioLevels { bands: vec![0.15] }, 5_000);
+        assert_eq!(ag.reference, AutoGain::MIN_REFERENCE);
+        assert!((later.bands[0] - 0.5).abs() < 1e-5);
     }
 
     #[test]
