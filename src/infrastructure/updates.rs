@@ -429,7 +429,23 @@ fn is_same_nightly_build(current: &ReleaseVersion, release_name: &str) -> bool {
     let Some(sha) = parts.next() else {
         return false;
     };
-    !date.is_empty() && !sha.is_empty() && release_name.contains(date) && release_name.contains(sha)
+    if date.is_empty() || sha.is_empty() {
+        return false;
+    }
+    let mut has_date = false;
+    let mut has_sha = false;
+    for token in release_name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token == date {
+            has_date = true;
+        }
+        if token == sha {
+            has_sha = true;
+        }
+        if has_date && has_sha {
+            return true;
+        }
+    }
+    false
 }
 
 /// Parse a standard `shasum -a 256` / `sha256sum` manifest (e.g. `<hex>  <filename>`)
@@ -1072,5 +1088,30 @@ mod tests {
             }
             other => panic!("expected v0.3.1 UpdateAvailable, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn is_same_nightly_build_requires_exact_date_and_sha_tokens() {
+        let current = ReleaseVersion::parse("0.3.0-nightly.20261225.e447f3a").unwrap();
+        assert!(super::is_same_nightly_build(
+            &current,
+            "Nightly (20261225 · e447f3a)"
+        ));
+        assert!(super::is_same_nightly_build(
+            &current,
+            "Nightly 20261225-e447f3a"
+        ));
+        assert!(!super::is_same_nightly_build(
+            &current,
+            "Nightly (20261225 · e447f3a9)"
+        ));
+        assert!(!super::is_same_nightly_build(
+            &current,
+            "Nightly (20261225 · 1e447f3a)"
+        ));
+        assert!(!super::is_same_nightly_build(
+            &current,
+            "Nightly (202612251 · e447f3a)"
+        ));
     }
 }
