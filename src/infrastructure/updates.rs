@@ -400,9 +400,18 @@ fn nightly_build_start(version: &ReleaseVersion) -> Option<String> {
     if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) || sha.is_empty() {
         return None;
     }
+    let year: u16 = date[0..4].parse().ok()?;
     let month: u8 = date[4..6].parse().ok()?;
     let day: u8 = date[6..8].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
         return None;
     }
     Some(format!(
@@ -1113,5 +1122,34 @@ mod tests {
             &current,
             "Nightly (202612251 · e447f3a)"
         ));
+    }
+
+    #[test]
+    fn nightly_build_start_rejects_impossible_calendar_dates() {
+        for invalid in [
+            "0.3.0-nightly.20260229.e447f3a",
+            "0.3.0-nightly.20260231.e447f3a",
+            "0.3.0-nightly.20260431.e447f3a",
+            "0.3.0-nightly.21000229.e447f3a",
+            "0.3.0-nightly.20260015.e447f3a",
+            "0.3.0-nightly.20261301.e447f3a",
+        ] {
+            let version = ReleaseVersion::parse(invalid).unwrap();
+            assert_eq!(super::nightly_build_start(&version), None, "{invalid}");
+        }
+
+        for (valid, expected) in [
+            ("0.3.0-nightly.20240229.e447f3a", "2024-02-29T00:00:00Z"),
+            ("0.3.0-nightly.20000229.e447f3a", "2000-02-29T00:00:00Z"),
+            ("0.3.0-nightly.20260228.e447f3a", "2026-02-28T00:00:00Z"),
+            ("0.3.0-nightly.20260430.e447f3a", "2026-04-30T00:00:00Z"),
+        ] {
+            let version = ReleaseVersion::parse(valid).unwrap();
+            assert_eq!(
+                super::nightly_build_start(&version).as_deref(),
+                Some(expected),
+                "{valid}"
+            );
+        }
     }
 }
