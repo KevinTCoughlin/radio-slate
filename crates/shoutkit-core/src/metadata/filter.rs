@@ -97,9 +97,20 @@ fn looks_like_url(text: &str, lower: &str) -> bool {
     if text.chars().any(char::is_whitespace) {
         return false;
     }
-    let host = lower
+    let authority = lower
         .split_once(['/', '?', '#'])
         .map_or(lower, |(host, _)| host);
+    let host = match authority.rsplit_once(':') {
+        Some((h, port))
+            if !port.is_empty()
+                && !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok() =>
+        {
+            h
+        }
+        _ => authority,
+    };
     KNOWN_TLDS.iter().any(|tld| host.ends_with(tld))
 }
 
@@ -190,5 +201,36 @@ mod tests {
             &AudioTrackInfo::new(Some("Paranoid Android".into()), Some(" Radiohead ".into())),
             "KEXP 90.3 FM"
         ));
+    }
+
+    #[test]
+    fn rejects_bare_domain_urls_with_ports() {
+        for title in [
+            "kexp.org:8000",
+            "kexp.org:8000/live",
+            "kexp.org:443?listen=true",
+            "KEXP.ORG:8000#stream",
+        ] {
+            assert!(
+                !is_likely_song_title(
+                    &AudioTrackInfo::new(Some(title.into()), Some("Artist".into())),
+                    "Station"
+                ),
+                "bare domain URL with port must be rejected: {title:?}"
+            );
+        }
+        assert!(!is_likely_song_title(
+            &AudioTrackInfo::new(Some("Live Session".into()), Some("kexp.org:8000".into())),
+            "Station"
+        ));
+        for title in ["My.Co:Intro", "Part:1", "my.co:0", "my.co:99999"] {
+            assert!(
+                is_likely_song_title(
+                    &AudioTrackInfo::new(Some(title.into()), Some("Artist".into())),
+                    "Station"
+                ),
+                "non-port colon title must remain accepted: {title:?}"
+            );
+        }
     }
 }
