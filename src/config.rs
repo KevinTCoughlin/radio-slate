@@ -223,7 +223,9 @@ pub struct PopularCache {
 
 impl PopularCache {
     pub fn is_fresh(&self, now_unix_secs: u64) -> bool {
-        now_unix_secs.saturating_sub(self.fetched_unix_secs) < POPULAR_CACHE_TTL_SECS
+        now_unix_secs
+            .checked_sub(self.fetched_unix_secs)
+            .is_some_and(|age| age < POPULAR_CACHE_TTL_SECS)
     }
 }
 
@@ -654,5 +656,23 @@ mod tests {
         assert_eq!(loaded.heard_tracks[0].station_name, "KEXP");
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn popular_cache_rejects_expired_and_future_timestamps() {
+        let cache = super::PopularCache {
+            fetched_unix_secs: 10_000,
+            stations: Vec::new(),
+        };
+        assert!(cache.is_fresh(10_000));
+        assert!(cache.is_fresh(10_000 + super::POPULAR_CACHE_TTL_SECS - 1));
+        assert!(!cache.is_fresh(10_000 + super::POPULAR_CACHE_TTL_SECS));
+        assert!(!cache.is_fresh(9_999));
+
+        let future = super::PopularCache {
+            fetched_unix_secs: u64::MAX,
+            stations: Vec::new(),
+        };
+        assert!(!future.is_fresh(10_000));
     }
 }
