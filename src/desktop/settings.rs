@@ -286,8 +286,12 @@ fn count_label(count: usize, noun: &str) -> String {
 fn display_path(path: &str) -> String {
     std::env::home_dir()
         .and_then(|home| {
-            path.strip_prefix(home.to_str()?)
-                .map(|rest| format!("~{rest}"))
+            let rest = std::path::Path::new(path).strip_prefix(&home).ok()?;
+            if rest.as_os_str().is_empty() {
+                Some("~".to_owned())
+            } else {
+                Some(format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()))
+            }
         })
         .unwrap_or_else(|| path.to_owned())
 }
@@ -1606,5 +1610,22 @@ mod tests {
                 "unsafe release URL must be rejected: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn display_path_respects_home_directory_boundaries() {
+        let Some(home) = std::env::home_dir().filter(|h| h.parent().is_some()) else {
+            return;
+        };
+        let home_str = home.to_string_lossy();
+        let home_trimmed = home_str.trim_end_matches(std::path::MAIN_SEPARATOR);
+        let sibling = format!("{home_trimmed}2{}config", std::path::MAIN_SEPARATOR);
+        assert_eq!(display_path(&sibling), sibling);
+        assert_eq!(display_path(home_trimmed), "~");
+        let inside = format!("{home_trimmed}{}logs", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            display_path(&inside),
+            format!("~{}logs", std::path::MAIN_SEPARATOR)
+        );
     }
 }
