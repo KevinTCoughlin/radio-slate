@@ -130,11 +130,8 @@ fn is_package_managed(path: &Path) -> bool {
 fn detect_install_target_for_exe(exe: &Path) -> Option<InstallTarget> {
     #[cfg(target_os = "macos")]
     {
-        let bundle = login_item::app_launch_path(exe);
-        if bundle.extension().and_then(|e| e.to_str()) == Some("app") {
-            return Some(InstallTarget::MacOsAppBundle(bundle));
-        }
-        None
+        login_item::macos_app_bundle_for_exe(exe)
+            .map(|bundle| InstallTarget::MacOsAppBundle(bundle.to_path_buf()))
     }
     #[cfg(target_os = "linux")]
     {
@@ -712,6 +709,18 @@ mod tests {
     fn detect_install_target_recognizes_macos_app_bundle() {
         let dev_exe = Path::new("/Users/test/repo/target/debug/shoutkit");
         assert!(detect_install_target_for_exe(dev_exe).is_none());
+
+        for non_bundle in [
+            "/Users/test/my.app/target/debug/shoutkit",
+            "/Users/test/my.app/Contents/Helpers/shoutkit",
+            "/Users/test/my.app/Contents/MacOS/nested/shoutkit",
+            "/Users/test/shoutkit.app",
+        ] {
+            assert!(
+                detect_install_target_for_exe(Path::new(non_bundle)).is_none(),
+                "{non_bundle}"
+            );
+        }
 
         let app_exe = Path::new("/Applications/ShoutKit GPUI.app/Contents/MacOS/shoutkit");
         assert_eq!(
