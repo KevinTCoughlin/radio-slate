@@ -126,6 +126,7 @@ fn killed_at_launch(status: ExitStatus, ran: Duration) -> bool {
 
 #[derive(Default)]
 struct PlayerInner {
+    generation: u64,
     active_child: Option<Child>,
     observation: Option<SharedObservation>,
     started: Option<Instant>,
@@ -635,6 +636,7 @@ impl AudioPlayback for HttpAudioPlayer {
         let live_sound = self.live_sound.load(Ordering::Relaxed);
         let spawned = spawn_player(&station.url, sound, live_sound)?;
         let mut inner = recover_lock(&self.inner);
+        inner.generation = inner.generation.wrapping_add(1);
         inner.active_child = Some(spawned.child);
         inner.observation = spawned.observation;
         inner.running_sound = Some(spawned.sound);
@@ -647,6 +649,7 @@ impl AudioPlayback for HttpAudioPlayer {
     fn stop_playback(&self) -> Result<(), PlaybackError> {
         let (child, running_sound) = {
             let mut inner = recover_lock(&self.inner);
+            inner.generation = inner.generation.wrapping_add(1);
             inner.observation = None;
             (inner.active_child.take(), inner.running_sound.take())
         };
@@ -666,6 +669,7 @@ impl AudioPlayback for HttpAudioPlayer {
         match child.try_wait() {
             Ok(None) => true,
             Ok(Some(status)) => {
+                let generation = inner.generation;
                 inner.active_child = None;
                 let running_sound = inner.running_sound.take();
                 let ran = inner
@@ -686,13 +690,18 @@ impl AudioPlayback for HttpAudioPlayer {
                     None
                 };
                 let mut inner = recover_lock(&self.inner);
-                if let Some(details) = fault_details {
-                    inner.fault_details = details;
+                // Ignore a stale exit if playback was stopped or replaced while
+                // waiting for the previous child's output reader to finish.
+                if inner.generation == generation {
+                    if let Some(details) = fault_details {
+                        inner.fault_details = details;
+                    }
+                    inner.last_exit = Some(exit);
                 }
-                inner.last_exit = Some(exit);
                 false
             }
             Err(_) => {
+                inner.generation = inner.generation.wrapping_add(1);
                 let failed = inner.active_child.take();
                 let running_sound = inner.running_sound.take();
                 inner.last_exit = Some(PlayerExit::Interrupted);
@@ -1375,5 +1384,69 @@ mod tests {
 
         let state = wait_until(pid, |state| state.is_none());
         assert!(state.is_none(), "finish_child should reap a live child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_exit_does_not_overwrite_newer_playback_state() {
+        use std::sync::Arc;
+
+        let mut old_child = std::process::Command::new("sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .expect("spawn exited child");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(old_child.try_wait(), Ok(None)) {
+            assert!(Instant::now() < deadline, "old child did not exit");
+            std::thread::yield_now();
+        }
+
+        let mut obs = PlaybackObservation::for_mpv("https://radio.example/old.mp3");
+        obs.last_message = Some("old player error".to_owned());
+        let old_obs = super::ObservationHandle::new(obs);
+
+        let player = Arc::new(super::HttpAudioPlayer::new());
+        {
+            let mut inner = recover_lock(&player.inner);
+            inner.active_child = Some(old_child);
+            inner.observation = Some(Arc::clone(&old_obs));
+            inner.started = Some(Instant::now());
+        }
+
+        let worker_player = Arc::clone(&player);
+        let handle = std::thread::spawn(move || super::AudioPlayback::is_active(&*worker_player));
+
+        // Wait until `is_active` has reaped `old_child` and released `inner`
+        // to wait inside `final_observation`.
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if recover_lock(&player.inner).active_child.is_none() {
+                break;
+            }
+            assert!(
+                Instant::now() < wait_deadline,
+                "is_active did not take old child"
+            );
+            std::thread::yield_now();
+        }
+
+        // Simulate playback being stopped/replaced before the old reader ends.
+        super::AudioPlayback::stop_playback(&*player).unwrap();
+        {
+            let mut inner = recover_lock(&player.inner);
+            inner.last_exit = None;
+            inner.fault_details = None;
+        }
+
+        // Now let `final_observation` finish for the old child.
+        {
+            let mut state = recover_lock(&old_obs.state);
+            state.ended = true;
+            old_obs.ended_signal.notify_all();
+        }
+
+        assert!(!handle.join().unwrap());
+        assert_eq!(super::AudioPlayback::last_exit(&*player), None);
+        assert_eq!(super::AudioPlayback::fault_details(&*player), None);
     }
 }
