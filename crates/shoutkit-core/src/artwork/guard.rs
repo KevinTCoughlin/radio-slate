@@ -25,7 +25,7 @@ pub fn is_web_page(mime_type: Option<&str>, head: &[u8]) -> bool {
 
     let bytes = head.strip_prefix(UTF8_BOM).unwrap_or(head);
     let window = &bytes[..bytes.len().min(256)];
-    let trimmed = strip_xml_prolog(strip_leading_ws(window));
+    let trimmed = strip_leading_comments(strip_xml_prolog(strip_leading_ws(window)));
 
     HTML_PREFIXES.iter().any(|tag| {
         trimmed
@@ -44,6 +44,17 @@ fn strip_leading_ws(bytes: &[u8]) -> &[u8] {
     &bytes[start..]
 }
 
+/// Skip leading HTML/XML comments (`<!-- ... -->`) and following whitespace.
+fn strip_leading_comments(mut rest: &[u8]) -> &[u8] {
+    while let Some(after_open) = rest.strip_prefix(b"<!--") {
+        let Some(comment_end) = after_open.windows(3).position(|tri| tri == b"-->") else {
+            break;
+        };
+        rest = strip_leading_ws(&after_open[comment_end + 3..]);
+    }
+    rest
+}
+
 /// Skip an optional leading `<?xml ...?>` declaration plus any following
 /// whitespace and XML comments (`<!-- ... -->`) so XHTML/HTML documents with
 /// an XML prolog and leading comments are still caught by [`is_web_page`].
@@ -58,14 +69,7 @@ fn strip_xml_prolog(bytes: &[u8]) -> &[u8] {
     let Some(end) = bytes[6..].windows(2).position(|pair| pair == b"?>") else {
         return bytes;
     };
-    let mut rest = strip_leading_ws(&bytes[6 + end + 2..]);
-    while let Some(after_open) = rest.strip_prefix(b"<!--") {
-        let Some(comment_end) = after_open.windows(3).position(|tri| tri == b"-->") else {
-            break;
-        };
-        rest = strip_leading_ws(&after_open[comment_end + 3..]);
-    }
-    rest
+    strip_leading_comments(strip_leading_ws(&bytes[6 + end + 2..]))
 }
 
 /// Canonical image formats recognized across desktop & mobile artwork loaders.
@@ -360,6 +364,30 @@ mod tests {
 
         // Unclosed comment must not panic or misclassify as HTML.
         let unclosed = b"<?xml version=\"1.0\"?><!-- <!DOCTYPE html><svg></svg>";
+        assert!(!is_web_page(Some("application/octet-stream"), unclosed));
+    }
+
+    #[test]
+    fn rejects_html_documents_preceded_by_comments_without_xml_prolog() {
+        for body in [
+            b"<!-- proxy error page -->\n<!DOCTYPE html><html><body>503</body></html>".as_slice(),
+            b"<!-- a --><!-- b -->  <html lang=\"en\"><body>down</body></html>".as_slice(),
+            b"\xEF\xBB\xBF<!-- notice -->\n<HTML><body>parked</body></HTML>".as_slice(),
+        ] {
+            assert!(
+                is_web_page(Some("application/octet-stream"), body),
+                "expected HTML preceded by comments to be rejected: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image(body).is_none(),
+                "HTML preceded by comments must not be detected as an image: {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        // Unclosed comment must not panic or misclassify as HTML.
+        let unclosed = b"<!-- <!DOCTYPE html><html></html>";
         assert!(!is_web_page(Some("application/octet-stream"), unclosed));
     }
 }
