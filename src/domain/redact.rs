@@ -136,11 +136,11 @@ fn find_authorization_header_end(line: &str) -> Option<usize> {
                 .or_else(|| rest.strip_prefix(r"\'"))
                 .or_else(|| rest.strip_prefix(['"', '\'']))
                 .unwrap_or(rest);
-            if let Some(after_colon) = after_quote
+            if let Some(after_delimiter) = after_quote
                 .trim_start_matches([' ', '\t'])
-                .strip_prefix(':')
+                .strip_prefix([':', '='])
             {
-                return Some(line.len() - after_colon.len());
+                return Some(line.len() - after_delimiter.len());
             }
         }
         offset = after_word;
@@ -607,6 +607,29 @@ mod tests {
             let sanitized = sanitize_diagnostic_text(raw);
             assert!(
                 !sanitized.contains("supersecret123") && !sanitized.contains("dXNlcjpwYXNz"),
+                "leaked credential in {sanitized:?} from {raw:?}"
+            );
+            assert!(
+                sanitized.contains("[redacted]"),
+                "expected [redacted] in {sanitized:?} from {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_equals_delimited_authorization_values() {
+        for raw in [
+            "Authorization=Bearer supersecret123",
+            "authorization=\"Bearer supersecret123\"",
+            "Proxy-Authorization = Basic dXNlcjpwYXNz",
+            r#"WARN request failed authorization=\"Bearer supersecret123\""#,
+            "url=https://a.example/live?token=abc Authorization=Basic dXNlcjpwYXNz",
+        ] {
+            let sanitized = sanitize_diagnostic_text(raw);
+            assert!(
+                !sanitized.contains("supersecret123")
+                    && !sanitized.contains("dXNlcjpwYXNz")
+                    && !sanitized.contains("token=abc"),
                 "leaked credential in {sanitized:?} from {raw:?}"
             );
             assert!(
