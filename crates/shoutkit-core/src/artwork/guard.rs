@@ -25,7 +25,7 @@ pub fn is_web_page(mime_type: Option<&str>, head: &[u8]) -> bool {
 
     let bytes = head.strip_prefix(UTF8_BOM).unwrap_or(head);
     let window = &bytes[..bytes.len().min(256)];
-    let trimmed = strip_leading_comments(strip_xml_prolog(strip_leading_ws(window)));
+    let trimmed = strip_xml_prolog(strip_leading_comments(strip_leading_ws(window)));
 
     HTML_PREFIXES.iter().any(|tag| {
         trimmed
@@ -389,5 +389,41 @@ mod tests {
         // Unclosed comment must not panic or misclassify as HTML.
         let unclosed = b"<!-- <!DOCTYPE html><html></html>";
         assert!(!is_web_page(Some("application/octet-stream"), unclosed));
+    }
+
+    #[test]
+    fn rejects_html_documents_with_comments_before_xml_prolog() {
+        for body in [
+            b"<!-- notice -->\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html><html><svg></svg></html>"
+                .as_slice(),
+            b"<!-- a --><!-- b --><?xml version=\"1.0\"?><!-- c -->  <html xmlns=\"http://www.w3.org/1999/xhtml\"><svg/></html>"
+                .as_slice(),
+            b"\xEF\xBB\xBF<!-- proxy -->\n<?xml version=\"1.0\"?>\n<HTML><svg></svg></HTML>"
+                .as_slice(),
+        ] {
+            assert!(
+                is_web_page(Some("application/octet-stream"), body),
+                "expected HTML with comments before XML prolog to be rejected: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image(body).is_none(),
+                "HTML with comments before XML prolog must not be detected as an image: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image_owned(body.to_vec()).is_none(),
+                "detect_image_owned must reject HTML with comments before XML prolog: {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        // Valid SVG preceded by comment + XML prolog is not classified as a web page.
+        let svg_with_comment_before_prolog =
+            br#"<!-- note --><?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg"></svg>"#;
+        assert!(!is_web_page(
+            Some("image/svg+xml"),
+            svg_with_comment_before_prolog
+        ));
     }
 }
