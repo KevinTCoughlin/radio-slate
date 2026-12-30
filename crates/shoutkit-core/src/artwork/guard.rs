@@ -188,11 +188,15 @@ pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageKind> {
             .get(..tag.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(tag))
     };
+    let is_svg_tag = starts_ascii_ci(root, b"<svg")
+        && root
+            .get(4)
+            .is_some_and(|&b| b == b'>' || b == b'/' || char::from(b).is_whitespace());
     let is_svg_doctype = starts_ascii_ci(root, b"<!doctype svg")
         && root
             .get(13)
             .is_some_and(|&b| b == b'>' || b == b'[' || char::from(b).is_whitespace());
-    if starts_ascii_ci(root, b"<svg") || is_svg_doctype {
+    if is_svg_tag || is_svg_doctype {
         return Some(ImageKind::Svg);
     }
     None
@@ -460,6 +464,44 @@ mod tests {
                 detect_image(valid_svg).map(|(kind, _)| kind),
                 Some(ImageKind::Svg),
                 "valid SVG must be detected: {:?}",
+                String::from_utf8_lossy(valid_svg)
+            );
+        }
+    }
+
+    #[test]
+    fn sniff_svg_requires_tag_boundary_after_svg_name() {
+        for not_svg in [
+            b"<svgviewer><title>error</title></svgviewer>".as_slice(),
+            b"<svg-error>503</svg-error>".as_slice(),
+            b"<?xml version=\"1.0\"?><svgx/>".as_slice(),
+            b"<svg_meta/>".as_slice(),
+            b"<svg".as_slice(),
+        ] {
+            assert_eq!(
+                detect_image(not_svg),
+                None,
+                "non-SVG element starting with '<svg' must not be detected as SVG: {:?}",
+                String::from_utf8_lossy(not_svg)
+            );
+            assert_eq!(
+                detect_image_owned(not_svg.to_vec()),
+                None,
+                "detect_image_owned must reject non-SVG element starting with '<svg': {:?}",
+                String::from_utf8_lossy(not_svg)
+            );
+        }
+
+        for valid_svg in [
+            b"<svg>".as_slice(),
+            b"<svg/>".as_slice(),
+            b"<svg\nxmlns=\"http://www.w3.org/2000/svg\"></svg>".as_slice(),
+            b"<SVG viewBox=\"0 0 10 10\"></SVG>".as_slice(),
+        ] {
+            assert_eq!(
+                detect_image(valid_svg).map(|(kind, _)| kind),
+                Some(ImageKind::Svg),
+                "valid SVG open tag must be detected: {:?}",
                 String::from_utf8_lossy(valid_svg)
             );
         }
