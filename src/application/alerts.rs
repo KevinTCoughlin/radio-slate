@@ -412,6 +412,19 @@ fn strip_station_name(details: &str, station_name: &str) -> String {
     if station_name.is_empty() {
         return details.to_owned();
     }
+    if let Some(reason) = details
+        .strip_prefix("could not play ")
+        .and_then(|rest| rest.strip_prefix(station_name))
+        .and_then(|rest| rest.strip_prefix(": "))
+    {
+        return reason.to_owned();
+    }
+    if let Some(reason) = details
+        .strip_prefix(station_name)
+        .and_then(|rest| rest.strip_prefix(" stopped: "))
+    {
+        return reason.to_owned();
+    }
     let mut out = String::with_capacity(details.len());
     let mut cursor = 0;
     while let Some(offset) = details[cursor..].find(station_name) {
@@ -621,6 +634,52 @@ mod tests {
                 "out",
                 "could not play out: connection timeout",
                 "Check your internet connection",
+            ),
+        ] {
+            let alert = classify_playback_error(
+                station_name,
+                &PlaybackError::StreamFailed(details.to_owned()),
+            );
+            let recovery = alert.recovery_suggestion().unwrap();
+            assert!(
+                recovery.contains(expected_hint),
+                "station={station_name:?} details={details:?} recovery={recovery:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn station_name_matching_failure_keyword_preserves_reason_hint() {
+        for (station_name, details, expected_hint) in [
+            (
+                "404",
+                "could not play 404: HTTP 404",
+                "stream may have moved",
+            ),
+            (
+                "403",
+                "could not play 403: HTTP 403 Forbidden",
+                "rejected the connection",
+            ),
+            (
+                "401",
+                "401 stopped: HTTP 401 Unauthorized",
+                "rejected the connection",
+            ),
+            (
+                "timeout",
+                "could not play timeout: connection timeout",
+                "Check your internet connection",
+            ),
+            (
+                "Radio: 404",
+                "could not play Radio: 404: HTTP 404",
+                "stream may have moved",
+            ),
+            (
+                "404",
+                "could not play 404: no stream started",
+                "Retry playback, try another station",
             ),
         ] {
             let alert = classify_playback_error(
