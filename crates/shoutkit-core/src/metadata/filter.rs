@@ -99,7 +99,7 @@ fn looks_like_url(text: &str, lower: &str) -> bool {
     }
     let lower = lower.strip_prefix("//").unwrap_or(lower);
     let authority = lower
-        .split_once(['/', '?', '#'])
+        .split_once(['/', '\\', '?', '#'])
         .map_or(lower, |(host, _)| host);
     let host = match authority.rsplit_once(':') {
         Some((h, port))
@@ -234,5 +234,28 @@ mod tests {
                 "non-port colon title must remain accepted: {title:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_bare_domain_urls_with_backslash_path() {
+        for title in [
+            r"kexp.org\live",
+            r"kexp.org:8000\live",
+            r"//kexp.org\live",
+            r"//kexp.org:8000\live",
+            r"KEXP.ORG\stream",
+        ] {
+            assert!(
+                !is_likely_song_title(
+                    &AudioTrackInfo::new(Some(title.into()), Some("Artist".into())),
+                    "Station"
+                ),
+                "bare domain URL with backslash path must be rejected: {title:?}"
+            );
+        }
+        assert!(!is_likely_song_title(
+            &AudioTrackInfo::new(Some("Live Session".into()), Some(r"kexp.org\live".into())),
+            "Station"
+        ));
     }
 }
