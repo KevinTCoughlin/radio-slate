@@ -136,8 +136,17 @@ fn finalize(info: AudioTrackInfo, depth: usize) -> AudioTrackInfo {
 }
 
 fn is_blank_combined(text: &str) -> bool {
-    text.trim().is_empty()
-        || (text.contains(" - ") && text.split_whitespace().all(|token| token == "-"))
+    let mut tokens = text.split_whitespace();
+    match tokens.next() {
+        None => true,
+        Some("-") => match tokens.next() {
+            // A lone dash is a placeholder only when padded like the artist/title separator.
+            None => text.contains(" - "),
+            Some("-") => tokens.all(|token| token == "-"),
+            Some(_) => false,
+        },
+        Some(_) => false,
+    }
 }
 
 fn is_ad_cue_marker(text: &str) -> bool {
@@ -587,6 +596,29 @@ mod tests {
         assert_eq!(
             parse_track(r#"StreamTitle='Spot Block End',title="Weird Fishes",artist="Radiohead""#),
             AudioTrackInfo::default()
+        );
+    }
+
+    #[test]
+    fn treats_repeated_dash_placeholders_without_padding_as_blank() {
+        let expected = AudioTrackInfo::new(Some("Weird Fishes".into()), Some("Radiohead".into()));
+        for placeholder in ["- -", " - -", "- - ", "-\t-"] {
+            assert_eq!(
+                parse_track(&format!(
+                    "StreamTitle='{placeholder}';title=\"Weird Fishes\",artist=\"Radiohead\""
+                )),
+                expected,
+                "placeholder: {placeholder:?}"
+            );
+            assert_eq!(parse_track(placeholder), AudioTrackInfo::default());
+        }
+        assert_eq!(
+            parse_track("StreamTitle=- -;title=Weird Fishes;artist=Radiohead"),
+            expected
+        );
+        assert_eq!(
+            parse_track("Band - - Song"),
+            AudioTrackInfo::new(Some("- Song".into()), Some("Band".into()))
         );
     }
 
