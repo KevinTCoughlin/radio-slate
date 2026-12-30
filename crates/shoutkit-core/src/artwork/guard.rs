@@ -24,20 +24,40 @@ pub fn is_web_page(mime_type: Option<&str>, head: &[u8]) -> bool {
     }
 
     let bytes = head.strip_prefix(UTF8_BOM).unwrap_or(head);
-    let window = &bytes[..bytes.len().min(64)];
-    // Match `char::from(b).is_whitespace()` (ASCII whitespace plus Latin-1
-    // `0x85` NEL and `0xA0` NBSP) without allocating a `String`.
-    let start = window
-        .iter()
-        .position(|&b| !char::from(b).is_whitespace())
-        .unwrap_or(window.len());
-    let trimmed = &window[start..];
+    let window = &bytes[..bytes.len().min(256)];
+    let trimmed = strip_xml_prolog(strip_leading_ws(window));
 
     HTML_PREFIXES.iter().any(|tag| {
         trimmed
             .get(..tag.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tag.as_bytes()))
     })
+}
+
+/// Skip leading bytes matching `char::from(b).is_whitespace()` (ASCII
+/// whitespace plus Latin-1 `0x85` NEL and `0xA0` NBSP) without allocating.
+fn strip_leading_ws(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|&b| !char::from(b).is_whitespace())
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+/// Skip an optional leading `<?xml ...?>` declaration and following whitespace
+/// so XHTML/HTML documents with an XML prolog are still caught by
+/// [`is_web_page`]. Does not skip `<?xml-stylesheet ...?>` or other PIs.
+fn strip_xml_prolog(bytes: &[u8]) -> &[u8] {
+    let has_xml_pi = bytes.get(..6).is_some_and(|head| {
+        head[..5].eq_ignore_ascii_case(b"<?xml") && char::from(head[5]).is_whitespace()
+    });
+    if !has_xml_pi {
+        return bytes;
+    }
+    let Some(end) = bytes[6..].windows(2).position(|pair| pair == b"?>") else {
+        return bytes;
+    };
+    strip_leading_ws(&bytes[6 + end + 2..])
 }
 
 /// Canonical image formats recognized across desktop & mobile artwork loaders.
@@ -261,5 +281,37 @@ mod tests {
 
         let short_truncated = b"<svg><!-- \xE2\x80";
         assert!(detect_image(short_truncated).is_none());
+    }
+
+    #[test]
+    fn rejects_xhtml_and_html_documents_after_xml_prolog() {
+        for body in [
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html><html><svg></svg></html>"
+                .as_slice(),
+            b"<?xml version=\"1.0\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><svg></svg></html>"
+                .as_slice(),
+            b"\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>  <!DOCTYPE html><html><svg/></html>"
+                .as_slice(),
+        ] {
+            assert!(
+                is_web_page(Some("application/octet-stream"), body),
+                "expected XML-prolog HTML/XHTML to be rejected: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image(body).is_none(),
+                "XML-prolog HTML/XHTML with inline <svg> must not be detected as SVG: {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        // Valid XML-prolog SVG must continue to be accepted.
+        let valid_svg =
+            br#"<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg"></svg>"#;
+        assert!(!is_web_page(Some("image/svg+xml"), valid_svg));
+        assert_eq!(
+            detect_image(valid_svg).map(|(kind, _)| kind),
+            Some(ImageKind::Svg)
+        );
     }
 }
