@@ -131,7 +131,11 @@ fn find_authorization_header_end(line: &str) -> Option<usize> {
         let after_word = offset + rel + NEEDLE.len();
         if line.is_char_boundary(after_word) {
             let rest = &line[after_word..];
-            let after_quote = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+            let after_quote = rest
+                .strip_prefix(r#"\""#)
+                .or_else(|| rest.strip_prefix(r"\'"))
+                .or_else(|| rest.strip_prefix(['"', '\'']))
+                .unwrap_or(rest);
             if let Some(after_colon) = after_quote
                 .trim_start_matches([' ', '\t'])
                 .strip_prefix(':')
@@ -580,6 +584,25 @@ mod tests {
             "Authorization\t: Basic dXNlcjpwYXNz",
             r#"{"Authorization" : "Bearer supersecret123"}"#,
             "Proxy-Authorization : Basic dXNlcjpwYXNz",
+        ] {
+            let sanitized = sanitize_diagnostic_text(raw);
+            assert!(
+                !sanitized.contains("supersecret123") && !sanitized.contains("dXNlcjpwYXNz"),
+                "leaked credential in {sanitized:?} from {raw:?}"
+            );
+            assert!(
+                sanitized.contains("[redacted]"),
+                "expected [redacted] in {sanitized:?} from {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_escaped_quoted_authorization_headers() {
+        for raw in [
+            r#"error="{\"Authorization\": \"Bearer supersecret123\"}""#,
+            r"headers={\'Authorization\': \'Bearer supersecret123\'}",
+            r#"\"Proxy-Authorization\" : \"Basic dXNlcjpwYXNz\""#,
         ] {
             let sanitized = sanitize_diagnostic_text(raw);
             assert!(
