@@ -268,20 +268,26 @@ impl Desktop {
             .as_ref()
             .map_or_default(|controls| controls.try_recv().collect());
         let active = self.player.active();
-        for command in commands {
-            match command {
-                MediaCommand::Quit => {
-                    self.shutdown();
-                    cx.quit();
-                }
-                MediaCommand::Pause | MediaCommand::Stop if !active => {}
-                MediaCommand::Play if active => {}
-                MediaCommand::Toggle | MediaCommand::Play => self.toggle(cx),
-                MediaCommand::Pause | MediaCommand::Stop => self.set_playing(false, cx),
-                MediaCommand::Next => self.step(true, cx),
-                MediaCommand::Previous => self.step(false, cx),
+        dispatch_media_commands(commands, active, |effect| match effect {
+            MediaControlEffect::None => self.player.active(),
+            MediaControlEffect::Toggle => {
+                self.toggle(cx);
+                self.player.active()
             }
-        }
+            MediaControlEffect::Stop => {
+                self.set_playing(false, cx);
+                self.player.active()
+            }
+            MediaControlEffect::Step(forward) => {
+                self.step(forward, cx);
+                self.player.active()
+            }
+            MediaControlEffect::Quit => {
+                self.shutdown();
+                cx.quit();
+                false
+            }
+        });
     }
 
     #[cfg(target_os = "linux")]
@@ -419,9 +425,102 @@ impl Desktop {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaControlEffect {
+    None,
+    Toggle,
+    Stop,
+    Step(bool),
+    Quit,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn dispatch_media_commands(
+    commands: impl IntoIterator<Item = MediaCommand>,
+    mut active: bool,
+    mut apply: impl FnMut(MediaControlEffect) -> bool,
+) {
+    for command in commands {
+        let effect = match command {
+            MediaCommand::Quit => MediaControlEffect::Quit,
+            MediaCommand::Pause | MediaCommand::Stop if !active => MediaControlEffect::None,
+            MediaCommand::Play if active => MediaControlEffect::None,
+            MediaCommand::Toggle | MediaCommand::Play => MediaControlEffect::Toggle,
+            MediaCommand::Pause | MediaCommand::Stop => MediaControlEffect::Stop,
+            MediaCommand::Next => MediaControlEffect::Step(true),
+            MediaCommand::Previous => MediaControlEffect::Step(false),
+        };
+        if effect == MediaControlEffect::None {
+            continue;
+        }
+        active = apply(effect);
+        if effect == MediaControlEffect::Quit {
+            return;
+        }
+    }
+}
+
 fn format_track_label(artist: Option<&str>, title: &str) -> String {
     match artist {
         Some(artist) => format!("{artist} - {title}"),
         None => title.to_owned(),
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests {
+    use super::{MediaCommand, MediaControlEffect, dispatch_media_commands};
+
+    fn run(initial_active: bool, commands: &[MediaCommand]) -> (bool, Vec<MediaControlEffect>) {
+        let mut active = initial_active;
+        let mut effects = Vec::new();
+        dispatch_media_commands(commands.iter().copied(), active, |effect| {
+            effects.push(effect);
+            match effect {
+                MediaControlEffect::None => {}
+                MediaControlEffect::Toggle => active = !active,
+                MediaControlEffect::Stop => active = false,
+                MediaControlEffect::Step(_) => active = true,
+                MediaControlEffect::Quit => active = false,
+            }
+            active
+        });
+        (active, effects)
+    }
+
+    #[test]
+    fn media_control_batch_refreshes_active_state_between_commands() {
+        let (active, effects) = run(false, &[MediaCommand::Play, MediaCommand::Pause]);
+        assert!(!active);
+        assert_eq!(
+            effects,
+            [MediaControlEffect::Toggle, MediaControlEffect::Stop]
+        );
+
+        let (active, effects) = run(true, &[MediaCommand::Pause, MediaCommand::Play]);
+        assert!(active);
+        assert_eq!(
+            effects,
+            [MediaControlEffect::Stop, MediaControlEffect::Toggle]
+        );
+
+        let (active, effects) = run(false, &[MediaCommand::Play, MediaCommand::Play]);
+        assert!(active);
+        assert_eq!(effects, [MediaControlEffect::Toggle]);
+
+        let (active, effects) = run(false, &[MediaCommand::Next, MediaCommand::Pause]);
+        assert!(!active);
+        assert_eq!(
+            effects,
+            [MediaControlEffect::Step(true), MediaControlEffect::Stop]
+        );
+    }
+
+    #[test]
+    fn media_control_batch_stops_after_quit() {
+        let (active, effects) = run(false, &[MediaCommand::Quit, MediaCommand::Play]);
+        assert!(!active);
+        assert_eq!(effects, [MediaControlEffect::Quit]);
     }
 }
