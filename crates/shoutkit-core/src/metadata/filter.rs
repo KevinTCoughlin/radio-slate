@@ -97,6 +97,7 @@ fn looks_like_url(text: &str, lower: &str) -> bool {
     if text.chars().any(char::is_whitespace) {
         return false;
     }
+    let lower = lower.strip_prefix("//").unwrap_or(lower);
     let authority = lower
         .split_once(['/', '?', '#'])
         .map_or(lower, |(host, _)| host);
@@ -208,6 +209,7 @@ mod tests {
         for title in [
             "kexp.org:8000",
             "kexp.org:8000/live",
+            "//kexp.org:8000/live",
             "kexp.org:443?listen=true",
             "KEXP.ORG:8000#stream",
         ] {
