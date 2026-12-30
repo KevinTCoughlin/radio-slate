@@ -44,9 +44,10 @@ fn strip_leading_ws(bytes: &[u8]) -> &[u8] {
     &bytes[start..]
 }
 
-/// Skip an optional leading `<?xml ...?>` declaration and following whitespace
-/// so XHTML/HTML documents with an XML prolog are still caught by
-/// [`is_web_page`]. Does not skip `<?xml-stylesheet ...?>` or other PIs.
+/// Skip an optional leading `<?xml ...?>` declaration plus any following
+/// whitespace and XML comments (`<!-- ... -->`) so XHTML/HTML documents with
+/// an XML prolog and leading comments are still caught by [`is_web_page`].
+/// Does not skip `<?xml-stylesheet ...?>` or other PIs.
 fn strip_xml_prolog(bytes: &[u8]) -> &[u8] {
     let has_xml_pi = bytes.get(..6).is_some_and(|head| {
         head[..5].eq_ignore_ascii_case(b"<?xml") && char::from(head[5]).is_whitespace()
@@ -57,7 +58,14 @@ fn strip_xml_prolog(bytes: &[u8]) -> &[u8] {
     let Some(end) = bytes[6..].windows(2).position(|pair| pair == b"?>") else {
         return bytes;
     };
-    strip_leading_ws(&bytes[6 + end + 2..])
+    let mut rest = strip_leading_ws(&bytes[6 + end + 2..]);
+    while let Some(after_open) = rest.strip_prefix(b"<!--") {
+        let Some(comment_end) = after_open.windows(3).position(|tri| tri == b"-->") else {
+            break;
+        };
+        rest = strip_leading_ws(&after_open[comment_end + 3..]);
+    }
+    rest
 }
 
 /// Canonical image formats recognized across desktop & mobile artwork loaders.
@@ -313,5 +321,45 @@ mod tests {
             detect_image(valid_svg).map(|(kind, _)| kind),
             Some(ImageKind::Svg)
         );
+    }
+
+    #[test]
+    fn rejects_xhtml_and_html_with_comments_after_xml_prolog() {
+        for body in [
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- generated -->\n<!DOCTYPE html><html><svg></svg></html>"
+                .as_slice(),
+            b"<?xml version=\"1.0\"?><!-- a --><!-- b -->  <html xmlns=\"http://www.w3.org/1999/xhtml\"><svg/></html>"
+                .as_slice(),
+            b"\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- notice -->\n<HTML><svg></svg></HTML>"
+                .as_slice(),
+        ] {
+            assert!(
+                is_web_page(Some("application/octet-stream"), body),
+                "expected XML-prolog HTML/XHTML with leading comment to be rejected: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image(body).is_none(),
+                "XML-prolog HTML/XHTML with leading comment and inline <svg> must not be detected as SVG: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image_owned(body.to_vec()).is_none(),
+                "detect_image_owned must reject XML-prolog HTML/XHTML with leading comment: {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        // Valid XML-prolog SVG preceded by XML comments must continue to be accepted.
+        let valid_svg = br#"<?xml version="1.0" encoding="UTF-8"?><!-- Generator: Test --><svg xmlns="http://www.w3.org/2000/svg"></svg>"#;
+        assert!(!is_web_page(Some("image/svg+xml"), valid_svg));
+        assert_eq!(
+            detect_image(valid_svg).map(|(kind, _)| kind),
+            Some(ImageKind::Svg)
+        );
+
+        // Unclosed comment must not panic or misclassify as HTML.
+        let unclosed = b"<?xml version=\"1.0\"?><!-- <!DOCTYPE html><svg></svg>";
+        assert!(!is_web_page(Some("application/octet-stream"), unclosed));
     }
 }
