@@ -408,12 +408,38 @@ impl DisplayableAlert {
     }
 }
 
+fn strip_station_name(details: &str, station_name: &str) -> String {
+    if station_name.is_empty() {
+        return details.to_owned();
+    }
+    let mut out = String::with_capacity(details.len());
+    let mut cursor = 0;
+    while let Some(offset) = details[cursor..].find(station_name) {
+        let start = cursor + offset;
+        let end = start + station_name.len();
+        let before_ok = details[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = details[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            out.push_str(&details[cursor..start]);
+            cursor = end;
+        } else {
+            let step = details[start..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&details[cursor..start + step]);
+            cursor = start + step;
+        }
+    }
+    out.push_str(&details[cursor..]);
+    out
+}
+
 fn infer_stream_failure_hint(station_name: &str, stream_details: &str) -> PlaybackFailureHint {
-    let without_name = if station_name.is_empty() {
-        stream_details.to_owned()
-    } else {
-        stream_details.replace(station_name, "")
-    };
+    let without_name = strip_station_name(stream_details, station_name);
     let lower = without_name.to_ascii_lowercase();
     if lower.contains("401") || lower.contains("403") {
         PlaybackFailureHint::AuthRejected
@@ -574,6 +600,39 @@ mod tests {
                 .unwrap()
                 .contains("Retry playback, try another station")
         );
+    }
+
+    #[test]
+    fn short_station_names_do_not_corrupt_http_status_hints() {
+        for (station_name, details, expected_hint) in [
+            (
+                "1",
+                "could not play 1: HTTP 401 Unauthorized",
+                "rejected the connection",
+            ),
+            (
+                "0",
+                "could not play 0: HTTP 403 Forbidden",
+                "rejected the connection",
+            ),
+            ("4", "could not play 4: HTTP 404", "stream may have moved"),
+            ("40", "could not play 40: HTTP 404", "stream may have moved"),
+            (
+                "out",
+                "could not play out: connection timeout",
+                "Check your internet connection",
+            ),
+        ] {
+            let alert = classify_playback_error(
+                station_name,
+                &PlaybackError::StreamFailed(details.to_owned()),
+            );
+            let recovery = alert.recovery_suggestion().unwrap();
+            assert!(
+                recovery.contains(expected_hint),
+                "station={station_name:?} details={details:?} recovery={recovery:?}"
+            );
+        }
     }
 
     #[test]
