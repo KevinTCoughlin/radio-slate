@@ -542,10 +542,18 @@ fn normalize_sha256_hex(raw: &str) -> Option<String> {
 }
 
 /// Validate an HTTPS release URL (no control characters, whitespace,
-/// backslashes, or embedded credentials; must have an explicit host).
+/// backslashes, or embedded credentials; must have an explicit host) and
+/// normalize the scheme to lowercase `https://`.
 pub fn validate_release_url(raw: &str) -> Option<String> {
     let sanitized = crate::core::directory::sanitize_http_url(raw)?;
-    sanitized.starts_with("https://").then_some(sanitized)
+    if sanitized.starts_with("https://") {
+        return Some(sanitized);
+    }
+    let rest = sanitized
+        .get(.."https://".len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        .map(|_| &sanitized["https://".len()..])?;
+    Some(format!("https://{rest}"))
 }
 
 fn has_leading_zero(part: &str) -> bool {
@@ -1150,6 +1158,41 @@ mod tests {
                 Some(expected),
                 "{valid}"
             );
+        }
+    }
+
+    #[test]
+    fn validate_release_url_accepts_case_insensitive_https_and_normalizes_scheme() {
+        let upper = "HTTPS://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.3.0";
+        let mixed = "HtTpS://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.3.0";
+        let expected = "https://github.com/KevinTCoughlin/radio-slate/releases/tag/v0.3.0";
+        assert_eq!(
+            super::validate_release_url(upper).as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            super::validate_release_url(mixed).as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            super::validate_release_url("HTTP://example.test/release"),
+            None
+        );
+        assert_eq!(
+            super::validate_release_url("http://example.test/release"),
+            None
+        );
+
+        let json = serde_json::json!([
+            {"tag_name": "v0.3.0", "html_url": upper}
+        ])
+        .to_string();
+        match evaluate_releases_json(&json, "0.2.0", false).unwrap() {
+            UpdateCheckState::UpdateAvailable { latest, .. } => {
+                assert_eq!(latest.tag_name, "v0.3.0");
+                assert_eq!(latest.html_url, expected);
+            }
+            other => panic!("expected UpdateAvailable for HTTPS release URL, got {other:?}"),
         }
     }
 }
