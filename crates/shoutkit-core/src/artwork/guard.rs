@@ -182,14 +182,17 @@ pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageKind> {
         Err(_) => return None,
     };
     let prefix = valid.trim_start().as_bytes();
-    let starts_ascii_ci = |tag: &[u8]| {
-        prefix
+    let root = strip_xml_prolog(strip_leading_comments(prefix));
+    let starts_ascii_ci = |bytes: &[u8], tag: &[u8]| {
+        bytes
             .get(..tag.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(tag))
     };
-    if starts_ascii_ci(b"<svg")
-        || (starts_ascii_ci(b"<?xml") && prefix.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")))
-    {
+    let is_svg_doctype = starts_ascii_ci(root, b"<!doctype svg")
+        && root
+            .get(13)
+            .is_some_and(|&b| b == b'>' || b == b'[' || char::from(b).is_whitespace());
+    if starts_ascii_ci(root, b"<svg") || is_svg_doctype {
         return Some(ImageKind::Svg);
     }
     None
@@ -425,5 +428,40 @@ mod tests {
             Some("image/svg+xml"),
             svg_with_comment_before_prolog
         ));
+    }
+
+    #[test]
+    fn sniff_svg_requires_svg_root_instead_of_any_xml_with_inline_svg() {
+        for not_svg in [
+            br#"<?xml-stylesheet type="text/xsl" href="style.xsl"?><!DOCTYPE html><html><svg></svg></html>"#.as_slice(),
+            br#"<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="style.xsl"?><!DOCTYPE html><html><svg></svg></html>"#.as_slice(),
+            br#"<?xml version="1.0"?><rss><channel><item><description><svg/></description></item></channel></rss>"#.as_slice(),
+        ] {
+            assert_eq!(
+                detect_image(not_svg),
+                None,
+                "non-SVG XML/HTML document must not be detected as SVG: {:?}",
+                String::from_utf8_lossy(not_svg)
+            );
+            assert_eq!(
+                detect_image_owned(not_svg.to_vec()),
+                None,
+                "detect_image_owned must reject non-SVG XML/HTML document: {:?}",
+                String::from_utf8_lossy(not_svg)
+            );
+        }
+
+        for valid_svg in [
+            br#"<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg"></svg>"#.as_slice(),
+            br#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg></svg>"#.as_slice(),
+            br#"<!-- note --><?xml version="1.0" encoding="UTF-8"?><!-- gen --><svg xmlns="http://www.w3.org/2000/svg"></svg>"#.as_slice(),
+        ] {
+            assert_eq!(
+                detect_image(valid_svg).map(|(kind, _)| kind),
+                Some(ImageKind::Svg),
+                "valid SVG must be detected: {:?}",
+                String::from_utf8_lossy(valid_svg)
+            );
+        }
     }
 }
