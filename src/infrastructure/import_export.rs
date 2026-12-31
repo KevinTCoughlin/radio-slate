@@ -80,7 +80,7 @@ pub fn parse_pls(content: &str) -> anyhow::Result<Vec<Station>> {
 }
 
 fn read_pls(content: &str) -> ImportReport {
-    let mut files: HashMap<u32, String> = HashMap::new();
+    let mut files: HashMap<u32, (usize, &str)> = HashMap::new();
     let mut titles: HashMap<u32, String> = HashMap::new();
 
     for (start, end) in playlist_line_ranges(content) {
@@ -94,9 +94,9 @@ fn read_pls(content: &str) -> ImportReport {
         if let Some(idx) = pls_index(&key, "file") {
             if value.is_empty() {
                 // Report a missing URL unless another line provides one.
-                files.entry(idx).or_default();
+                files.entry(idx).or_insert((start, value));
             } else {
-                files.insert(idx, value.to_string());
+                files.insert(idx, (start, value));
             }
         } else if let Some(idx) = pls_index(&key, "title")
             && !value.is_empty()
@@ -105,12 +105,12 @@ fn read_pls(content: &str) -> ImportReport {
         }
     }
 
-    let mut indices: Vec<u32> = files.keys().copied().collect();
-    indices.sort_unstable();
+    let mut files: Vec<_> = files.into_iter().collect();
+    files.sort_unstable_by_key(|&(idx, _)| idx);
 
     let mut report = ImportReport::default();
-    for idx in indices {
-        let url = &files[&idx];
+    let mut skipped = Vec::new();
+    for (idx, (offset, url)) in files {
         let title = titles.get(&idx);
         let name = title.cloned().unwrap_or_else(|| station_name_from_url(url));
         match Station::new(&name, url, "imported") {
@@ -120,10 +120,13 @@ fn read_pls(content: &str) -> ImportReport {
                     Some(title) => format!("File{idx} {}", quoted(title)),
                     None => format!("File{idx}"),
                 };
-                report.skipped.push(SkippedEntry::new(entry, reason));
+                skipped.push((offset, SkippedEntry::new(entry, reason)));
             }
         }
     }
+    // Stations follow PLS indices; diagnostics follow the source file.
+    skipped.sort_unstable_by_key(|&(offset, _)| offset);
+    report.skipped = skipped.into_iter().map(|(_, entry)| entry).collect();
     report
 }
 
@@ -591,6 +594,23 @@ Version=2
                 "File3: station url host must not contain whitespace",
             ]
         );
+    }
+
+    #[test]
+    fn read_pls_keeps_skips_in_file_order_and_stations_in_index_order() {
+        let pls = "[playlist]\n\
+            File4=not-a-url\n\
+            File3=https://second.test/live\n\
+            File2=\n\
+            File1=https://first.test/live\n";
+        let report = read_pls(pls);
+        let urls: Vec<_> = report.stations.iter().map(|s| s.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            ["https://first.test/live", "https://second.test/live"]
+        );
+        let skipped: Vec<_> = report.skipped.iter().map(|s| s.entry.as_str()).collect();
+        assert_eq!(skipped, ["File4", "File2"]);
     }
 
     #[test]
