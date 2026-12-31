@@ -4,7 +4,6 @@
 //! Ported from ShoutKit Android's `WebPageArtworkGuard.kt`.
 
 const HTML_MIME_TYPES: &[&str] = &["text/html", "application/xhtml+xml"];
-const HTML_PREFIXES: &[&str] = &["<!doctype html", "<html"];
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 /// Return `true` when `mime_type` or the leading bytes of the body (`head`,
@@ -27,11 +26,30 @@ pub fn is_web_page(mime_type: Option<&str>, head: &[u8]) -> bool {
     let window = &bytes[..bytes.len().min(256)];
     let trimmed = strip_xml_prolog(strip_leading_comments(strip_leading_ws(window)));
 
-    HTML_PREFIXES.iter().any(|tag| {
-        trimmed
-            .get(..tag.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tag.as_bytes()))
-    })
+    starts_html_doctype(trimmed)
+        || trimmed
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"<html"))
+}
+
+/// Match `<!doctype <ws> html` with any amount or kind of whitespace between
+/// `<!doctype` and `html`, and a tag boundary (or end of `head`) after `html`.
+fn starts_html_doctype(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes
+        .get(..9)
+        .filter(|head| head.eq_ignore_ascii_case(b"<!doctype"))
+        .map(|_| &bytes[9..])
+    else {
+        return false;
+    };
+    let after_ws = strip_leading_ws(rest);
+    after_ws.len() < rest.len()
+        && after_ws
+            .get(..4)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"html"))
+        && after_ws
+            .get(4)
+            .is_none_or(|&b| b == b'>' || char::from(b).is_whitespace())
 }
 
 /// Skip leading bytes matching `char::from(b).is_whitespace()` (ASCII
@@ -505,5 +523,36 @@ mod tests {
                 String::from_utf8_lossy(valid_svg)
             );
         }
+    }
+
+    #[test]
+    fn rejects_html_doctype_with_varied_whitespace() {
+        for body in [
+            b"<!DOCTYPE\thtml><html><body>503</body></html>".as_slice(),
+            b"<!DOCTYPE\nhtml><html><body>parked</body></html>".as_slice(),
+            b"<!doctype  HTML><html><svg></svg></html>".as_slice(),
+            b"<?xml version=\"1.0\"?><!-- note --><!DOCTYPE\r\nhtml><html></html>".as_slice(),
+            b"<!DOCTYPE html".as_slice(),
+        ] {
+            assert!(
+                is_web_page(Some("application/octet-stream"), body),
+                "expected HTML doctype with varied whitespace to be rejected: {:?}",
+                String::from_utf8_lossy(body)
+            );
+            assert!(
+                detect_image(body).is_none(),
+                "HTML doctype with varied whitespace must not be detected as image: {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+
+        assert!(!is_web_page(
+            Some("application/octet-stream"),
+            b"<!DOCTYPE htmlx>"
+        ));
+        assert!(!is_web_page(
+            Some("image/svg+xml"),
+            b"<!DOCTYPE\nsvg><svg></svg>"
+        ));
     }
 }
