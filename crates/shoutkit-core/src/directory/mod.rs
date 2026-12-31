@@ -341,8 +341,11 @@ fn convert_raw_station(
     let genre = raw
         .tags
         .as_deref()
-        .and_then(|tags| tags.split(',').map(str::trim).find(|s| !s.is_empty()))
-        .filter(|s| !s.chars().any(char::is_control))
+        .and_then(|tags| {
+            tags.split(',')
+                .map(str::trim)
+                .find(|tag| !tag.is_empty() && !tag.chars().any(char::is_control))
+        })
         .unwrap_or("Radio")
         .to_owned();
     let favicon = raw.favicon.as_deref().and_then(sanitize_http_url);
@@ -480,6 +483,21 @@ mod tests {
         assert_eq!(rows[0].name, "KEXP");
         assert_eq!(rows[0].country_code.as_deref(), Some("US"));
         assert_eq!(rows[0].bitrate, Some(160));
+    }
+
+    #[test]
+    fn picks_the_first_usable_genre_tag() {
+        let rows = parse_radio_browser_stations(
+            br#"[
+                {"name":"Jazz station","url":"https://radio.example.test/jazz","tags":" ,bad\u0000tag, jazz ,rock"},
+                {"name":"No usable tags","url":"https://radio.example.test/live","tags":" ,bad\u0000tag, "}
+            ]"#,
+            50,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].genre, "jazz");
+        assert_eq!(rows[1].genre, "Radio");
     }
 
     #[test]
