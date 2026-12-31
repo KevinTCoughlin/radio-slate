@@ -58,11 +58,11 @@ pub fn is_hls(text: &str) -> bool {
     false
 }
 
-/// `FileN=` values, keys matched without regard to case, ordered by N and
-/// then by line. Blank values are skipped.
+/// `FileN=` values from `[playlist]` (or a headerless playlist), ordered by N
+/// and then by line. Keys are case-insensitive and blank values are skipped.
 pub fn parse_pls(text: &str) -> Vec<String> {
     let mut found: Vec<(u32, usize, &str)> = Vec::new();
-    for (line, range) in lines(text).enumerate() {
+    for (line, range) in pls_lines(text).enumerate() {
         if let Some((number, value)) = pls_entry(text, range) {
             found.push((number, line, value));
         }
@@ -392,6 +392,26 @@ pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
             }
         }
     })
+}
+
+/// Lines inside the first `[playlist]` section, or all lines if the file has
+/// no section headers. Both playback resolution and local import use this.
+pub(crate) fn pls_lines(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let section = move |(start, end): (usize, usize)| {
+        text[start..end].trim().strip_prefix('[')?.strip_suffix(']')
+    };
+    let mut ranges = lines(text);
+    match ranges.find_map(section) {
+        None => ranges = lines(text),
+        Some(name) if !name.eq_ignore_ascii_case("playlist") => {
+            // If no playlist section follows, this exhausts the iterator.
+            let _ = ranges.find(|&range| {
+                section(range).is_some_and(|name| name.eq_ignore_ascii_case("playlist"))
+            });
+        }
+        Some(_) => {}
+    }
+    ranges.take_while(move |&range| section(range).is_none())
 }
 
 /// `^\s*file(\d{1,9})\s*=(.*)$` on one line: the number and the trimmed value.
