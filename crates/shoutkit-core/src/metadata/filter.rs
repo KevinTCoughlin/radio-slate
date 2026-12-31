@@ -112,6 +112,7 @@ fn looks_like_url(text: &str, lower: &str) -> bool {
         }
         _ => authority,
     };
+    let host = host.strip_suffix('.').unwrap_or(host);
     KNOWN_TLDS.iter().any(|tld| host.ends_with(tld))
 }
 
@@ -257,5 +258,37 @@ mod tests {
             &AudioTrackInfo::new(Some("Live Session".into()), Some(r"kexp.org\live".into())),
             "Station"
         ));
+    }
+
+    #[test]
+    fn rejects_bare_domain_urls_with_trailing_fqdn_dot() {
+        for title in [
+            "kexp.org.",
+            "kexp.org./live",
+            "kexp.org.:8000/live",
+            "//kexp.org.:8000/live",
+            r"KEXP.ORG.\stream",
+        ] {
+            assert!(
+                !is_likely_song_title(
+                    &AudioTrackInfo::new(Some(title.into()), Some("Artist".into())),
+                    "Station"
+                ),
+                "bare domain URL with trailing FQDN dot must be rejected: {title:?}"
+            );
+        }
+        assert!(!is_likely_song_title(
+            &AudioTrackInfo::new(Some("Live Session".into()), Some("kexp.org.".into())),
+            "Station"
+        ));
+        for title in ["Dreams.", "my.co.."] {
+            assert!(
+                is_likely_song_title(
+                    &AudioTrackInfo::new(Some(title.into()), Some("Artist".into())),
+                    "Station"
+                ),
+                "non-FQDN trailing dot title must remain accepted: {title:?}"
+            );
+        }
     }
 }
