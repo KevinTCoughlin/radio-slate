@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::Path;
 
 use super::station_entries::{SkippedEntry, favorite_from_json, quoted, station_from_json};
-use crate::application::playlist::parsers::lines as playlist_line_ranges;
+use crate::application::playlist::parsers::{lines as playlist_line_ranges, pls_lines};
 use crate::domain::{Station, redact_url, station_name_from_url};
 
 /// Playlist and JSON imports larger than this are rejected before parsing.
@@ -83,7 +83,7 @@ fn read_pls(content: &str) -> ImportReport {
     let mut files: HashMap<u32, (usize, &str)> = HashMap::new();
     let mut titles: HashMap<u32, String> = HashMap::new();
 
-    for (start, end) in playlist_line_ranges(content) {
+    for (start, end) in pls_lines(content) {
         let line = &content[start..end];
         // Keys are case-insensitive and may have spaces around '='.
         let Some((key, value)) = line.split_once('=') else {
@@ -563,6 +563,25 @@ Version=2
         assert_eq!(stations[0].name, "Test Radio One");
         assert_eq!(stations[0].url, "http://stream1.example.test/radio");
         assert_eq!(stations[1].name, "Test Radio Two");
+    }
+
+    #[test]
+    fn read_pls_ignores_files_and_titles_outside_the_playlist_section() {
+        let report = read_pls(
+            "\
+File1=http://a.test/prelude
+[playlist]
+File2=http://a.test/live
+Title2=Live Radio
+[backup]
+File2=http://a.test/backup
+Title2=Backup Radio
+File3=not-a-url",
+        );
+        assert_eq!(report.stations.len(), 1);
+        assert_eq!(report.stations[0].name, "Live Radio");
+        assert_eq!(report.stations[0].url, "http://a.test/live");
+        assert!(report.skipped.is_empty());
     }
 
     #[test]
