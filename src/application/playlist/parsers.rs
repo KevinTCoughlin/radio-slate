@@ -210,10 +210,12 @@ fn sniff_format_with_xml(text: &str) -> (PlaylistFormat, Option<std::borrow::Cow
         .nth(SNIFF_LENGTH)
         .map_or(text.len(), |(offset, _)| start + offset);
     // Leading PLS comments can mention XML tags without changing the format.
+    // Only match a complete header line, not a path that starts with it.
     let pls_head = lines(&text[..head_end])
-        .map(|(start, end)| text[start..end].trim_start())
+        .filter(|&(_, end)| matches!(bytes.get(end), None | Some(b'\r' | b'\n')))
+        .map(|(start, end)| text[start..end].trim())
         .find(|line| !line.is_empty() && !line.starts_with(';'));
-    if pls_head.is_some_and(|line| has_literal(line.as_bytes(), 0, b"[playlist]")) {
+    if pls_head.is_some_and(|line| line.eq_ignore_ascii_case("[playlist]")) {
         return (PlaylistFormat::Pls, None);
     }
     let head = text[start..head_end]
