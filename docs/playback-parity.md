@@ -50,9 +50,12 @@ pattern][android-verify] runs the policy tests and platform checks together.
   for the packaged GPUI smoke (temporary home and private display/bus, fake mpv).
 - The [tray/CLI soak in #50][soak] used synthetic local ICY/MP3, a private bus
   and null audio; it included 100 rapid station switches and checked for
-  lingering children. It is historical evidence, not an automated assertion
-  that a deliberately late completion cannot change the new station. That
-  switch race and a play-then-rebuffer recovery still need targeted coverage.
+  lingering children. `cargo test --locked station_switch_discards_a_late_playlist_read`
+  now asserts the switch race directly: a late playlist read cannot change the
+  new station's session. `cargo test --locked play_then_rebuffer_recovers_and_refills_the_budget`
+  covers the play-then-rebuffer recovery: a stable drop reconnects with the
+  budget refilled rather than exhausting it as a startup failure. The soak
+  remains historical evidence for the 100-switch loop itself.
 
 [ios]: https://github.com/cascadiacollections/shoutkit/blob/f8abcbbe0f1844186be4ed775d83dd76067852a5/README.md#architecture
 [intent]: https://github.com/cascadiacollections/shoutkit/blob/f8abcbbe0f1844186be4ed775d83dd76067852a5/DECISIONS.md#L2361-L2398

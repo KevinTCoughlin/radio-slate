@@ -628,7 +628,7 @@ mod tests {
     };
     use std::cell::Cell;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     /// These tests play plain streams, so nothing should be read as a playlist.
@@ -972,6 +972,172 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// A player that records every stream URL it was given.
+    struct RecordingPlayer {
+        played: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AudioPlayback for RecordingPlayer {
+        fn play_station(&self, station: &Station) -> Result<(), PlaybackError> {
+            self.played.lock().unwrap().push(station.url.clone());
+            Ok(())
+        }
+
+        fn stop_playback(&self) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+    }
+
+    /// A resolver that signals it entered `resolve`, then answers only once
+    /// the test releases it, so a read can be in flight when the station is
+    /// switched. The handshake keeps the race deterministic: the switch is
+    /// proven to happen while the read is parked, and `done` proves the
+    /// abandoned worker finished before the assertions run.
+    struct GatedResolver {
+        entered: mpsc::Sender<()>,
+        gate: Mutex<Option<mpsc::Receiver<PlaylistResolution>>>,
+        done: mpsc::Sender<()>,
+    }
+
+    impl StreamResolver for GatedResolver {
+        fn resolve(&self, _: &str, _: &AtomicBool) -> PlaylistResolution {
+            let _ = self.entered.send(());
+            // Take the receiver so a second concurrent read fails loudly
+            // instead of deadlocking on the mutex while the first parks.
+            let receiver = self
+                .gate
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the gate is read exactly once per test");
+            let resolution = receiver.recv().expect("the test must release the gate");
+            let _ = self.done.send(());
+            resolution
+        }
+    }
+
+    /// A station switch while the previous one's playlist read is still in
+    /// flight must leave the new session exactly as it was chosen: a late
+    /// completion of the old read has only the abandoned receiver, so it can
+    /// never rewrite the new session's candidates or player handoff.
+    #[test]
+    fn station_switch_discards_a_late_playlist_read() {
+        let first = Station::new("Alpha", "https://a.test/stream.pls", "rock").unwrap();
+        let second = Station::new("Beta", "https://b.test/stream", "jazz").unwrap();
+        let repo = StubRepo {
+            stations: vec![first.clone(), second.clone()],
+        };
+        let (entered_sender, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (done_sender, done) = mpsc::channel();
+        let played = Arc::new(Mutex::new(Vec::new()));
+        let player = RecordingPlayer {
+            played: Arc::clone(&played),
+        };
+        let mut service = super::PlaybackService::new(
+            repo,
+            player,
+            Arc::new(GatedResolver {
+                entered: entered_sender,
+                gate: Mutex::new(Some(gate)),
+                done: done_sender,
+            }),
+        );
+
+        // Start Alpha and wait until its read is parked in the resolver. The
+        // timeout turns a missing spawn into a failure instead of a hang.
+        service.select_station(&first.id).unwrap();
+        let buffering = service.play_selected().unwrap();
+        assert_eq!(
+            buffering,
+            PlaybackState::Buffering(StationSelection::new(first.id.clone()))
+        );
+        entered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the resolver worker must start");
+
+        // Switch to Beta while Alpha's read is still parked: the old session
+        // is cancelled and its receiver dropped with it.
+        service.select_station(&second.id).unwrap();
+        let state = service.play_selected().unwrap();
+        assert_eq!(
+            state,
+            PlaybackState::Playing(StationSelection::new(second.id.clone()))
+        );
+
+        // The abandoned read completes late. Its receiver was dropped with
+        // the cancelled session, so the result has nothing to reach; wait
+        // for the worker to finish, then keep polling: any late completion
+        // would land in one of these reconciles.
+        release
+            .send(PlaylistResolution::Streams(vec![
+                "https://late.test/stream".to_string(),
+            ]))
+            .unwrap();
+        done.recv_timeout(Duration::from_secs(30))
+            .expect("the abandoned worker must finish");
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            assert_eq!(service.reconcile_playback(), state);
+        }
+        let session = service.session.as_ref().unwrap();
+        assert_eq!(session.candidates.current(), second.url.as_str());
+        assert!(!session.candidates.is_from_playlist());
+        assert_eq!(service.selected_station().unwrap().station_id(), &second.id);
+        assert_eq!(played.lock().unwrap().as_slice(), [second.url.as_str()]);
+    }
+
+    /// A station that played past `stable_after` and then drops must recover
+    /// through the rebuffer path with its budget refilled, not be treated as
+    /// a startup failure: two such drops, each earning the single retry back,
+    /// both recover where an unrefilled budget would stop at the second.
+    #[test]
+    fn play_then_rebuffer_recovers_and_refills_the_budget() {
+        let station = Station::new("Echo", "https://example.test/stream.mp3", "news").unwrap();
+        let repo = StubRepo {
+            stations: vec![station.clone()],
+        };
+        let player = ObservedPlayer {
+            reports_start: true,
+            ..ObservedPlayer::default()
+        };
+        // The negative control lives in
+        // `stalled_stream_rejoins_and_short_attempts_exhaust_the_budget`:
+        // an unrefilled budget is finite and stops at the terminal failure.
+        let policy = ReconnectPolicy {
+            max_reconnects: 1,
+            base_delay: Duration::ZERO,
+            ..ReconnectPolicy::default()
+        };
+        let stable_after = policy.stable_after;
+        let mut service = service_with(repo, player).with_reconnect_policy(policy);
+        let selection = service.select_station(&station.id).unwrap();
+        let playing = PlaybackState::Playing(selection.clone());
+        let buffering = PlaybackState::Buffering(selection);
+        assert_eq!(service.play_selected().unwrap(), playing);
+
+        for _ in 0..2 {
+            let handed_off = service.session.as_ref().unwrap().handed_off.unwrap();
+            service.player.started.set(true);
+            assert_eq!(service.reconcile_playback_at(handed_off), playing);
+            // Play past stable_after, then drop. One second past the policy
+            // so the drop is unambiguously a stable one, whatever the
+            // default stable_after turns out to be.
+            let dropped = handed_off + stable_after + Duration::from_secs(1);
+            service.player.progress.set(Some(dropped));
+            service.player.exited.set(true);
+            // The stable drop reconnects without spending the budget.
+            assert_eq!(service.reconcile_playback_at(dropped), buffering);
+            assert_eq!(service.take_playback_error(), None);
+            // The reconnect hands the stream to the player again, with no
+            // stale error left over from the drop.
+            assert_eq!(service.reconcile_playback_at(dropped), playing);
+            assert_eq!(service.take_playback_error(), None);
+        }
+        // Two stable drops, each earning the single retry back: the budget
+        // was refilled, not spent down to the terminal StreamFailed stop.
     }
 
     #[test]
