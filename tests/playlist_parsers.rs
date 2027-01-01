@@ -22,8 +22,8 @@ use radio_slate::application::playlist::entries::{
     is_playable_stream_url,
 };
 use radio_slate::application::playlist::parsers::{
-    PlaylistFormat, decode_xml_text, is_hls, parse_asx, parse_m3u, parse_pls, parse_xspf,
-    sniff_format,
+    PlaylistFormat, SNIFF_LENGTH, decode_xml_text, is_hls, parse_asx, parse_m3u, parse_pls,
+    parse_xspf, sniff_format,
 };
 use url::Url;
 
@@ -145,6 +145,19 @@ fn detects_pls_after_leading_semicolon_comments() {
         playlist_entries(text, BASE).urls,
         ["https://radio.example/live"]
     );
+}
+
+#[test]
+fn keeps_m3u_entries_after_a_line_that_only_starts_with_the_pls_header() {
+    let text = "[playlist]live.mp3\nlive.mp3";
+    let padded = format!("{}{text}", " ".repeat(SNIFF_LENGTH - "[playlist]".len()));
+    for text in [text, &padded] {
+        assert_eq!(sniff_format(text), PlaylistFormat::M3u);
+        assert_eq!(
+            playlist_entries(text, BASE).urls,
+            ["https://radio.example/playlists/live.mp3"]
+        );
+    }
 }
 
 #[test]
