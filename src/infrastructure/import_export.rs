@@ -253,7 +253,11 @@ fn read_capped_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
 pub(crate) fn playlist_text(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
         Ok(text) => text,
-        Err(error) => decode_windows_1252(error.as_bytes()),
+        Err(error) => {
+            let bytes = error.as_bytes();
+            // Drop the UTF-8 marker before it turns into Windows-1252 text.
+            decode_windows_1252(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        }
     }
 }
 
@@ -1095,6 +1099,23 @@ https://world.example.test/live
             message.contains(&(super::MAX_IMPORT_BYTES + 1).to_string()),
             "{message}"
         );
+    }
+
+    #[test]
+    fn import_from_path_preserves_the_first_line_on_windows_1252_fallback() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mixed.m3u");
+        // A leading UTF-8 BOM does not make the legacy title bytes UTF-8.
+        fs::write(
+            &path,
+            b"\xef\xbb\xbf#EXTINF:-1,Caf\xe9\nhttps://a.test/live\n",
+        )
+        .unwrap();
+
+        let report = import_from_path(&path).unwrap();
+        assert!(report.skipped.is_empty());
+        assert_eq!(report.stations.len(), 1);
+        assert_eq!(report.stations[0].name, "Café");
     }
 
     #[test]
