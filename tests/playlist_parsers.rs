@@ -188,6 +188,18 @@ fn ignores_titles_lengths_and_blank_entries() {
 }
 
 #[test]
+fn ignores_noncanonical_pls_indices_when_parsing() {
+    let text = "[playlist]\nFile0=zero\nFile01=padded\nFILE2=two\nFile1=one";
+    assert_eq!(parse_pls(text), ["one", "two"]);
+}
+
+#[test]
+fn ignores_noncanonical_pls_indices_when_sniffing() {
+    assert_eq!(sniff_format("File0=x\nFile01=y"), PlaylistFormat::M3u);
+    assert_eq!(sniff_format("File0=x\nFile1=y"), PlaylistFormat::Pls);
+}
+
+#[test]
 fn reads_pls_entries_only_from_the_playlist_section_when_sections_exist() {
     let text = "\u{feff}File1=prelude\r\n[other]\r\nFile2=other\r\n \
                 [PLAYLIST] \r\nFile4=four\r\nFile3=three\r\n[backup]\r\nFile5=backup";

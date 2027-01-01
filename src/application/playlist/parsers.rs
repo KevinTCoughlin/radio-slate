@@ -414,7 +414,7 @@ pub(crate) fn pls_lines(text: &str) -> impl Iterator<Item = (usize, usize)> + '_
     ranges.take_while(move |&range| section(range).is_none())
 }
 
-/// `^\s*file(\d{1,9})\s*=(.*)$` on one line: the number and the trimmed value.
+/// `^\s*file([1-9]\d{0,8})\s*=(.*)$` on one line: the number and the trimmed value.
 fn pls_entry(text: &str, (start, end): (usize, usize)) -> Option<(u32, &str)> {
     let bytes = text.as_bytes();
     let key = skip_spaces(bytes, start, end);
@@ -422,13 +422,7 @@ fn pls_entry(text: &str, (start, end): (usize, usize)) -> Option<(u32, &str)> {
         return None;
     }
     let digits_start = key + 4;
-    let mut digits_end = digits_start;
-    while digits_end < end && bytes[digits_end].is_ascii_digit() {
-        digits_end += 1;
-    }
-    if !(1..=9).contains(&(digits_end - digits_start)) {
-        return None;
-    }
+    let digits_end = pls_index_end(&bytes[..end], digits_start)?;
     let equals = skip_spaces(bytes, digits_end, end);
     if equals >= end || bytes[equals] != b'=' {
         return None;
@@ -441,7 +435,19 @@ fn pls_entry(text: &str, (start, end): (usize, usize)) -> Option<(u32, &str)> {
     Some((number, value))
 }
 
-/// A line matching `^[ \t]*file\d{1,9}[ \t]*=` (any case).
+/// End of a canonical one-based PLS index, capped at nine digits for playback.
+fn pls_index_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if !matches!(bytes.get(start), Some(b'1'..=b'9')) {
+        return None;
+    }
+    let mut end = start + 1;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    (end - start <= 9).then_some(end)
+}
+
+/// A line matching `^[ \t]*file[1-9]\d{0,8}[ \t]*=` (any case).
 fn has_pls_key_line(bytes: &[u8], start: usize) -> bool {
     let mut search = start;
     while let Some(key) = index_of(bytes, b"file", search, bytes.len()) {
@@ -453,13 +459,9 @@ fn has_pls_key_line(bytes: &[u8], start: usize) -> bool {
         if line_start != start && !matches!(bytes[line_start - 1], b'\r' | b'\n') {
             continue;
         }
-        let mut digits_end = key + 4;
-        while digits_end < bytes.len() && bytes[digits_end].is_ascii_digit() {
-            digits_end += 1;
-        }
-        if !(1..=9).contains(&(digits_end - key - 4)) {
+        let Some(digits_end) = pls_index_end(bytes, key + 4) else {
             continue;
-        }
+        };
         let equals = skip_blanks(bytes, digits_end, bytes.len());
         if equals < bytes.len() && bytes[equals] == b'=' {
             return true;
