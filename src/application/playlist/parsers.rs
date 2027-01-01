@@ -209,14 +209,17 @@ fn sniff_format_with_xml(text: &str) -> (PlaylistFormat, Option<std::borrow::Cow
         .char_indices()
         .nth(SNIFF_LENGTH)
         .map_or(text.len(), |(offset, _)| start + offset);
+    // Leading PLS comments can mention XML tags without changing the format.
+    let pls_head = lines(&text[..head_end])
+        .map(|(start, end)| text[start..end].trim_start())
+        .find(|line| !line.is_empty() && !line.starts_with(';'));
+    if pls_head.is_some_and(|line| has_literal(line.as_bytes(), 0, b"[playlist]")) {
+        return (PlaylistFormat::Pls, None);
+    }
     let head = text[start..head_end]
         .char_indices()
         .find(|(_, c)| !c.is_whitespace())
         .map_or(head_end, |(offset, _)| start + offset);
-
-    if has_literal(bytes, head, b"[playlist]") && head + 10 <= head_end {
-        return (PlaylistFormat::Pls, None);
-    }
     if has_literal(bytes, head, b"#extm3u") && head + 7 <= head_end {
         return (PlaylistFormat::M3u, None);
     }

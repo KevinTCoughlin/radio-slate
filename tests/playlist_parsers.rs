@@ -137,6 +137,17 @@ fn reads_the_format_from_the_body_not_the_name() {
 }
 
 #[test]
+fn detects_pls_after_leading_semicolon_comments() {
+    let text = "\u{feff}  ; Use the separate <asx> playlist for legacy players.\r\n\
+                \r\n [PLAYLIST] \r\nFile1=https://radio.example/live";
+    assert_eq!(sniff_format(text), PlaylistFormat::Pls);
+    assert_eq!(
+        playlist_entries(text, BASE).urls,
+        ["https://radio.example/live"]
+    );
+}
+
+#[test]
 fn ignores_commented_out_tags_when_detecting_xml_playlists() {
     let xspf = "<?xml version='1.0'?>\n<!-- Example: <asx> -->\n\
                 <playlist><trackList><track><location>https://radio.example/live</location>\
