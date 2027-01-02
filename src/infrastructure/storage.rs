@@ -2,7 +2,7 @@
 
 use std::{
     env, fs,
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -57,24 +57,51 @@ pub(crate) fn state_root() -> anyhow::Result<PathBuf> {
 }
 
 /// Replace `path` atomically via a sibling temp file, `sync_all`, rename, and
-/// parent directory fsync on Unix.
+/// parent directory fsync on Unix, where the permissions are kept.
+///
+/// If `path` is a link, as dotfile managers make, the file it names is
+/// replaced and the link stays. A link that leads nowhere, or to a folder that
+/// cannot be written to, is itself replaced.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
+    if path.is_symlink()
+        && let Ok(target) = fs::canonicalize(path)
+    {
+        match replace_file(&target, bytes) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                ) => {}
+            result => return Ok(result?),
+        }
+    }
+    Ok(replace_file(path, bytes)?)
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp_path = temporary_sibling(path);
     let mut guard = RemoveOnDrop::arm(&tmp_path);
     {
         let mut file = fs::File::create(&tmp_path)?;
+        // Before the contents, which can hold a login. A file system that
+        // refuses must not stop the save.
+        #[cfg(unix)]
+        if let Ok(old) = fs::symlink_metadata(path)
+            && old.is_file()
+        {
+            let _ = file.set_permissions(old.permissions());
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
     }
     fs::rename(&tmp_path, path)?;
     guard.disarm();
-    sync_parent_dir(path)?;
-    Ok(())
+    sync_parent_dir(path)
 }
 
 /// Rename `path` to `<path>.bak`, or to a timestamped `.bak` when that name is
@@ -167,5 +194,78 @@ impl Drop for RemoveOnDrop {
         if self.armed {
             let _ = fs::remove_file(&self.path);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use super::*;
+
+    #[test]
+    fn atomic_write_keeps_a_link_and_updates_the_file_it_names() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        let app = dir.path().join("radio-slate");
+        fs::create_dir_all(&dotfiles).unwrap();
+        fs::create_dir_all(&app).unwrap();
+        let real = dotfiles.join("config.json");
+        let link = app.join("config.json");
+        fs::write(&real, "old").unwrap();
+        symlink("../dotfiles/config.json", &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        for folder in [&dotfiles, &app] {
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 1, "no temp files");
+        }
+    }
+
+    #[test]
+    fn atomic_write_replaces_a_link_to_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let link = dir.path().join("config.json");
+        symlink("gone/config.json", &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert_eq!(fs::read_to_string(&link).unwrap(), "new");
+    }
+
+    /// Nix's home-manager links to a read-only store. Root can write anywhere,
+    /// so there the linked file changes instead; the save works either way.
+    #[test]
+    fn atomic_write_saves_over_a_link_into_a_read_only_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        fs::create_dir(&store).unwrap();
+        fs::write(store.join("config.json"), "old").unwrap();
+        let link = dir.path().join("config.json");
+        symlink("store/config.json", &link).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let saved = atomic_write(&link, b"new");
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+
+        saved.unwrap();
+        assert_eq!(fs::read_to_string(&link).unwrap(), "new");
+    }
+
+    /// Stream URLs can hold a login, so a library made private stays private.
+    #[test]
+    fn atomic_write_keeps_the_permissions_of_the_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("stations.json");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        atomic_write(&path, b"new").unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
     }
 }
