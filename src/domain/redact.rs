@@ -31,7 +31,8 @@ fn redact_url_into(url: &str, out: &mut String) {
             let (authority, rest) = rest.split_at(end);
             let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
             // No real host has these; a malformed one is not shown.
-            let host_port = if host_port.contains([';', '=']) {
+            let host_port = if host_port.contains([';', '=']) || may_hold_password(authority, rest)
+            {
                 HIDDEN
             } else {
                 host_port
@@ -62,6 +63,21 @@ fn redact_url_into(url: &str, out: &mut String) {
     // What was trimmed off the input may now end the output.
     let trimmed_len = out[start_len..].trim_end().len();
     out.truncate(start_len + trimmed_len);
+}
+
+/// Whether the authority may really be `user:password`, cut short by a slash
+/// in the password: its port is not digits, or it has no `@` of its own and
+/// the path after it does. A colon inside an IPv6 literal (`[::1]`) is not a
+/// port separator.
+fn may_hold_password(authority: &str, rest: &str) -> bool {
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let Some((_, port)) = host_port.rsplit_once(':') else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    !port.contains(']')
+        && (!port.bytes().all(|b| b.is_ascii_digit())
+            || (!authority.contains('@') && path.contains('@')))
 }
 
 fn is_scheme(scheme: &str) -> bool {
@@ -360,6 +376,21 @@ mod tests {
             "rtsp://cam.example/live"
         );
         assert_eq!(redact_url(""), "");
+    }
+
+    #[test]
+    fn hides_a_malformed_authority_that_holds_a_password() {
+        // A slash before the '@' ends the authority early, so "dj:s3cret"
+        // reads as a host and port, whether or not the password is digits.
+        for password in ["s3cret", "12345678"] {
+            let url = format!("http://dj:{password}/pass@radio.example/live");
+            assert_eq!(redact_url(&url), "http://…/…/live");
+        }
+        // A real port stays shown when the login is where it belongs.
+        assert_eq!(
+            redact_url("http://u:p@radio.example:8000/a@b"),
+            "http://radio.example:8000/…"
+        );
     }
 
     #[test]
